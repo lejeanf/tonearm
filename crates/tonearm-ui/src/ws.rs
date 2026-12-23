@@ -67,6 +67,7 @@ pub struct Conn {
     pub covers: RwSignal<CoverStatus>,
     pub cover_counts: RwSignal<tonearm_proto::covers::CoverCounts>,
     pub fixes: RwSignal<FixCounts>,
+    pub keep: RwSignal<tonearm_proto::KeepPlaying>,
     fixes_rev: RwSignal<u32>,
     pub cover_search: RwSignal<Option<CoverSearch>>,
     pub auto: Autos,
@@ -129,6 +130,7 @@ impl Conn {
             covers: RwSignal::new(CoverStatus::default()),
             cover_counts: RwSignal::new(Default::default()),
             fixes: RwSignal::new(FixCounts::default()),
+            keep: RwSignal::default(),
             fixes_rev: RwSignal::new(0),
             cover_search: RwSignal::new(None),
             auto: Autos::new(),
@@ -464,6 +466,7 @@ impl Conn {
                 self.room.set(r);
                 self.room_known.set(true);
             }
+            Some(ServerMsg::KeepPlaying(k)) => self.keep.set(k),
             Some(ServerMsg::Headphones(h)) => self.headphones.set(h),
             Some(ServerMsg::RoomMeters(m)) => self.meters.set_value(crate::room::meter_bytes(&m)),
             Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),

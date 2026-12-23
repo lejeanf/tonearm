@@ -25,6 +25,7 @@ pub struct FakeSong {
     pub track: u16,
     pub disc: u16,
     pub date: String,
+    pub genre: String,
     pub mb_album: String,
     pub art: Option<FakeArt>,
 }
@@ -61,6 +62,11 @@ impl FakeSong {
         self
     }
 
+    pub fn genre(mut self, g: &str) -> Self {
+        g.clone_into(&mut self.genre);
+        self
+    }
+
     pub fn mb_album(mut self, id: &str) -> Self {
         id.clone_into(&mut self.mb_album);
         self
@@ -83,6 +89,7 @@ impl FakeSong {
             ("Title", &self.title),
             ("Album", &self.album),
             ("Date", &self.date),
+            ("Genre", &self.genre),
             ("MUSICBRAINZ_ALBUMID", &self.mb_album),
         ] {
             if !value.is_empty() {
@@ -285,6 +292,7 @@ struct Model {
     started: Option<Instant>,
     repeat: bool,
     random: bool,
+    unheard: Vec<u32>,
     consume: bool,
     single: &'static str,
     xfade: u32,
@@ -298,6 +306,9 @@ struct Model {
     seen: Vec<String>,
     db_update: u64,
     pictures: HashMap<(String, bool), std::sync::Arc<Vec<u8>>>,
+    refuses: Option<String>,
+    takes_first: usize,
+    cuts_in: Option<(String, Vec<String>)>,
 }
 
 impl Model {
@@ -322,7 +333,40 @@ impl Model {
         self.version
     }
 
+    fn reshuffle(&mut self) {
+        let playing = self.current.and_then(|c| self.queue.get(c)).map(|e| e.id);
+        self.unheard = self
+            .queue
+            .iter()
+            .map(|e| e.id)
+            .filter(|id| Some(*id) != playing)
+            .collect();
+        if self.random {
+            crate::library::play::shuffle(&mut self.unheard, u64::from(self.version) + 1);
+        }
+    }
+
+    fn next_pos(&self) -> Option<usize> {
+        if self.random {
+            let id = self.unheard.first()?;
+            return self.queue.iter().position(|e| e.id == *id);
+        }
+        let next = self.current? + 1;
+        if next < self.queue.len() {
+            Some(next)
+        } else {
+            (self.repeat && !self.queue.is_empty()).then_some(0)
+        }
+    }
+
     fn start_at(&mut self, pos: usize) {
+        if self.current.is_none() {
+            self.reshuffle();
+        }
+        if let Some(e) = self.queue.get(pos) {
+            let id = e.id;
+            self.unheard.retain(|i| *i != id);
+        }
         self.current = Some(pos);
         self.state = State::Play;
         self.base_ms = 0;
@@ -355,21 +399,18 @@ impl Model {
             }
             return events;
         }
-        let mut next = cur + 1;
+        if self.random && self.repeat && self.unheard.is_empty() {
+            self.reshuffle();
+        }
+        let next = self.next_pos().map(|p| self.queue[p].id);
         if ended && self.consume {
             self.remove_pos(cur);
             events.push("playlist");
-            next = cur;
         }
-        if next >= self.queue.len() {
-            if self.repeat && !self.queue.is_empty() {
-                next = 0;
-            } else {
-                self.stop();
-                return events;
-            }
+        match next.and_then(|id| self.queue.iter().position(|e| e.id == id)) {
+            Some(p) => self.start_at(p),
+            None => self.stop(),
         }
-        self.start_at(next);
         events
     }
 
@@ -377,7 +418,8 @@ impl Model {
         if pos >= self.queue.len() {
             return;
         }
-        self.queue.remove(pos);
+        let gone = self.queue.remove(pos).id;
+        self.unheard.retain(|i| *i != gone);
         let v = self.bump();
         for e in self.queue.iter_mut().skip(pos) {
             e.version = v;
@@ -410,6 +452,8 @@ impl Model {
         {
             self.current = Some(c + 1);
         }
+        let turn = (u64::from(id) * 7919) % (self.unheard.len() as u64 + 1);
+        self.unheard.insert(turn as usize, id);
         id
     }
 
@@ -538,6 +582,12 @@ impl Model {
             let dur = self.duration_of(c);
             let _ = writeln!(o, "song: {c}");
             let _ = writeln!(o, "songid: {}", e.id);
+            if self.single == "0"
+                && let Some(p) = self.next_pos()
+            {
+                let _ = writeln!(o, "nextsong: {p}");
+                let _ = writeln!(o, "nextsongid: {}", self.queue[p].id);
+            }
             let _ = writeln!(o, "time: {}:{}", el / 1000, dur / 1000);
             let _ = writeln!(o, "elapsed: {}.{:03}", el / 1000, el % 1000);
             let _ = writeln!(o, "bitrate: 905");
@@ -576,6 +626,7 @@ impl FakeMpd {
                 started: None,
                 repeat: false,
                 random: false,
+                unheard: Vec::new(),
                 consume: false,
                 single: "0",
                 xfade: 0,
@@ -589,6 +640,9 @@ impl FakeMpd {
                 seen: Vec::new(),
                 db_update: 1_600_000_000,
                 pictures: HashMap::new(),
+                refuses: None,
+                takes_first: 0,
+                cuts_in: None,
             })),
             events,
         }
@@ -668,6 +722,25 @@ impl FakeMpd {
         let mut m = self.lock();
         m.holds_updates = hold;
         m.updating &= hold;
+    }
+
+    pub fn refuse(&self, part_of_path: Option<&str>) {
+        let mut m = self.lock();
+        (m.refuses, m.takes_first) = (part_of_path.map(str::to_owned), 0);
+    }
+
+    pub fn refuse_after(&self, songs: usize) {
+        let mut m = self.lock();
+        (m.refuses, m.takes_first) = (Some(String::new()), songs);
+    }
+
+    pub fn cut_in_at(&self, command: &str, uris: &[String]) {
+        self.lock().cuts_in = Some((command.to_owned(), uris.to_vec()));
+    }
+
+    pub fn end_song(&self) {
+        let events = self.lock().advance(true);
+        self.emit(&events);
     }
 
     pub fn set_error(&self, err: Option<&str>) {
@@ -1010,6 +1083,14 @@ impl FakeMpd {
         let no_song = || (50, "No such song".to_owned());
         let mut events: Vec<&'static str> = Vec::new();
         let mut out = String::new();
+        if let Some((_, uris)) = m.cuts_in.take_if(|(at, _)| at == name) {
+            for uri in &uris {
+                if let Some(i) = m.library.iter().position(|s| s.uri == *uri) {
+                    m.add(i, None);
+                }
+            }
+            events.push("playlist");
+        }
         match name {
             "ping" => {}
             "status" => out = m.status(),
@@ -1179,7 +1260,10 @@ impl FakeMpd {
                     m.library.push(FakeSong::new(uri, "", "", "", 0));
                     matches.push(m.library.len() - 1);
                 }
-                if matches.is_empty() {
+                let named = m.refuses.as_ref().is_some_and(|r| uri.contains(r));
+                let refused = named && m.takes_first == 0;
+                m.takes_first = m.takes_first.saturating_sub(1);
+                if matches.is_empty() || refused {
                     return Err((50, "No such directory".into()));
                 }
                 let at: Option<usize> = match args.get(1).map(String::as_str) {
@@ -1245,6 +1329,7 @@ impl FakeMpd {
             }
             "clear" => {
                 m.queue.clear();
+                m.unheard.clear();
                 m.bump();
                 m.stop();
                 events.extend(["playlist", "player"]);
@@ -1255,6 +1340,7 @@ impl FakeMpd {
             }
             "random" => {
                 m.random = flag(0)?;
+                m.reshuffle();
                 events.push("options");
             }
             "consume" => {

@@ -84,6 +84,7 @@ targets enable and a release build does not.
 | `--library managed` | For renaming with Lidarr. |
 | `--library titles` | Titles that repeat the number and artist, for the tag editor. |
 | `--library garbled` | UTF-16 tags read in the wrong byte order. |
+| `--library genres` | 24 albums with genres and years, for Keep playing. |
 | `--library contact` | Albums named with contact text. |
 | `--library scale` or `300x4000` | A generated library: the scale budgets' (3,000 albums, 40,000 tracks), or any size. |
 | `--preload N` | Tracks already in the queue (default 8). |
@@ -427,7 +428,8 @@ Each mutation puts one bug of a class back into the server, runs its guard or jo
 requires the failure it names and restores the file. A guard is a test of `tests/guards`, of
 another test file when written `file|test` (the tag writer's: `tag_merge|…`, `tag_paths|…`),
 or of the library when its name starts with `tidy::`. A mutation whose anchor is gone is a
-failure, not a pass. Add one for every new guard.
+failure, not a pass. A bug that two checks prevent takes a tuple of anchors and one of
+replacements, so that both go at once. Add one for every new guard.
 
 ```sh
 python3 scripts/prove-ui.py                # every interface mutation, on a clean tree

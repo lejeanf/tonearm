@@ -177,6 +177,7 @@ pub(super) struct AppState {
     pub(super) trash: Arc<crate::trash::Trash>,
     pub(super) host: Arc<crate::host::Host>,
     pub(super) headphones: crate::headphones::Headphones,
+    pub(super) keep_playing: crate::autofill::KeepPlaying,
 }
 
 fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig {
@@ -253,6 +254,26 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         secrets: cfg.secrets.clone(),
         activity: cfg.player.clone(),
     });
+    let clock = cfg.automation_clock.clone().map_or_else(
+        || std::sync::Arc::new(crate::automation::SystemClock::new()) as _,
+        |c| c.0,
+    );
+    let host = Arc::new(crate::host::Host::new(
+        cfg.state_dir.clone(),
+        cfg.music_root.clone(),
+    ));
+    let headphones = crate::headphones::Headphones::start(host.clone(), cfg.mixer_socket.clone());
+    let ratings = crate::ratings::Ratings::start(cfg.library.clone(), cfg.state_dir.clone());
+    let keep_playing = crate::autofill::KeepPlaying::start(crate::autofill::Config {
+        player: cfg.player.clone(),
+        library: cfg.library.clone(),
+        ratings: ratings.clone(),
+        settings: cfg.settings.clone(),
+        room: room.clone(),
+        headphones: headphones.subscribe(),
+        clock: Arc::clone(&clock),
+        state_dir: cfg.state_dir.clone(),
+    });
     let automations = crate::automation::Automations::start(crate::automation::Config {
         state_dir: cfg.state_dir.clone(),
         room: room.clone(),
@@ -260,10 +281,8 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         playlists: cfg.playlists.clone(),
         radios: radios.clone(),
         secrets: cfg.secrets.clone(),
-        clock: cfg.automation_clock.clone().map_or_else(
-            || std::sync::Arc::new(crate::automation::SystemClock::new()) as _,
-            |c| c.0,
-        ),
+        clock,
+        keep_playing: keep_playing.clone(),
         timing: cfg.automation_timing,
         policy: crate::automation::shelly::Policy {
             allow_loopback: cfg.shelly_allow_loopback,
@@ -310,7 +329,6 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
     if let Some(library) = &cfg.library {
         library.use_artist_images(std::sync::Arc::new(lidarr.clone()));
     }
-    let ratings = crate::ratings::Ratings::start(cfg.library.clone(), cfg.state_dir.clone());
     if let Some(player) = &cfg.player {
         crate::ratings::spawn_skip(ratings.clone(), player.clone());
     }
@@ -343,10 +361,6 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         duplicates: Some(duplicates.clone()),
     });
     sweep_unfinished(cfg.music_root.clone(), cfg.state_dir.clone());
-    let host = Arc::new(crate::host::Host::new(
-        cfg.state_dir.clone(),
-        cfg.music_root.clone(),
-    ));
     let fixes = crate::fixes::spawn(crate::fixes::Sources {
         covers: covers.clone(),
         tidy: tidy.clone(),
@@ -355,7 +369,8 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
     });
     AppState {
         fixes,
-        headphones: crate::headphones::Headphones::start(host.clone(), cfg.mixer_socket.clone()),
+        headphones,
+        keep_playing,
         host,
         duplicates,
         ratings,

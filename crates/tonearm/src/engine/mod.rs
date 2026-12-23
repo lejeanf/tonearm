@@ -36,6 +36,7 @@ enum Req {
 pub struct PlayerView {
     pub state: PlayState,
     pub elapsed_ms: u32,
+    pub has_next: bool,
 }
 
 pub struct EngineConfig {
@@ -101,6 +102,14 @@ impl Handle {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Req::Player(tx)).await.ok()?;
         rx.await.ok()
+    }
+
+    pub async fn has_next(&self) -> Option<bool> {
+        self.view().await.map(|v| v.has_next)
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
     }
 
     pub async fn log(&self, entry: NewEntry) {
@@ -172,6 +181,7 @@ impl Handle {
             PlayerView {
                 state: PlayState::Stop,
                 elapsed_ms: 0,
+                has_next: false,
             }
         };
         let lines = if matches!(cmd, Command::SetVolume { .. } | Command::SetMute { .. }) {
@@ -382,6 +392,7 @@ impl Actor {
                 let view = PlayerView {
                     state: self.mirror.player.state,
                     elapsed_ms: self.mirror.elapsed_now_ms(Instant::now()).unwrap_or(0),
+                    has_next: self.mirror.has_next,
                 };
                 let _ = reply.send(view);
             }
@@ -609,7 +620,11 @@ mod tests {
     use super::*;
 
     fn view(state: PlayState, elapsed_ms: u32) -> PlayerView {
-        PlayerView { state, elapsed_ms }
+        PlayerView {
+            state,
+            elapsed_ms,
+            has_next: false,
+        }
     }
 
     fn lines(cmd: Command, v: PlayerView) -> Vec<String> {

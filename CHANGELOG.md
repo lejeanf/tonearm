@@ -8,6 +8,14 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Keep playing.** When your queue is about to end, songs from your own library follow: close in
+  genre, artist or year, never one you dislike, each with the reason it was picked. Your own songs
+  always play first. **Not this time** lets the music stop after this queue, and Settings >
+  Playback turns it off. It is on by default, so an automation that waits for the music to stop
+  runs later than before.
+
 ## [0.1.13] - 2026-12-23
 
 ### Added

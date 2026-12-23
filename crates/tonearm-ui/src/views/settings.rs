@@ -102,11 +102,17 @@ fn Playback() -> impl IntoView {
     let crossfade = bound_choice(conn, setting::PLAYBACK_CROSSFADE, &setting::CROSSFADES, 1);
     let replaygain = bound_choice(conn, setting::PLAYBACK_REPLAYGAIN, &setting::REPLAYGAINS, 0);
     let gapless = bound_switch(conn, setting::PLAYBACK_GAPLESS);
+    let keep = super::keep_playing::keep_switch(conn);
     view! {
         <Group title="Playback">
             <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=crossfade/>
             <Choice label="ReplayGain" options=&["Off", "Track", "Album"] value=replaygain/>
             <Toggle label="Gapless albums" on=gapless hint="No crossfade between the tracks of an album"/>
+            <Toggle
+                label="Keep playing"
+                on=keep
+                hint="When your queue ends, songs from your library follow. Automations that wait for the music to stop run later"
+            />
             <HeadphonesSwitch/>
         </Group>
         <super::host::AudioOutput/>

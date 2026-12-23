@@ -1,0 +1,970 @@
+#![cfg(unix)]
+
+mod support;
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use support::fake_room::FakeRoom;
+use support::*;
+use tokio_tungstenite::tungstenite::Message;
+use tonearm::autofill::FILE_NAME;
+use tonearm::automation::{ClockRef, FixedClock};
+use tonearm::mpd::fake::{FakeMpd, FakeSong};
+use tonearm::settings::{Settings, Values};
+use tonearm_proto::automation::{Action, Rule, Trigger};
+use tonearm_proto::keep_playing::Quiet;
+use tonearm_proto::library::LibItem;
+use tonearm_proto::setting::{PLAYBACK_KEEP_PLAYING, ROOM_CUEMIX_URL};
+use tonearm_proto::{ClientMsg, Command, KeepAct, KeepPlaying, Rating, ServerMsg, Single};
+
+type Failed = Box<dyn std::error::Error>;
+type TestResult = Result<(), Failed>;
+
+const LONG: Duration = Duration::from_secs(10);
+const SETTLED: Duration = Duration::from_millis(400);
+const START_MS: u64 = 1_765_000_000_000;
+const THREE_HOURS_MS: u64 = 10_800_000;
+
+fn path(artist: usize, song: usize) -> String {
+    format!("Artist {artist}/Album/{song:02}.flac")
+}
+
+fn artist(uri: &str) -> &str {
+    uri.split('/').next().unwrap_or_default()
+}
+
+fn songs(artists: usize, each: usize) -> Vec<FakeSong> {
+    let one = |a: usize, n: usize| {
+        FakeSong::new(
+            &path(a, n),
+            &format!("Song {a}-{n}"),
+            &format!("Artist {a}"),
+            "Album",
+            200,
+        )
+        .date("1975")
+        .genre("Krautrock")
+    };
+    (0..artists)
+        .flat_map(|a| (1..=each).map(move |n| (a, n)))
+        .map(|(a, n)| one(a, n))
+        .collect()
+}
+
+struct Rig {
+    mpd: MpdRig,
+    web: Harness,
+    ws: Ws,
+    seen: Arc<Mutex<KeepPlaying>>,
+    settings: Arc<Settings>,
+    clock: Arc<FixedClock>,
+    dir: TempDir,
+    next: u32,
+}
+
+async fn serve(
+    mpd: &MpdRig,
+    dir: &Path,
+    settings: &Arc<Settings>,
+    clock: &Arc<FixedClock>,
+) -> Result<(Harness, Ws, Arc<Mutex<KeepPlaying>>), Failed> {
+    let (player, library) = (mpd.player.clone(), mpd.library.clone());
+    let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
+        client: mpd.client.clone(),
+        player: player.clone(),
+        library: Some(library.clone()),
+    });
+    let (state, settings, clock) = (dir.join("state"), settings.clone(), clock.clone());
+    let web = harness_tuned(None, fixture_assets(), move |cfg| {
+        cfg.player = Some(player);
+        cfg.library = Some(library);
+        cfg.playlists = Some(playlists);
+        cfg.state_dir = Some(state);
+        cfg.settings = settings;
+        cfg.automation_clock = Some(ClockRef(clock));
+    })
+    .await?;
+    let seen = Arc::new(Mutex::new(KeepPlaying::default()));
+    let (mut watcher, latest) = (connect(&web).await?, seen.clone());
+    tokio::spawn(async move {
+        while let Some(Ok(Message::Text(t))) = watcher.next().await {
+            if let Ok(ServerMsg::KeepPlaying(k)) = serde_json::from_str(t.as_ref()) {
+                *latest.lock().unwrap() = k;
+            }
+        }
+    });
+    let ws = connect(&web).await?;
+    Ok((web, ws, seen))
+}
+
+impl Rig {
+    async fn start(tag: &str) -> Result<Self, Failed> {
+        Self::with(tag, songs(30, 3), Values::new()).await
+    }
+
+    async fn with(tag: &str, songs: Vec<FakeSong>, values: Values) -> Result<Self, Failed> {
+        let dir = TempDir::new(&format!("keep-{tag}"))?;
+        let mpd = mpd_rig(FakeMpd::new(songs), &dir, None)?;
+        eventually("the library", LONG, || mpd.library.index().built_ms > 0).await?;
+        let (settings, clock) = (Settings::in_memory(values), FixedClock::at(START_MS));
+        let (web, ws, seen) = serve(&mpd, &dir, &settings, &clock).await?;
+        Ok(Self {
+            mpd,
+            web,
+            ws,
+            seen,
+            settings,
+            clock,
+            dir,
+            next: 1,
+        })
+    }
+
+    async fn ask(&mut self, cmd: Command) -> Result<Option<String>, Failed> {
+        self.next += 1;
+        send(&mut self.ws, self.next, cmd).await
+    }
+
+    async fn tell(&mut self, cmd: Command) -> TestResult {
+        let error = self.ask(cmd.clone()).await?;
+        assert_eq!(error, None, "{cmd:?}");
+        Ok(())
+    }
+
+    async fn play(&mut self, uri: &str) -> TestResult {
+        self.tell(Command::LibraryPlay {
+            item: LibItem::Track {
+                uri: uri.to_owned(),
+            },
+            shuffle: false,
+            from: None,
+        })
+        .await
+    }
+
+    async fn append(&mut self, uri: &str, next: bool) -> TestResult {
+        self.tell(Command::LibraryQueue {
+            item: LibItem::Track {
+                uri: uri.to_owned(),
+            },
+            next,
+        })
+        .await
+    }
+
+    async fn burst(&mut self, cmds: &[Command]) -> TestResult {
+        for cmd in cmds.iter().cloned() {
+            self.next += 1;
+            let msg = ClientMsg::Command { id: self.next, cmd };
+            let text = serde_json::to_string(&msg)?;
+            self.ws.send(Message::text(text)).await?;
+        }
+        let last = self.next;
+        let done = |m: &ServerMsg| matches!(m, ServerMsg::Ack(a) if a.id == last).then_some(());
+        until(&mut self.ws, done).await
+    }
+
+    async fn act(&mut self, act: KeepAct) -> TestResult {
+        self.tell(Command::KeepPlaying { act }).await
+    }
+
+    async fn options(&mut self, random: Option<bool>, repeat: Option<bool>) -> TestResult {
+        self.tell(Command::SetOptions {
+            repeat,
+            random,
+            single: None,
+            consume: None,
+            crossfade_s: None,
+        })
+        .await
+    }
+
+    fn queue(&self) -> Vec<String> {
+        self.mpd.mpd.queue_uris()
+    }
+
+    fn view(&self) -> KeepPlaying {
+        self.seen.lock().unwrap().clone()
+    }
+
+    async fn playing(&self) -> Result<Option<u32>, Failed> {
+        let snap = self.mpd.player.subscribe().await.ok_or("no player")?.0;
+        Ok(snap.player.current.map(|t| t.id))
+    }
+
+    async fn moved_from(&self, before: Option<u32>) -> TestResult {
+        for _ in 0..500 {
+            if self.playing().await? != before {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Err("the next song: never happened".into())
+    }
+
+    async fn end_song(&mut self) -> TestResult {
+        let before = self.playing().await?;
+        self.mpd.mpd.end_song();
+        self.moved_from(before).await
+    }
+
+    async fn next_song(&mut self) -> TestResult {
+        let before = self.playing().await?;
+        self.tell(Command::Next).await?;
+        self.moved_from(before).await
+    }
+
+    fn tries(&self) -> usize {
+        let seen = self.mpd.mpd.commands_seen();
+        seen.iter().filter(|c| c.starts_with("addid")).count()
+    }
+
+    async fn someone_adds_two_at(&mut self, command: &str) -> TestResult {
+        self.act(KeepAct::Off).await?;
+        self.play(&path(0, 1)).await?;
+        self.queue_of(1).await?;
+        self.stays(1).await?;
+        let theirs = [path(20, 1), path(21, 1)];
+        self.mpd.mpd.cut_in_at(command, &theirs);
+        self.act(KeepAct::On).await?;
+        self.queue_of(3).await?;
+        self.stays(3).await?;
+        assert_eq!(self.queue()[1..], theirs, "their songs and no other");
+        assert!(self.view().songs.is_empty(), "{:?}", self.view());
+        Ok(())
+    }
+
+    async fn queue_of(&self, n: usize) -> Result<Vec<String>, Failed> {
+        let mut last = 0;
+        let done = eventually("the queue", LONG, || {
+            last = self.queue().len();
+            last == n
+        })
+        .await;
+        done.map_err(|_| format!("{n} songs wanted, {last} there: {:?}", self.view()))?;
+        Ok(self.queue())
+    }
+
+    async fn quiet(&self, why: Option<Quiet>) -> TestResult {
+        let done = eventually("quiet", LONG, || self.view().quiet == why).await;
+        done.map_err(|_| format!("{why:?} wanted: {:?}", self.view()).into())
+    }
+
+    async fn stays(&self, n: usize) -> TestResult {
+        tokio::time::sleep(SETTLED).await;
+        assert_eq!(self.queue().len(), n, "{:?}", self.queue());
+        Ok(())
+    }
+
+    async fn suggested(&self, n: usize) -> Result<KeepPlaying, Failed> {
+        eventually("the state", LONG, || self.view().songs.len() == n).await?;
+        Ok(self.view())
+    }
+
+    async fn ids(&self) -> Result<Vec<u32>, Failed> {
+        let snap = self.mpd.player.subscribe().await.ok_or("no player")?.0;
+        Ok(snap.queue.tracks.iter().map(|t| t.id).collect())
+    }
+
+    async fn restart(&mut self) -> TestResult {
+        let again = self.dir.join(format!("again-{}", self.next));
+        std::fs::create_dir_all(&again)?;
+        self.mpd = mpd_rig(self.mpd.mpd.clone(), &again, None)?;
+        eventually("the library", LONG, || {
+            self.mpd.library.index().built_ms > 0
+        })
+        .await?;
+        let (web, ws, seen) = serve(&self.mpd, &self.dir, &self.settings, &self.clock).await?;
+        (self.web, self.ws, self.seen) = (web, ws, seen);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_music_goes_on_after_your_last_song() -> TestResult {
+    let mut rig = Rig::start("on").await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    assert_eq!(q[0], path(0, 1));
+    assert_eq!(q.iter().collect::<HashSet<_>>().len(), 11, "no repeat");
+    let view = rig.suggested(10).await?;
+    assert!(view.on);
+    assert_eq!(view.quiet, None);
+    assert_eq!(view.songs[0].why, "Krautrock, 1975");
+    let ids = rig.ids().await?;
+    let named: Vec<u32> = view.songs.iter().map(|s| s.id).collect();
+    assert_eq!(named, ids[1..], "each suggestion is named, in queue order");
+    rig.mpd.mpd.end_song();
+    rig.stays(11).await?;
+    assert!(rig.mpd.mpd.is_playing());
+    let plays = rig.mpd.mpd.commands_seen();
+    let plays = plays
+        .iter()
+        .filter(|c| *c == "play" || c.starts_with("play ") || c.starts_with("playid"))
+        .count();
+    assert_eq!(plays, 1, "only your own play");
+    Ok(())
+}
+
+#[tokio::test]
+async fn it_waits_for_the_end_of_your_queue_and_tops_up_its_own() -> TestResult {
+    let mut rig = Rig::start("when").await?;
+    for n in 0..5 {
+        assert!(rig.mpd.mpd.add_from_outside(&path(n, 1)));
+    }
+    rig.stays(5).await?;
+    rig.tell(Command::Play).await?;
+    rig.stays(5).await?;
+    for _ in 0..2 {
+        rig.tell(Command::Next).await?;
+    }
+    rig.stays(5).await?;
+    rig.tell(Command::Next).await?;
+    rig.queue_of(15).await?;
+    for _ in 0..8 {
+        rig.tell(Command::Next).await?;
+    }
+    rig.stays(15).await?;
+    rig.tell(Command::Next).await?;
+    let q = rig.queue_of(23).await?;
+    assert_eq!(q.iter().collect::<HashSet<_>>().len(), 23, "no repeat");
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_is_added_while_paused_or_stopped() -> TestResult {
+    let mut rig = Rig::start("paused").await?;
+    assert!(rig.mpd.mpd.add_from_outside(&path(0, 1)));
+    rig.stays(1).await?;
+    rig.act(KeepAct::Off).await?;
+    rig.tell(Command::Play).await?;
+    rig.tell(Command::Pause).await?;
+    rig.act(KeepAct::On).await?;
+    rig.stays(1).await?;
+    assert!(!rig.mpd.mpd.is_playing());
+    rig.tell(Command::Play).await?;
+    rig.queue_of(11).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_switch_off_takes_the_suggestions_away_and_undo_brings_them_back() -> TestResult {
+    let mut rig = Rig::start("off").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    rig.suggested(10).await?;
+    rig.act(KeepAct::Off).await?;
+    rig.queue_of(1).await?;
+    assert_eq!(rig.settings.get(PLAYBACK_KEEP_PLAYING), "off");
+    assert!(!rig.suggested(0).await?.on);
+    rig.stays(1).await?;
+    rig.act(KeepAct::Undo).await?;
+    assert_eq!(rig.queue_of(11).await?, before, "the same songs");
+    assert_eq!(rig.settings.get(PLAYBACK_KEEP_PLAYING), "on");
+    assert!(rig.suggested(10).await?.on);
+    let late = rig.ask(Command::KeepPlaying { act: KeepAct::Undo }).await?;
+    assert_eq!(late.as_deref(), Some("It is too late to undo that"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_undo_at_once_brings_back_the_same_songs() -> TestResult {
+    let mut rig = Rig::start("at-once").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    let turns = [KeepAct::NotThisTime, KeepAct::Off];
+    for (round, off) in turns.into_iter().cycle().take(10).enumerate() {
+        let acts = [off, KeepAct::Undo, off, KeepAct::Undo];
+        let cmds = acts.map(|act| Command::KeepPlaying { act });
+        rig.burst(&cmds[..2 + 2 * (round / 2 % 2)]).await?;
+        rig.stays(11).await?;
+        rig.suggested(10).await?;
+        assert_eq!(rig.queue(), before, "round {round}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_undo_before_the_songs_are_seen_adds_them_once() -> TestResult {
+    let mut rig = Rig::start("unseen").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    for round in 0..20 {
+        rig.act(KeepAct::Off).await?;
+        rig.queue_of(1).await?;
+        rig.suggested(0).await?;
+        let acts = [KeepAct::On, KeepAct::NotThisTime, KeepAct::Undo];
+        rig.burst(&acts.map(|act| Command::KeepPlaying { act }))
+            .await?;
+        tokio::time::sleep(SETTLED).await;
+        assert_eq!(rig.queue().len(), 11, "round {round}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn song_changes_that_arrive_after_your_taps_are_not_failures() -> TestResult {
+    let mut rig = Rig::start("fast").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    rig.burst(&[const { Command::SetVolume { percent: 40 } }; 4])
+        .await?;
+    for _ in 0..4 {
+        rig.end_song().await?;
+    }
+    rig.stays(11).await?;
+    assert_eq!(rig.queue(), before, "nothing was taken away");
+    assert_eq!(rig.view().quiet, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn not_this_time_lasts_until_you_start_something_else() -> TestResult {
+    let mut rig = Rig::start("hold").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.queue_of(1).await?;
+    rig.quiet(Some(Quiet::ThisQueue)).await?;
+    assert!(rig.view().on, "the setting stays on");
+    rig.act(KeepAct::Undo).await?;
+    assert_eq!(rig.queue_of(11).await?, before);
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.queue_of(1).await?;
+    let id = rig.ids().await?[0];
+    rig.tell(Command::PlayFrom { id }).await?;
+    rig.append(&path(3, 1), false).await?;
+    rig.stays(2).await?;
+    rig.quiet(Some(Quiet::ThisQueue)).await?;
+    rig.play(&path(1, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.queue_of(1).await?;
+    rig.tell(Command::QueueClear).await?;
+    rig.queue_of(0).await?;
+    rig.quiet(None).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeat_and_single_keep_it_quiet() -> TestResult {
+    let mut rig = Rig::start("repeat").await?;
+    rig.options(None, Some(true)).await?;
+    rig.play(&path(0, 1)).await?;
+    rig.quiet(Some(Quiet::Repeat)).await?;
+    rig.stays(1).await?;
+    rig.options(None, Some(false)).await?;
+    rig.queue_of(11).await?;
+    rig.options(None, Some(true)).await?;
+    rig.queue_of(1).await?;
+    rig.options(None, Some(false)).await?;
+    rig.queue_of(11).await?;
+    let single = Command::SetOptions {
+        repeat: None,
+        random: None,
+        single: Some(Single::On),
+        consume: None,
+        crossfade_s: None,
+    };
+    rig.tell(single).await?;
+    rig.play(&path(1, 1)).await?;
+    rig.quiet(Some(Quiet::Repeat)).await?;
+    rig.stays(1).await
+}
+
+#[tokio::test]
+async fn a_radio_station_is_left_alone() -> TestResult {
+    let mut rig = Rig::start("radio").await?;
+    let station = station("One", "http://radio.example.com/stream");
+    rig.tell(Command::RadioAdd {
+        station: Box::new(station),
+    })
+    .await?;
+    let id = until(&mut connect(&rig.web).await?, |m| match m {
+        ServerMsg::Radios(r) => r.stations.first().map(|s| s.id),
+        _ => None,
+    })
+    .await?;
+    rig.tell(Command::RadioPlay { id }).await?;
+    rig.quiet(Some(Quiet::Stream)).await?;
+    rig.stays(1).await
+}
+
+fn station(name: &str, url: &str) -> tonearm_proto::radio::StationDraft {
+    serde_json::from_value(serde_json::json!({ "name": name, "streams": [url] })).unwrap()
+}
+
+#[tokio::test]
+async fn your_songs_play_before_the_suggestions() -> TestResult {
+    let mut rig = Rig::start("first").await?;
+    rig.play(&path(0, 1)).await?;
+    let suggested = rig.queue_of(11).await?[1..].to_vec();
+    let mine: Vec<String> = (1..=3)
+        .map(|n| path(29, n))
+        .filter(|u| !suggested.contains(u))
+        .collect();
+    rig.append(&mine[0], false).await?;
+    let wanted = |yours: &[String]| {
+        let mut all = vec![path(0, 1)];
+        all.extend_from_slice(yours);
+        all.extend(suggested.clone());
+        all
+    };
+    let one = wanted(&mine[..1]);
+    eventually("your song first", LONG, || rig.queue() == one).await?;
+    assert!(rig.mpd.mpd.add_from_outside(&mine[1]));
+    let two = wanted(&mine[..2]);
+    eventually("another app's too", LONG, || rig.queue() == two).await?;
+    rig.suggested(10).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_song_put_first_leaves_the_suggestions_where_they_are() -> TestResult {
+    let mut rig = Rig::start("next").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    let mine = (1..=3)
+        .map(|n| path(29, n))
+        .find(|u| !before.contains(u))
+        .ok_or("all taken")?;
+    rig.append(&mine, true).await?;
+    let q = rig.queue_of(12).await?;
+    assert_eq!(q[1], mine);
+    assert_eq!(q[2..], before[1..]);
+    rig.stays(12).await?;
+    let moves = rig.mpd.mpd.commands_seen();
+    assert!(!moves.iter().any(|c| c.starts_with("moveid")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_suggestion_moved_among_your_songs_becomes_yours() -> TestResult {
+    let mut rig = Rig::start("adopt").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.append(&path(1, 1), false).await?;
+    rig.queue_of(12).await?;
+    eventually("yours first", LONG, || rig.queue()[1] == path(1, 1)).await?;
+    rig.stays(12).await?;
+    let ids = rig.ids().await?;
+    rig.tell(Command::QueueMove { id: ids[2], to: 1 }).await?;
+    let left = rig.suggested(9).await?;
+    assert!(left.why(ids[2]).is_none());
+    rig.act(KeepAct::NotThisTime).await?;
+    assert_eq!(rig.queue_of(3).await?[2], path(1, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_shuffle_it_waits_until_everything_was_played() -> TestResult {
+    let mut rig = Rig::start("shuffle").await?;
+    rig.options(Some(true), None).await?;
+    for n in 0..4 {
+        assert!(rig.mpd.mpd.add_from_outside(&path(n, 1)));
+    }
+    rig.tell(Command::Play).await?;
+    rig.stays(4).await?;
+    for _ in 0..2 {
+        rig.tell(Command::Next).await?;
+    }
+    rig.stays(4).await?;
+    rig.tell(Command::Next).await?;
+    rig.queue_of(14).await?;
+    rig.suggested(10).await?;
+    assert!(rig.mpd.mpd.add_from_outside(&path(9, 1)));
+    eventually("yours alone", LONG, || {
+        let q = rig.queue();
+        q.len() == 5 && q.contains(&path(9, 1))
+    })
+    .await?;
+    rig.stays(5).await
+}
+
+#[tokio::test]
+async fn turning_shuffle_on_takes_the_suggestions_out() -> TestResult {
+    let mut rig = Rig::start("mixing").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    for n in 1..4 {
+        rig.append(&path(n, 1), false).await?;
+    }
+    rig.queue_of(14).await?;
+    rig.options(Some(true), None).await?;
+    rig.queue_of(4).await?;
+    rig.stays(4).await
+}
+
+#[tokio::test]
+async fn a_suggestion_you_take_out_is_not_offered_again() -> TestResult {
+    let mut rig = Rig::with("cross", songs(6, 2), Values::new()).await?;
+    rig.play(&path(0, 1)).await?;
+    eventually("suggestions", LONG, || rig.queue().len() > 3).await?;
+    tokio::time::sleep(SETTLED).await;
+    let taken = rig.queue()[1].clone();
+    let id = rig.ids().await?[1];
+    rig.tell(Command::QueueRemove { id }).await?;
+    for _ in 0..25 {
+        rig.tell(Command::Next).await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(!rig.queue().contains(&taken), "{taken} came back");
+    }
+    assert!(rig.queue().len() > 12, "the others do come back");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disliked_suggestion_leaves_and_a_disliked_song_is_passed() -> TestResult {
+    let mut rig = Rig::start("dislike").await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    let dislike = |uri: &str| Command::Rate {
+        item: LibItem::Track {
+            uri: uri.to_owned(),
+        },
+        rating: Some(Rating::Dislike),
+    };
+    rig.tell(dislike(&q[4])).await?;
+    let left = rig.queue_of(10).await?;
+    assert!(!left.contains(&q[4]));
+    rig.tell(Command::Next).await?;
+    tokio::time::sleep(SETTLED).await;
+    let nexts = |rig: &Rig| {
+        let seen = rig.mpd.mpd.commands_seen();
+        seen.iter().filter(|c| *c == "next").count()
+    };
+    assert_eq!(nexts(&rig), 1);
+    rig.tell(dislike(&q[1])).await?;
+    eventually("the song is passed", LONG, || nexts(&rig) == 2).await?;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(nexts(&rig), 2, "once");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_artist_you_skip_twice_is_left_out() -> TestResult {
+    let mut rig = Rig::with("skips", songs(6, 12), Values::new()).await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    let mut skips: HashMap<String, usize> = HashMap::new();
+    let mut known = 11;
+    for at in 1..60 {
+        rig.next_song().await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        eventually("the queue is settled", LONG, || {
+            let (q, view) = (rig.queue().len(), rig.view());
+            view.songs.len() + 1 == q && (q > at + 3 || view.quiet == Some(Quiet::FewSongs))
+        })
+        .await?;
+        let q = rig.queue();
+        for uri in &q[known.min(q.len())..] {
+            let n = skips.get(artist(uri)).copied().unwrap_or(0);
+            assert!(n < 2, "{uri} after {n} skips of the artist");
+        }
+        known = q.len();
+        if rig.view().quiet == Some(Quiet::FewSongs) {
+            assert!(q.len() < 72, "songs were left, but not their artists");
+            return Ok(());
+        }
+        if at > 1 {
+            let passed = q.get(at - 1).ok_or("the queue ended")?;
+            *skips.entry(artist(passed).to_owned()).or_default() += 1;
+        }
+    }
+    Err("it never ran out of artists".into())
+}
+
+#[tokio::test]
+async fn fast_taps_count_one_skip_for_a_song() -> TestResult {
+    let mut rig = Rig::start("taps").await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    rig.tell(Command::Next).await?;
+    tokio::time::sleep(SETTLED).await;
+    rig.burst(&[const { Command::Next }; 5]).await?;
+    tokio::time::sleep(SETTLED).await;
+    let file = rig.dir.join("state").join(FILE_NAME);
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
+    let skips = saved["skips"].as_object().ok_or("no skips")?;
+    assert!(!skips.is_empty(), "a skip was counted");
+    for (name, n) in skips {
+        let passed = q[1..6]
+            .iter()
+            .filter(|uri| artist(uri).eq_ignore_ascii_case(name));
+        let songs = passed.count() as u64;
+        assert!(
+            n.as_u64() <= Some(songs),
+            "{name}: {n} skips of {songs} songs"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn three_hours_without_you_end_it() -> TestResult {
+    let mut rig = Rig::start("away").await?;
+    for n in 0..4 {
+        assert!(rig.mpd.mpd.add_from_outside(&path(n, 1)));
+    }
+    rig.tell(Command::Play).await?;
+    rig.stays(4).await?;
+    rig.clock.set(START_MS + THREE_HOURS_MS);
+    for _ in 0..2 {
+        rig.mpd.mpd.end_song();
+    }
+    rig.quiet(Some(Quiet::Away)).await?;
+    rig.stays(4).await?;
+    rig.tell(Command::RoomRefresh).await?;
+    rig.stays(4).await?;
+    rig.tell(Command::SetVolume { percent: 40 }).await?;
+    rig.queue_of(14).await?;
+    rig.quiet(None).await
+}
+
+#[tokio::test]
+async fn just_under_three_hours_it_goes_on() -> TestResult {
+    let mut rig = Rig::start("nearly").await?;
+    for n in 0..4 {
+        assert!(rig.mpd.mpd.add_from_outside(&path(n, 1)));
+    }
+    rig.tell(Command::Play).await?;
+    rig.stays(4).await?;
+    rig.clock.set(START_MS + THREE_HOURS_MS - 1);
+    for _ in 0..2 {
+        rig.mpd.mpd.end_song();
+    }
+    rig.queue_of(14).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_three_hours_begin_at_the_first_start_and_outlast_a_restart() -> TestResult {
+    let mut rig = Rig::start("first").await?;
+    for n in 0..2 {
+        assert!(rig.mpd.mpd.add_from_outside(&path(n, 1)));
+    }
+    let file = rig.dir.join("state").join(FILE_NAME);
+    tokio::time::sleep(SETTLED).await;
+    if file.exists() {
+        std::fs::remove_file(&file)?;
+    }
+    rig.restart().await?;
+    rig.mpd.client.run("play").await?;
+    rig.queue_of(12).await?;
+    rig.act(KeepAct::Off).await?;
+    rig.queue_of(2).await?;
+    rig.act(KeepAct::On).await?;
+    rig.queue_of(12).await?;
+    rig.mpd.client.run("pause 1").await?;
+    tokio::time::sleep(SETTLED).await;
+    rig.clock.set(START_MS + THREE_HOURS_MS);
+    rig.restart().await?;
+    for _ in 0..9 {
+        rig.mpd.mpd.end_song();
+    }
+    rig.mpd.client.run("play").await?;
+    rig.quiet(Some(Quiet::Away)).await?;
+    rig.stays(12).await
+}
+
+#[tokio::test]
+async fn a_silent_room_ends_it_and_switching_on_resumes() -> TestResult {
+    let room = FakeRoom::start().await;
+    let values = Values::from([(ROOM_CUEMIX_URL.to_owned(), room.url())]);
+    let mut rig = Rig::with("room", songs(30, 3), values).await?;
+    until(&mut connect(&rig.web).await?, |m| match m {
+        ServerMsg::Room(r) if r.connected => Some(()),
+        _ => None,
+    })
+    .await?;
+    rig.play(&path(0, 1)).await?;
+    rig.quiet(Some(Quiet::RoomOff)).await?;
+    rig.stays(1).await?;
+    let on = Command::RoomPower {
+        channel: tonearm_proto::RoomChannel::Main,
+        on: true,
+    };
+    rig.tell(on).await?;
+    rig.queue_of(11).await?;
+    rig.quiet(None).await
+}
+
+#[tokio::test]
+async fn a_queue_started_by_an_automation_ends() -> TestResult {
+    let mut rig = Rig::start("rule").await?;
+    let list = [path(5, 1), path(6, 1)];
+    rig.mpd
+        .mpd
+        .add_stored_playlist("Morning", &[&list[0], &list[1]]);
+    let rule = Rule {
+        id: 0,
+        name: "Morning".into(),
+        enabled: true,
+        trigger: Trigger::PlaybackStops,
+        conditions: vec![],
+        actions: vec![Action::PlayPlaylist {
+            name: "Morning".into(),
+            shuffle: false,
+        }],
+    };
+    rig.tell(Command::RuleSave { rule }).await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.tell(Command::Pause).await?;
+    eventually("only the songs of the rule", LONG, || rig.queue() == list).await?;
+    rig.quiet(Some(Quiet::Automation)).await?;
+    rig.stays(2).await?;
+    rig.play(&path(1, 1)).await?;
+    rig.queue_of(11).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_player_the_page_stays_connected() -> TestResult {
+    let web = harness().await?;
+    let mut ws = connect(&web).await?;
+    let on = |m: &ServerMsg| match m {
+        ServerMsg::KeepPlaying(k) => Some(k.on),
+        _ => None,
+    };
+    assert!(until(&mut ws, on).await?, "on from the start");
+    let act = Command::KeepPlaying { act: KeepAct::Off };
+    let error = send(&mut ws, 1, act).await?;
+    assert_eq!(error.as_deref(), Some("The player is not available"));
+    assert_eq!(send(&mut ws, 2, Command::Ping).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_small_library_says_so() -> TestResult {
+    let mut rig = Rig::with("small", songs(3, 3), Values::new()).await?;
+    rig.play(&path(0, 1)).await?;
+    rig.quiet(Some(Quiet::FewSongs)).await?;
+    rig.stays(1).await
+}
+
+#[tokio::test]
+async fn a_missing_song_is_passed_over_and_three_end_it() -> TestResult {
+    let mut rig = Rig::start("missing").await?;
+    rig.mpd.mpd.refuse(Some("Artist 1/"));
+    rig.play(&path(0, 1)).await?;
+    eventually("others", LONG, || rig.queue().len() > 7).await?;
+    tokio::time::sleep(SETTLED).await;
+    assert!(!rig.queue().iter().any(|u| u.starts_with("Artist 1/")));
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.queue_of(1).await?;
+    rig.mpd.mpd.refuse_after(2);
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(2).await?;
+    rig.stays(2).await?;
+    assert_eq!(rig.view().quiet, None, "one song was taken");
+    rig.mpd.mpd.refuse(Some(".flac"));
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.queue_of(1).await?;
+    rig.act(KeepAct::On).await?;
+    rig.quiet(Some(Quiet::Unplayable)).await?;
+    let before = rig.tries();
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(rig.tries(), before, "it does not keep trying");
+    let log = until(&mut connect(&rig.web).await?, |m| match m {
+        ServerMsg::Snapshot(s) => s
+            .activity
+            .iter()
+            .find(|e| e.code == "keep_playing.stopped")
+            .map(|e| e.message.clone()),
+        _ => None,
+    })
+    .await?;
+    assert!(log.contains("refused three songs"), "{log}");
+    rig.mpd.mpd.refuse(None);
+    rig.tell(Command::SetVolume { percent: 40 }).await?;
+    rig.queue_of(11).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn songs_that_end_at_once_stop_it() -> TestResult {
+    let mut rig = Rig::start("broken").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    for _ in 0..4 {
+        rig.end_song().await?;
+    }
+    rig.quiet(Some(Quiet::Unplayable)).await?;
+    rig.queue_of(5).await?;
+    rig.stays(5).await
+}
+
+#[tokio::test]
+async fn played_suggestions_stay_in_the_queue_when_the_music_stops() -> TestResult {
+    let mut rig = Rig::start("stopped").await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    for _ in 0..3 {
+        rig.tell(Command::Next).await?;
+    }
+    rig.mpd.client.run("stop").await?;
+    rig.stays(11).await?;
+    rig.act(KeepAct::Off).await?;
+    assert_eq!(rig.queue_of(4).await?, q[..4]);
+    rig.stays(4).await
+}
+
+#[tokio::test]
+async fn a_restart_still_knows_what_it_suggested() -> TestResult {
+    let mut rig = Rig::start("restart").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    let known = rig.suggested(10).await?;
+    let file = rig.dir.join("state").join(FILE_NAME);
+    let saved = || std::fs::read_to_string(&file).unwrap_or_default();
+    eventually("the file", LONG, || saved().contains("Krautrock, 1975")).await?;
+    rig.restart().await?;
+    assert_eq!(rig.suggested(10).await?.songs, known.songs);
+    assert_eq!(rig.queue(), before);
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.queue_of(1).await?;
+    eventually("the hold in the file", LONG, || {
+        saved().contains("this_queue")
+    })
+    .await?;
+    rig.restart().await?;
+    rig.quiet(Some(Quiet::ThisQueue)).await?;
+    rig.stays(1).await
+}
+
+#[tokio::test]
+async fn a_queue_that_changes_during_the_adding_gets_nothing() -> TestResult {
+    let mut rig = Rig::start("during").await?;
+    let before = rig.tries();
+    rig.someone_adds_two_at("addid").await?;
+    assert!(rig.tries() > before, "the adding had begun");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_queue_that_changed_before_the_adding_gets_nothing() -> TestResult {
+    let mut rig = Rig::start("changed").await?;
+    let before = rig.tries();
+    rig.someone_adds_two_at("status").await?;
+    assert_eq!(rig.tries(), before, "nothing was even tried");
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_starts_at_once_leave_no_suggestion_of_the_first() -> TestResult {
+    let mut rig = Rig::start("race").await?;
+    for round in 0..15 {
+        let (a, b) = (path(round, 1), path(round, 2));
+        rig.play(&a).await?;
+        rig.play(&b).await?;
+        let q = rig.queue_of(11).await?;
+        assert_eq!(q[0], b, "round {round}");
+        assert!(rig.mpd.mpd.is_playing());
+        rig.suggested(10).await?;
+    }
+    Ok(())
+}

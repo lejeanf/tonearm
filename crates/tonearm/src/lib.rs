@@ -9,6 +9,7 @@ pub fn beta_build() -> Option<&'static str> {
 pub fn ui_build() -> Option<&'static str> {
     option_env!("TONEARM_UI_BUILD")
 }
+pub mod autofill;
 pub mod automation;
 pub mod coalesce;
 pub mod config;
