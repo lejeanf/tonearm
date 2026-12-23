@@ -10,9 +10,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
+use tonearm::settings::{Settings, Values};
+use tonearm::update::{Updater, UpdaterConfig};
 use tonearm::web::admin::AdminToken;
 use tonearm::web::server::{HEADER_READ_TIMEOUT, MAX_WS_PER_IP};
-use tonearm_proto::{Health, HealthStatus, PROTOCOL_VERSION};
+use tonearm_proto::automation::Device;
+use tonearm_proto::library::LibItem;
+use tonearm_proto::radio::StationDraft;
+use tonearm_proto::ratings::Rating;
+use tonearm_proto::{
+    ClientMsg, Command, Health, HealthStatus, PROTOCOL_VERSION, ServerMsg, setting,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -865,5 +873,187 @@ async fn admin_token_off_changes_nothing() -> TestResult {
     assert_eq!(r.status, 404);
     let mut ws = connect(&h).await?;
     assert_eq!(next_json(&mut ws).await?["admin"], false);
+    Ok(())
+}
+
+struct Wired {
+    h: Harness,
+    _server: tonearm::mpd::fake::Server,
+    _dir: TempDir,
+}
+
+const TRACK: &str = "The Example Band/First Light/01 Opening.flac";
+
+async fn wired() -> Result<Wired, Box<dyn std::error::Error>> {
+    let dir = TempDir::new("feeds")?;
+    let rig = mpd_rig(
+        tonearm::mpd::fake::FakeMpd::new(tonearm::mpd::fake::demo_library()),
+        &dir,
+        None,
+    )?;
+    let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
+        client: rig.client.clone(),
+        player: rig.player.clone(),
+        library: Some(rig.library.clone()),
+    });
+    let settings = Settings::in_memory(Values::new());
+    let mut update = UpdaterConfig::new(
+        Some(dir.join("update")),
+        "http://127.0.0.1:9/releases".to_owned(),
+        None,
+    );
+    update.first_check_after = Duration::from_secs(3600);
+    let updater = Updater::start(update, settings.clone());
+    let (player, library) = (rig.player, rig.library.clone());
+    let h = harness_tuned(None, fixture_assets(), move |c| {
+        c.player = Some(player);
+        c.library = Some(library);
+        c.playlists = Some(playlists);
+        c.settings = settings;
+        c.updater = Some(updater);
+    })
+    .await?;
+    let started = std::time::Instant::now();
+    while rig.library.status().hash.is_empty() {
+        assert!(started.elapsed() < T, "the index was never built");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(Wired {
+        h,
+        _server: rig.server,
+        _dir: dir,
+    })
+}
+
+async fn command(ws: &mut Ws, cmd: Command) -> TestResult {
+    let msg = ClientMsg::Command { id: 1, cmd };
+    ws.send(Message::text(serde_json::to_string(&msg)?)).await?;
+    Ok(())
+}
+
+fn kind(msg: &Value) -> String {
+    match msg["of"].as_str() {
+        Some(of) => format!("job {of}"),
+        None => msg["type"].as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+async fn greeting(ws: &mut Ws) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut kinds = Vec::new();
+    while kinds.last().is_none_or(|k| k != "job trash") {
+        kinds.push(kind(&next_json(ws).await?));
+    }
+    Ok(kinds)
+}
+
+#[tokio::test]
+async fn a_new_client_gets_every_feed_in_order() -> TestResult {
+    let w = wired().await?;
+    let mut ws = connect(&w.h).await?;
+    let item = LibItem::Track {
+        uri: TRACK.to_owned(),
+    };
+    let rating = Some(Rating::Like);
+    command(&mut ws, Command::Rate { item, rating }).await?;
+    until(&mut ws, |m| {
+        matches!(m, ServerMsg::Ratings { list } if list.contains(TRACK)).then_some(())
+    })
+    .await?;
+    let mut ws = connect(&w.h).await?;
+    assert_eq!(
+        greeting(&mut ws).await?,
+        [
+            "welcome",
+            "snapshot",
+            "radios",
+            "update",
+            "room",
+            "headphones",
+            "settings",
+            "cover_status",
+            "lidarr",
+            "fixes",
+            "library",
+            "playlists",
+            "automations",
+            "readings",
+            "ratings",
+            "job tidy",
+            "job trash",
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_feed_change_after_the_start_reaches_the_client() -> TestResult {
+    let w = wired().await?;
+    let mut ws = connect(&w.h).await?;
+    greeting(&mut ws).await?;
+
+    let station = Box::new(StationDraft {
+        name: "Example FM".into(),
+        streams: vec!["http://radio.example/stream".into()],
+        ..StationDraft::default()
+    });
+    command(&mut ws, Command::RadioAdd { station }).await?;
+    until(&mut ws, |m| {
+        matches!(m, ServerMsg::Radios(r) if r.stations.len() == 1).then_some(())
+    })
+    .await?;
+
+    command(&mut ws, Command::UpdateCheck).await?;
+    until(&mut ws, |m| matches!(m, ServerMsg::Update(_)).then_some(())).await?;
+
+    let key = setting::ROOM_CUEMIX_URL.to_owned();
+    let value = "http://cuemix.example.lan".to_owned();
+    command(&mut ws, Command::SetSetting { key, value }).await?;
+    let mut seen = (false, false);
+    until(&mut ws, |m| {
+        seen.0 |= matches!(m, ServerMsg::Settings(s)
+            if s.values.get(setting::ROOM_CUEMIX_URL).is_some_and(|v| !v.is_empty()));
+        seen.1 |= matches!(m, ServerMsg::Room(r) if r.configured);
+        (seen == (true, true)).then_some(())
+    })
+    .await?;
+
+    command(&mut ws, Command::LibraryRescan).await?;
+    until(&mut ws, |m| {
+        matches!(m, ServerMsg::Library(_)).then_some(())
+    })
+    .await?;
+
+    let name = "Road trip".to_owned();
+    command(&mut ws, Command::PlaylistCreate { name }).await?;
+    until(&mut ws, |m| {
+        matches!(m, ServerMsg::Playlists(p) if p.playlists.iter().any(|p| p.name == "Road trip"))
+            .then_some(())
+    })
+    .await?;
+
+    let device = Device {
+        id: 0,
+        name: "Coffee machine".into(),
+        addr: "192.0.2.10".into(),
+        channel: 0,
+        model: String::new(),
+        has_password: false,
+    };
+    let password = None;
+    command(&mut ws, Command::DeviceSave { device, password }).await?;
+    until(&mut ws, |m| {
+        matches!(m, ServerMsg::Automations(a) if a.devices.len() == 1).then_some(())
+    })
+    .await?;
+
+    let item = LibItem::Track {
+        uri: TRACK.to_owned(),
+    };
+    let rating = Some(Rating::Dislike);
+    command(&mut ws, Command::Rate { item, rating }).await?;
+    until(&mut ws, |m| {
+        matches!(m, ServerMsg::Ratings { list } if list.contains(TRACK)).then_some(())
+    })
+    .await?;
     Ok(())
 }
