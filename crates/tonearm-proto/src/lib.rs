@@ -3,6 +3,7 @@ pub mod host;
 pub mod keep_playing;
 pub mod library;
 pub mod playlist;
+pub mod podcasts;
 pub mod ratings;
 pub mod validate;
 

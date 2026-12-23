@@ -68,6 +68,7 @@ pub struct WebConfig {
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
     #[doc(hidden)]
     pub discover_connect_to: Option<SocketAddr>,
+    pub podcasts_base: Option<String>,
     #[doc(hidden)]
     pub listenbrainz_url: Option<String>,
     pub settings: Arc<Settings>,
@@ -115,6 +116,7 @@ impl Default for WebConfig {
             lidarr_turn_limits: None,
             lidarr_import: None,
             discover_connect_to: None,
+            podcasts_base: None,
             listenbrainz_url: None,
             settings: Settings::in_memory(Values::new()),
             updater: None,
@@ -141,6 +143,8 @@ impl WebConfig {
             state_dir: Some(cfg.storage.state_dir.clone()),
             mixer_socket: cfg.mpd.mixer_socket.clone(),
             directory_url: cfg.radio.directory_url.trim().to_owned(),
+            podcasts_base: Some(cfg.podcasts.directory_url.trim().to_owned())
+                .filter(|u| !u.is_empty()),
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
             musicbrainz_mirror: cfg.library.musicbrainz_url.trim().to_owned(),
@@ -167,6 +171,7 @@ pub(super) struct AppState {
     pub(super) directory: Arc<crate::radio::directory::Directory>,
     pub(super) room: Room,
     pub(super) covers: Arc<crate::covers::Covers>,
+    pub(super) podcasts: Arc<crate::podcasts::Podcasts>,
     pub(super) automations: crate::automation::Automations,
     pub(super) lidarr: crate::lidarr::Lidarr,
     pub(super) waveforms: Arc<crate::waveform::Waveforms>,
@@ -254,6 +259,12 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         secrets: cfg.secrets.clone(),
         activity: cfg.player.clone(),
     });
+    let podcasts = Arc::new(crate::podcasts::Podcasts::new(
+        fetcher.clone(),
+        cfg.state_dir.as_deref(),
+        cfg.secrets.clone(),
+        cfg.podcasts_base.as_deref(),
+    ));
     let clock = cfg.automation_clock.clone().map_or_else(
         || std::sync::Arc::new(crate::automation::SystemClock::new()) as _,
         |c| c.0,
@@ -379,6 +390,7 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         room,
         automations,
         covers,
+        podcasts,
         lidarr,
         waveforms,
         tidy,
@@ -448,6 +460,7 @@ fn routes(state: AppState) -> Router {
             get(super::library_api::artist_pictures),
         )
         .merge(super::covers_api::routes(&state))
+        .merge(super::podcast_api::routes(&state))
         .merge(super::lidarr_api::routes(&state))
         .merge(super::tidy_api::routes(&state))
         .merge(super::duplicates_api::routes(&state))

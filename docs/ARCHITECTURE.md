@@ -78,6 +78,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `library/` | `scan` reads MPD, `model` groups albums and artists, `snapshot` saves the index, `art` makes thumbnails, `photos` finds artist photos ([Artist images](#artist-images)), `play` turns library items into MPD commands. |
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
 | `covers/` | Cover finder. `mod` holds `Covers` (overview, keys, saving, undo, marks); its other methods are in `search` (one album: ask the sources, keep, pick the best), `bulk` (many albums, approval, the weekly re-check, the job file) and `saved` (`cover-suggestions.json`). `candidates` keeps the pictures, `sources` asks the online sources, `image` decodes, `write` writes `cover.jpg` safely, `store` keeps the marks, `album` is the library trait, `custom` the admin's sources. |
+| `podcasts/` | [Podcasts](#podcasts): `directory` (Podcast Index: signing, search, lookup), `store` (`podcasts.json`), and `Podcasts` (`mod`: the key and secret, search, subscribe). |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy. |
 | `lidarr/` | `api` (the keyed request on `net::http`), HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads), `daily` (a value kept in a file and refreshed in the background). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
@@ -126,7 +127,7 @@ Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 | Module | Role |
 |---|---|
 | `lib.rs` | `ServerMsg`, `ClientMsg`, `Command`, `Snapshot`, `Patch`, `PROTOCOL_VERSION`, setting keys, room and Activity types. |
-| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `unstick.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs`, `ratings.rs`, `host.rs` | The types of that feature, with the pure rules both sides use. |
+| `library.rs`, `playlist.rs`, `radio.rs`, `podcasts.rs`, `covers.rs`, `lidarr.rs`, `unstick.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs`, `ratings.rs`, `host.rs` | The types of that feature, with the pure rules both sides use. |
 | `validate.rs` | Checks the server enforces and the interface shows before sending. |
 
 ## Data flows
@@ -319,7 +320,7 @@ What `tonearm-proto` means beyond its names. Each feature section below has the 
 
 ## Interface
 
-- **Shell:** three tabs (Radios, Music, Settings), a now-playing bar (previous, play/pause,
+- **Shell:** four tabs (Radios, Podcasts, Music, Settings), a now-playing bar (previous, play/pause,
   next, queue), a Queue page and a full player. Hash routes (`#/music/album/12`,
   `#/settings/updates`, ...), so deep links work without server routing.
 - **Look:** Apple-friendly: system fonts, large titles, inset grouped lists, switches,
@@ -1656,6 +1657,33 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
   description), editable; saving sends the usual `radio_add`, which the server validates
   again.
 
+## Podcasts
+
+The Podcasts tab searches your subscriptions first, then the [Podcast Index](https://podcastindex.org)
+directory (`podcasts/`, `web/podcast_api.rs`, `tonearm-proto/src/podcasts.rs`; the page is its own
+lazy chunk, `views/podcasts.rs`).
+
+- **Key.** Podcast Index needs a free key and secret. They are stored as the secrets
+  `podcast_index_key` and `podcast_index_secret` (`secrets.json`, 0600), can be provided as systemd
+  credentials, are never logged and never sent to the browser: `GET /api/podcasts/keys` says only
+  whether each is set. `POST /api/podcasts/keys` (paired devices) sets or clears them. Without a
+  key the search still answers from your subscriptions and the page says where to add one.
+- **Search.** `GET /api/podcasts/search?q=` returns `{key_set, subscriptions, web}`. Subscriptions
+  match the title or author. The web part calls `search/byterm` with `max=30`, through the shared
+  guarded fetcher (`net::Fetcher`: public addresses only, https only, a 2 MiB cap, one request a
+  second to the host). Each request carries `X-Auth-Key`, `X-Auth-Date` and
+  `Authorization: sha1(key + secret + date)`. The directory sees the search words, the key, your
+  public address and the client name, nothing else. A feed is kept only with an https address, an
+  id and a title, and not when the directory marks it dead or not a podcast; an image address that is
+  not https is dropped.
+- **Subscriptions.** `POST /api/podcasts/subscribe` and `/unsubscribe` (paired devices) take
+  `{feed_id}`. Subscribing asks the directory for that feed (`podcasts/byfeedid`) and keeps the
+  answer in `podcasts.json` (at most 500 shows, written atomically). A file that cannot be read is
+  never overwritten: the list stays read-only and says which file to fix.
+- **Test seam.** `[podcasts] directory_url` (`TONEARM_PODCASTS_DIRECTORY_URL`) points the client at
+  a mirror or a fake directory the administrator chose; it skips the public-address rule and follows
+  no redirects, like the radio directory mirror.
+
 ## Requests (Lidarr)
 
 `lidarr/` asks [Lidarr](https://lidarr.audio/) (API v1, Lidarr 3.x) for music
@@ -2335,6 +2363,7 @@ more than the C compiler that `musl-tools` provides.
 |---|---|---|
 | `hyper`, `hyper-util` | The accept loop | `axum::serve` has no header-read timeout; axum already depends on both. |
 | `tokio-tungstenite` | The WebSocket client to the room controller | Plain `ws` only, no TLS. |
+| `sha1` | Signing Podcast Index requests (`SHA-1(key + secret + date)` is the directory's scheme) | RustCrypto, pure Rust, same family as `sha2`. |
 | `sha2`, `base64` | The CSP hashes of the inline scripts and styles | Shared with `build.rs`. |
 | `rustls`, `tokio-rustls`, `webpki-roots` | Outbound HTTPS (`net/`) | The `ring` provider (C and assembly), and the Mozilla root list compiled in: the container has no CA bundle to rely on. |
 | `minisign-verify` | The updater's signature checks | Pure Rust, no dependencies of its own. |
@@ -2437,7 +2466,7 @@ numbered `chunk-N` files.
 | When it is fetched | Chunks |
 |---|---|
 | Before the app replaces the skeleton | the one the opening page needs |
-| Right after the first frame | `player` (full-screen player and queue), `pages` (an artist's page and an album's page, the likeliest tap from Music) and the other tabs: `radios`, `music` (the A-Z list, playlists, search), `settings` (the front page) |
+| Right after the first frame | `player` (full-screen player and queue), `pages` (an artist's page and an album's page, the likeliest tap from Music) and the other tabs: `radios`, `podcasts`, `music` (the A-Z list, playlists, search), `settings` (the front page) |
 | Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates` (with Liked & disliked, the trash and the removal sheet), `tidy` (Tags & names) |
 | On first use | `sections` (the Settings sub-pages), `room-card` or `volume` (the top of Settings), `automations` (devices and the automations editor) |
 

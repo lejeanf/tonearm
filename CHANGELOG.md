@@ -8,6 +8,12 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Podcasts tab.** Search shows in the Podcast Index directory (free key and secret in
+  **Settings > Advanced > Podcasts**) and subscribe to them. Your subscriptions are searched first.
+  The tab loads on demand and adds nothing to the first load but its button.
+
 ## [1.0.0] - 2026-12-23
 
 ### Changed

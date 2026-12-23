@@ -20,6 +20,7 @@ pub struct Config {
     pub room: Room,
     pub update: Update,
     pub radio: Radio,
+    pub podcasts: Podcasts,
     pub lidarr: Lidarr,
 }
 
@@ -154,6 +155,12 @@ pub struct Radio {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Podcasts {
+    pub directory_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Lidarr {
     pub import_dir: PathBuf,
     pub import_dir_in_lidarr: String,
@@ -281,6 +288,10 @@ impl Config {
         text(
             &mut self.radio.directory_url,
             get("TONEARM_RADIO_DIRECTORY_URL"),
+        );
+        text(
+            &mut self.podcasts.directory_url,
+            get("TONEARM_PODCASTS_DIRECTORY_URL"),
         );
         text(
             &mut self.library.musicbrainz_url,
@@ -477,7 +488,7 @@ cuemix_url = \"HTTP://192.0.2.9:8080/\"
     #[test]
     fn every_variable_sets_its_field_and_no_other() {
         type Change = fn(&mut Config);
-        let cases: [(&str, &str, Change); 15] = [
+        let cases: [(&str, &str, Change); 16] = [
             ("TONEARM_BIND", " 127.0.0.1:9001 ", |c| {
                 c.web.bind = SocketAddr::from(([127, 0, 0, 1], 9001));
             }),
@@ -511,6 +522,13 @@ cuemix_url = \"HTTP://192.0.2.9:8080/\"
             ("TONEARM_RADIO_DIRECTORY_URL", " http://192.0.2.9 ", |c| {
                 c.radio.directory_url = "http://192.0.2.9".into();
             }),
+            (
+                "TONEARM_PODCASTS_DIRECTORY_URL",
+                " http://192.0.2.11 ",
+                |c| {
+                    c.podcasts.directory_url = "http://192.0.2.11".into();
+                },
+            ),
             ("TONEARM_MUSICBRAINZ_URL", " http://192.0.2.10 ", |c| {
                 c.library.musicbrainz_url = "http://192.0.2.10".into();
             }),

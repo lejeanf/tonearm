@@ -89,6 +89,7 @@ pub fn SectionPage(section: Section) -> impl IntoView {
         Section::Requests => view! { <super::lidarr::LidarrSettings/> }.into_any(),
         Section::CoverSources => view! { <CoverSources/> }.into_any(),
         Section::Radios => view! { <RadiosPage/> }.into_any(),
+        Section::Podcasts => view! { <PodcastsPage/> }.into_any(),
         Section::Activity => view! { <Activity/> }.into_any(),
         Section::Updates => view! { <super::updates::Updates/> }.into_any(),
         Section::About => view! { <About/> }.into_any(),
@@ -301,6 +302,18 @@ fn CoverSources() -> impl IntoView {
         </Group>
         <Group title="Optional sources">
             <super::covers::CoverKeys/>
+        </Group>
+    }
+}
+
+#[component]
+fn PodcastsPage() -> impl IntoView {
+    view! {
+        <Group title="Podcast Index">
+            <p class="note">
+                "Podcast search uses the Podcast Index directory. Get a free key and secret at api.podcastindex.org, then add them here. Tonearm sends only your search words, signed with the key, and keeps the key on the server."
+            </p>
+            <super::podcast_keys::PodcastKeys/>
         </Group>
     }
 }
