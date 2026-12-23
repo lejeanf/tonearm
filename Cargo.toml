@@ -5,7 +5,7 @@ default-members = ["crates/tonearm", "crates/tonearm-proto"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.1.14"
+version = "0.1.15"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"

@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-23
+
 ### Fixed
 
 - **Keep playing with shuffle.** Switching it off, or **Not this time**, also takes out a suggestion that
