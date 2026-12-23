@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tonearm_proto::duplicates::fmt_bytes;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::ratings::{RemovePreview, TrashDone, TrashList};
-use tonearm_proto::tidy::WorkStatus;
+use tonearm_proto::tidy::{WorkStatus, plural};
 use tonearm_proto::{Rating, Severity, Source};
 
 use crate::engine::activity::NewEntry;
@@ -32,14 +32,6 @@ const LATER: &str =
 const UNSURE: &str = "Tonearm cannot tell which album this is in Lidarr. If Lidarr monitors it, it may download it again.";
 const NOT_YET: &str = "Lidarr does not monitor it again yet: Tonearm keeps trying";
 const SETTLES: std::time::Duration = std::time::Duration::from_secs(10);
-
-fn plural(n: usize, one: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {one}s")
-    }
-}
 
 pub struct Config {
     pub library: Option<library::Handle>,

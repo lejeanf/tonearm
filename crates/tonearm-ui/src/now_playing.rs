@@ -1,5 +1,3 @@
-//! Saved in `localStorage` for the inline script of `index.html`: the JSON shape is shared.
-
 use serde_json::{Value, json};
 
 pub const STORAGE_KEY: &str = "ta:np";
@@ -22,7 +20,6 @@ impl NowPlaying {
         json!({ "title": self.title, "artist": self.artist }).to_string()
     }
 
-    /// A corrupt entry just means an empty skeleton.
     pub fn from_json(raw: &str) -> Option<Self> {
         let v: Value = serde_json::from_str(raw).ok()?;
         Some(Self {

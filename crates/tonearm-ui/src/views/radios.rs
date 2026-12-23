@@ -12,7 +12,7 @@ use crate::http;
 use crate::route::{Route, Section};
 use crate::station;
 use crate::ui::CoverState;
-use crate::ui::{CoverArt, Ic, Sheet, go, store};
+use crate::ui::{Counter, CoverArt, Ic, Sheet, bump, go, store};
 use crate::ws::Conn;
 
 #[component]
@@ -325,7 +325,7 @@ fn results(
         }
         Found::Failed(why) => view! {
             <p class="err-msg pad center" role="alert">{why}</p>
-            <button class="btn ghost" type="button" on:click=move |_| retry.update(|n| *n += 1)>
+            <button class="btn ghost" type="button" on:click=move |_| bump(retry)>
                 "Try again"
             </button>
         }
@@ -367,7 +367,7 @@ fn Discover() -> impl IntoView {
         RwSignal::new(None),
     ];
     let lists = RwSignal::new(None::<Result<RadioFilters, String>>);
-    let asked = StoredValue::new(0u32);
+    let asked = Counter::new();
     load_lists(lists, asked);
     let picking = RwSignal::new(false);
     let col = RwSignal::new(0usize);
@@ -394,17 +394,16 @@ fn Discover() -> impl IntoView {
             DEBOUNCE,
         );
     });
-    let latest = StoredValue::new(0u32);
+    let latest = Counter::new();
     Effect::new(move |_| {
         let q = query.get();
         let picked = filters.map(|f| f.get().map(|v| v.value).unwrap_or_default());
         retry.track();
-        let id = latest.try_get_value().unwrap_or_default().wrapping_add(1);
-        latest.try_set_value(id);
+        let id = latest.take();
         found.set(Found::Loading);
         spawn_local(async move {
             let got = http::get::<RadioSearch>(&search_url(&q, &picked)).await;
-            if latest.try_get_value() != Some(id) {
+            if !latest.is_latest(id) {
                 return;
             }
             found.try_set(match got {
@@ -447,23 +446,20 @@ fn Discover() -> impl IntoView {
 
 type Lists = RwSignal<Option<Result<RadioFilters, String>>>;
 
-fn load_lists(lists: Lists, asked: StoredValue<u32>) {
-    let id = asked.try_get_value().unwrap_or_default().wrapping_add(1);
-    asked.try_set_value(id);
+fn load_lists(lists: Lists, asked: Counter) {
+    let id = asked.take();
     lists.try_set(None);
     spawn_local(async move {
         let got = http::get::<RadioFilters>("/api/radio/filters")
             .await
             .map_err(String::from);
-        if asked.try_get_value() == Some(id) {
+        if asked.is_latest(id) {
             lists.try_set(Some(got));
         }
     });
     set_timeout(
         move || {
-            if asked.try_get_value() == Some(id)
-                && lists.try_with_untracked(Option::is_none) == Some(true)
-            {
+            if asked.is_latest(id) && lists.try_with_untracked(Option::is_none) == Some(true) {
                 lists.try_set(Some(
                     Err("The station directory did not answer.".to_owned()),
                 ));
@@ -473,7 +469,7 @@ fn load_lists(lists: Lists, asked: StoredValue<u32>) {
     );
 }
 
-fn lists_retry(why: String, lists: Lists, asked: StoredValue<u32>) -> AnyView {
+fn lists_retry(why: String, lists: Lists, asked: Counter) -> AnyView {
     view! {
         <p class="err-msg pad center" role="alert">{why}</p>
         <div class="btns">
@@ -488,7 +484,7 @@ fn lists_retry(why: String, lists: Lists, asked: StoredValue<u32>) -> AnyView {
 fn filter_list(
     c: usize,
     lists: Lists,
-    asked: StoredValue<u32>,
+    asked: Counter,
     filters: [RwSignal<Option<FilterValue>>; 3],
     picking: RwSignal<bool>,
 ) -> AnyView {

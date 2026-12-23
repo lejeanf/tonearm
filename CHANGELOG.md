@@ -39,6 +39,8 @@ means nothing has been released yet.
 
 ### Changed
 
+- **Counts of a thousand or more are grouped** everywhere they are said with a word, for example
+  "1,500 stations" in the import preview and "1,500 songs" in the trash.
 - **Room dials follow a fade.** The dial and its number sweep with the level and turn grey only
   once the channel is off, as in CueDesk; an off channel reads **Off** and the level it returns
   to. Turning a dial during a fade sets the level and ends the fade.

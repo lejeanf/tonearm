@@ -1,5 +1,3 @@
-//! See docs/ARCHITECTURE.md, "Lock screen (Media Session)".
-
 use std::cell::{Cell, RefCell};
 
 use js_sys::{Array, Function, Object, Reflect};
@@ -14,7 +12,6 @@ use crate::ws::Conn;
 type Handler = Closure<dyn FnMut(JsValue)>;
 
 thread_local! {
-    /// Swallows the rejection of `play()`.
     static IGNORE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| {});
     static AUDIO: RefCell<Option<HtmlAudioElement>> = const { RefCell::new(None) };
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
@@ -28,7 +25,6 @@ pub struct Shown {
     pub title: String,
     pub artist: String,
     pub album: String,
-    /// `None` for the app icon.
     pub logo: Option<String>,
 }
 
@@ -54,7 +50,6 @@ fn set(obj: &JsValue, key: &str, value: impl Into<JsValue>) {
     let _ = Reflect::set(obj, &JsValue::from_str(key), &value.into());
 }
 
-/// Browsers throw for an action they do not know: ignored.
 fn handle(ms: &JsValue, action: &str, handler: Option<&JsValue>) {
     let _ = call(
         ms,
@@ -66,7 +61,6 @@ fn handle(ms: &JsValue, action: &str, handler: Option<&JsValue>) {
     );
 }
 
-/// Call once.
 pub fn install(conn: Conn) {
     if let Some(ms) = session() {
         let on = |action: &'static str, run: Box<dyn Fn()>| {
@@ -77,7 +71,6 @@ pub fn install(conn: Conn) {
         on(
             "play",
             Box::new(move || {
-                // The silent loop can only start inside the button press, not after the server answers.
                 set_audio(true);
                 set_state("playing");
                 conn.deliver(Command::Play);
@@ -95,7 +88,6 @@ pub fn install(conn: Conn) {
         }
         on("nexttrack", Box::new(move || step(conn, true)));
         on("previoustrack", Box::new(move || step(conn, false)));
-        // With seek handlers iOS shows +-10 s instead of the track buttons.
         handle(&ms, "seekforward", None);
         handle(&ms, "seekbackward", None);
     }
@@ -111,7 +103,6 @@ pub fn install(conn: Conn) {
         }
     });
     SEEK_TO.with(|s| *s.borrow_mut() = Some(seek));
-    // A tap lets the browser start the silent loop it refused before.
     let tap = Closure::<dyn FnMut()>::new(kick);
     if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
         let _ = doc.add_event_listener_with_callback("pointerdown", tap.as_ref().unchecked_ref());
@@ -192,7 +183,6 @@ pub fn describe(t: &Track, fav: Option<&Station>) -> Shown {
     }
 }
 
-/// Full-bleed opaque square so iOS rounds it itself; the build adds a content hash.
 fn app_artwork() -> String {
     web_sys::window()
         .and_then(|w| w.document())
@@ -201,7 +191,6 @@ fn app_artwork() -> String {
         .unwrap_or_else(|| "/icon-512.png".to_owned())
 }
 
-/// Call when the player state or the favourites change.
 pub fn update(player: &Player, mpd_up: bool, radios: Option<&[Station]>, cover: Option<String>) {
     let playing = mpd_up && player.state == PlayState::Play;
     set_audio(playing);
@@ -255,12 +244,10 @@ pub fn update(player: &Player, mpd_up: bool, radios: Option<&[Station]>, cover: 
             set(&pos, "duration", f64::from(d) / 1000.0);
             set(&pos, "position", f64::from(e.min(d)) / 1000.0);
             set(&pos, "playbackRate", 1.0);
-            // Throws while the numbers are momentarily inconsistent; the next event fixes it.
             let _ = call(&ms, "setPositionState", &[pos.into()]);
         }
         (Some(d), None) if d > 0 => set_seekable(&ms, true),
         _ => {
-            // No arguments clears the position (a stream cannot seek).
             set_seekable(&ms, false);
             let _ = call(&ms, "setPositionState", &[]);
         }
@@ -311,7 +298,6 @@ fn kick() {
         return;
     }
     if let Ok(promise) = el.play() {
-        // Refused before the first tap: not worth a console line.
         IGNORE.with(|ignore| {
             let _ = promise.catch(ignore);
         });

@@ -97,6 +97,29 @@ impl Store {
     }
 }
 
+pub fn bump(signal: RwSignal<u32>) {
+    signal.try_update(|n| *n = n.wrapping_add(1));
+}
+
+#[derive(Clone, Copy)]
+pub struct Counter(StoredValue<u32>);
+
+impl Counter {
+    pub fn new() -> Self {
+        Counter(StoredValue::new(0))
+    }
+
+    pub fn take(self) -> u32 {
+        let ticket = self.0.try_get_value().unwrap_or_default().wrapping_add(1);
+        self.0.try_set_value(ticket);
+        ticket
+    }
+
+    pub fn is_latest(self, ticket: u32) -> bool {
+        self.0.try_get_value() == Some(ticket)
+    }
+}
+
 thread_local! {
     static STORE: Cell<Option<Store>> = const { Cell::new(None) };
 }
@@ -993,5 +1016,17 @@ mod tests {
             "over 180 degrees is a large arc"
         );
         assert!(arc_path(0.0, 0.3).contains(" 0 1 "));
+    }
+
+    #[test]
+    fn an_older_ticket_is_stale_after_a_newer_one() {
+        let owner = Owner::new();
+        owner.set();
+        let asked = Counter::new();
+        let first = asked.take();
+        assert!(asked.is_latest(first));
+        let second = asked.take();
+        assert!(!asked.is_latest(first));
+        assert!(asked.is_latest(second));
     }
 }

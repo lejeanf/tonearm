@@ -67,8 +67,7 @@ is_ipv6() {
   while IFS= read -r group; do
     [[ "${group}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
     n=$((n + 1))
-  done < <(tr ':' '
-' <<<"${rest}")
+  done < <(tr ':' '\n' <<<"${rest}")
   if [[ "${v}" == *::* ]]; then (( n <= 7 )); else (( n == 8 )); fi
 }
 is_cuemix_url() {
@@ -84,8 +83,7 @@ is_cuemix_url() {
     [[ ${#host} -le 253 ]] || return 1
     while IFS= read -r label; do
       is_dns_label "${label}" || return 1
-    done < <(tr '.' '
-' <<<"${host}")
+    done < <(tr '.' '\n' <<<"${host}")
     [[ "${host}" != *. && "${host}" != .* ]] || return 1
   else
     return 1
