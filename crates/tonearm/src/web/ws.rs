@@ -642,7 +642,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             return;
         }
     }
-    let mut updates: SelectAll<_> = feeds.into_iter().map(|f| f.later).collect();
+    let mut later: SelectAll<_> = feeds.into_iter().map(|f| f.later).collect();
     let mut cover_searches = app.covers.subscribe_searches();
     let mut tidying = PushedJob::new(JobOf::Tidy, app.tidy.work_status());
     let mut trashing = PushedJob::new(JobOf::Trash, app.trash.job_status());
@@ -749,8 +749,8 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
             }
-            Some(update) = updates.next() => {
-                let Some(msg) = update else { break };
+            Some(next) = later.next() => {
+                let Some(msg) = next else { break };
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }

@@ -380,7 +380,7 @@ impl Conn {
         self,
         cmd: Command,
         done: impl FnOnce(Result<Option<String>, String>) + 'static,
-    ) {
+    ) -> u32 {
         let id = self.take_id();
         let msg = ClientMsg::Command { id, cmd };
         let sent = serde_json::to_string(&msg).is_ok_and(|text| self.send_text(&text));
@@ -391,6 +391,7 @@ impl Conn {
         } else {
             done(Err("Not connected to the server".to_owned()));
         }
+        id
     }
 
     pub fn send_reply(
@@ -422,8 +423,7 @@ impl Conn {
 
     pub fn send_toast_then(self, cmd: Command, answered: impl FnOnce() + 'static) {
         let st = crate::ui::store();
-        let id = self.next_id.get_value();
-        self.send(cmd, move |r| {
+        let id = self.send_note(cmd, move |r| {
             answered();
             if let Err(e) = r {
                 st.tell(&e);
