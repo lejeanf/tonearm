@@ -15,7 +15,7 @@ Files that run on the machine, not in CI. The step-by-step guides are
 | `tonearm-update.path`, `tonearm-update.service` | The updater's root helper: the path unit starts the service when Tonearm writes `/var/lib/tonearm/update-request`; the service runs `tonearm update-apply`, which re-verifies the staged release, swaps the binary, restarts Tonearm, checks `/api/health` and rolls back on failure. Installed by `linux-setup.sh` (also with `--binary-only`) and pushed by `proxmox-setup.sh` (also with `--ctid N`). |
 | `tonearm-host.path`, `tonearm-host.service` | The root helper behind Settings > Library (music folder) and Playback (audio output): `tonearm host-apply`. Installed by the same two scripts. |
 | `tonearm-mixer.socket`, `tonearm-mixer@.service` | The volume of a second sound card: the only unit besides the helpers that may open the sound cards' controls (`tonearm mixer`, no network, no capabilities). Installed by the same two scripts. |
-| `minisign.pub` | The release public key: the updater pins it (compiled in; also copied to `/etc/tonearm/minisign.pub`) and `linux-setup.sh` carries a copy to verify downloads ([`docs/RELEASING.md`](../docs/RELEASING.md)). |
+| `minisign.pub` | The release public key: the updater pins it (compiled in) and `linux-setup.sh` carries a copy to verify downloads ([`docs/RELEASING.md`](../docs/RELEASING.md)). |
 
 ## Upgrading by hand
 

@@ -206,7 +206,7 @@ fn custom_cover_sources(config: &Path) -> Vec<tonearm::covers::custom::CustomSou
 
 async fn update_apply(config: &Config) -> Result<()> {
     use tonearm::update::apply::{self, Helper};
-    use tonearm::update::verify::{INSTALLED_KEY, TrustedKey};
+    use tonearm::update::verify::TrustedKey;
     #[cfg(unix)]
     {
         // SAFETY: geteuid has no preconditions and cannot fail.
@@ -221,7 +221,7 @@ async fn update_apply(config: &Config) -> Result<()> {
         keep_dir: PathBuf::from(apply::KEEP_DIR),
         state_dir: config.storage.state_dir.clone(),
         current: env!("CARGO_PKG_VERSION").to_owned(),
-        key: TrustedKey::trusted(Path::new(INSTALLED_KEY)),
+        key: TrustedKey::trusted(),
         health: apply::health_addr(config.web.bind),
         health_timeout: apply::HEALTH_TIMEOUT,
         restart: Box::new(apply::systemctl_restart),
@@ -395,9 +395,7 @@ async fn serve(loaded: config::Loaded, path: &Path) -> Result<()> {
         tonearm::update::UpdaterConfig::new(
             Some(config.storage.state_dir.clone()),
             config.update.api_url.clone(),
-            tonearm::update::verify::TrustedKey::trusted(Path::new(
-                tonearm::update::verify::INSTALLED_KEY,
-            )),
+            tonearm::update::verify::TrustedKey::trusted(),
         ),
         saved_settings.clone(),
     );

@@ -65,9 +65,8 @@ scp target/x86_64-unknown-linux-musl/release/tonearm root@pve.example.lan:/root/
 
 `proxmox-setup.sh --version vX.Y.Z` downloads
 `tonearm-vX.Y.Z-x86_64-unknown-linux-musl` and `SHA256SUMS` from the GitHub release of
-`lejeanf/tonearm` and checks the minisign signatures with the release keys in `deploy/`
-(`minisign-next.pub` for any version, `minisign.pub` for a `0.x` version only, and only while
-the container runs a `0.x` Tonearm or none), then the SHA-256 sum ([RELEASING.md](RELEASING.md)). It needs `minisign`
+`lejeanf/tonearm` and checks the minisign signatures with the release key in
+`deploy/minisign.pub`, then the SHA-256 sum ([RELEASING.md](RELEASING.md)). It needs `minisign`
 on the host (`apt install minisign`) and refuses to install without it: the sum alone comes
 from the same place as the binary.
 
@@ -350,11 +349,9 @@ The work is split so the service itself never gains any privilege:
 Every step is written to `/var/lib/tonearm/update-status.json`, which the page follows.
 With the admin token on, only a paired device can check, install or roll back.
 
-The release keys are compiled into the binary from `deploy/minisign.pub` (trusted for `0.x`
-releases only) and `deploy/minisign-next.pub` (trusted for any release). A binary whose
-compiled-in current key does not parse reads `/etc/tonearm/minisign.pub`, which the installer
-copies from the checkout; with neither, the page explains that nothing can be verified and installs
-nothing. The page also says when
+The release key is compiled into the binary from `deploy/minisign.pub`, and no key file on the
+machine is read. A binary whose compiled-in key does not parse (a build from a checkout with
+the placeholder) cannot verify anything: the page says so and installs nothing. The page also says when
 the helper units are missing: re-run the installer (`--ctid N` on Proxmox, or
 `linux-setup.sh --binary-only` elsewhere).
 
@@ -554,7 +551,6 @@ own build: `sudo deploy/linux-setup.sh --binary ./tonearm`.
 | `/etc/systemd/system/tonearm.service` | The hardened unit | root, 0644 |
 | `/etc/tonearm/config.toml` | Configuration, generated from `config.example.toml` | root:tonearm, 0640 (the service can read it, not rewrite it) |
 | `/etc/tonearm/cover-sources/` | Optional, made by you: [custom cover sources](ARCHITECTURE.md#custom-cover-sources), read at start | root:tonearm, 0750; files 0640 |
-| `/etc/tonearm/minisign.pub` | The release key, used only when the compiled-in key does not parse | root, 0644 |
 | `/etc/systemd/system/tonearm-update.{path,service}` | The updater's root helper and its trigger (section 11a) | root, 0644 |
 | `/var/lib/tonearm-update/` | The kept binaries: `tonearm.previous` and its version | root, 0700 (created by systemd) |
 | `/var/lib/tonearm/` | State: secrets (`secrets.json`, 0600), the Activity log (`activity.json`), later favourites and caches | tonearm, 0700 (created by systemd) |

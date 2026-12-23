@@ -8,6 +8,16 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+
+### Changed
+
+- **Updates: signed with the new release key only.** Releases from `1.0.0` on are signed with the
+  new Tonearm release key, and the old key is no longer trusted, for any version. A server on
+  `0.1.13` or later updates as usual; one still on `0.1.12` or older installs `1.0.0` with
+  `sudo deploy/linux-setup.sh --version v1.0.0` from a checkout. The updater reads only the key
+  built into it; the installer removes the old copy in `/etc/tonearm/minisign.pub`.
+
 ## [0.1.15] - 2026-12-23
 
 ### Fixed
