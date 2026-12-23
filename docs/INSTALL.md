@@ -18,7 +18,7 @@ sudo bash install.sh
 The installer downloads the latest release and checks its minisign signature against the
 release key it carries, then asks its questions. To check the installer itself first, also
 download `install.sh.minisig` and run
-`minisign -V -P RWSR+fqD+64ZmpAjIYJYMONY/5OlxtCdL6uAU9JF4d+96H9R1QERvJIK -m install.sh`.
+`minisign -V -P RWTmSb9uIv7Vg6GoIvj9T44agNzDqOwfG2Z5H35zZgQGRDGb/y+KcTyG -m install.sh`.
 
 ## The questions
 

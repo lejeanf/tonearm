@@ -5,7 +5,6 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 ENV_FILE="${SCRIPT_DIR}/proxmox.env"
 PUBKEY_FILE="${SCRIPT_DIR}/minisign.pub"
-PUBKEY_NEXT_FILE="${SCRIPT_DIR}/minisign-next.pub"
 RELEASE_BASE="https://github.com/lejeanf/tonearm/releases/download"
 ARCH_TARGET="x86_64-unknown-linux-musl"
 MARKER="tonearm-proxmox-setup"
@@ -224,26 +223,8 @@ load_settings() {
 
 BINARY_FILE=""
 
-major_zero() {
-  [[ "$1" =~ ^v?0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]
-}
-
-installed_major_zero() {
-  [[ -n "${CTID}" ]] && ct_exists "${CTID}" || return 0
-  [[ "$(pct status "${CTID}" 2>/dev/null)" == "status: running" ]] || return 1
-  local present v
-  present="$(pct exec "${CTID}" -- sh -c 'if [ -e /usr/local/bin/tonearm ]; then echo yes; else echo no; fi' </dev/null 2>/dev/null)" || return 1
-  [[ "${present}" == no ]] && return 0
-  [[ "${present}" == yes ]] || return 1
-  v="$(pct exec "${CTID}" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setpriv --reuid=65534 --regid=65534 \
-    --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- \
-    timeout 10 /usr/local/bin/tonearm --version </dev/null 2>/dev/null | awk 'NR == 1 {print $2}')" || return 1
-  major_zero "${v}"
-}
-
 release_keys_for() {
-  release_pubkey "${PUBKEY_NEXT_FILE}" && echo
-  major_zero "$1" && installed_major_zero && release_pubkey "${PUBKEY_FILE}" && echo
+  release_pubkey "${PUBKEY_FILE}" && echo
   return 0
 }
 

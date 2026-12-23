@@ -24,10 +24,6 @@ install -m 0644 "${repo}/THIRD-PARTY-LICENSES.txt" "${out}/THIRD-PARTY-LICENSES.
 key="$(sed -n '2p' "${repo}/deploy/minisign.pub" | tr -d '[:space:]')"
 grep -qxF "RELEASE_KEY=\"${key}\"" "${repo}/deploy/linux-setup.sh" \
 	|| { echo "package-release: RELEASE_KEY in deploy/linux-setup.sh is not the key in deploy/minisign.pub" >&2; exit 1; }
-next=""
-[[ ! -e "${repo}/deploy/minisign-next.pub" ]] || next="$(sed -n '2p' "${repo}/deploy/minisign-next.pub" | tr -d '[:space:]')"
-grep -qxF "RELEASE_KEY_NEXT=\"${next}\"" "${repo}/deploy/linux-setup.sh" \
-	|| { echo "package-release: RELEASE_KEY_NEXT in deploy/linux-setup.sh is not the key in deploy/minisign-next.pub" >&2; exit 1; }
 install -m 0755 "${repo}/deploy/linux-setup.sh" "${out}/install.sh"
 bundle="tonearm-${tag}-installer.tar.gz"
 tar -C "${repo}" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \

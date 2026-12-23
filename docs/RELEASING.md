@@ -60,9 +60,6 @@ and "compare without the `-pre` part" both order pre-releases wrongly, which is 
 `scripts/check-version.sh` wants the same version in `Cargo.toml`, in the three workspace crates
 of `Cargo.lock` and in the first dated entry of `CHANGELOG.md`, and an Ed25519 key in
 `deploy/minisign.pub` (a placeholder or an SLH-DSA key fails it before the merge tags anything).
-When `deploy/minisign-next.pub` exists it must also be an Ed25519 key, other than the current
-one. Releases are always signed with the current key; the next key is the one installed
-servers will trust from `1.0.0` on ([ARCHITECTURE.md](ARCHITECTURE.md), `verify.rs`).
 Version `0.0.0` means nothing is released: it needs only `## [Unreleased]` and is never tagged.
 The release-tag job runs no third-party code (git, awk and `gh` only) and never moves a tag or
 publishes a version twice.

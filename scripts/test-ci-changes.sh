@@ -29,7 +29,6 @@ expect "server web" crates/tonearm-proto/src/lib.rs
 expect "server web" Cargo.lock crates/tonearm/Cargo.toml
 expect "server web release" Cargo.toml Cargo.lock
 expect "server web release" deploy/minisign.pub
-expect "server web release" deploy/minisign-next.pub
 expect "server" config.example.toml
 expect "release" scripts/package-release.sh
 expect "release" scripts/check-version.sh
