@@ -1670,6 +1670,46 @@ MUTATIONS = [
         "added.iter().any(|k| k.id == *id)",
         "added.iter().any(|k| k.id != *id)",
     ),
+    (
+        "Keep playing: a suggested song you queue plays twice",
+        "keep_playing|a_suggested_song_you_queue",
+        "queued last",
+        "autofill/mod.rs",
+        "ahead.partition(|k| yours.contains(k.uri.as_str()));",
+        "ahead.partition(|k| k.id == 0 && yours.contains(k.uri.as_str()));",
+    ),
+    (
+        "Keep playing: a suggested song you put next plays twice",
+        "keep_playing|a_suggested_song_you_put_next",
+        "put next",
+        "autofill/mod.rs",
+        "if !lines.is_empty() {",
+        "if last_new.is_some_and(|i| i > first) {",
+    ),
+    (
+        "Keep playing: suggestions stay before a suggested song you queue",
+        "keep_playing|a_suggested_song_you_queue",
+        "queued last",
+        "autofill/mod.rs",
+        "let end = now.q.tracks.len() - 1 - twice.len();",
+        "let end = now.q.tracks.len() - 1;",
+    ),
+    (
+        "Keep playing: songs you already heard are taken out again",
+        "keep_playing|songs_you_already_heard",
+        "shuffle false",
+        "autofill/mod.rs",
+        "            .skip(from)\n            .filter(|t| !options.random",
+        "            .skip(from.min(0))\n            .filter(|t| !options.random",
+    ),
+    (
+        "Keep playing: with shuffle, songs you already heard are taken out again",
+        "keep_playing|songs_you_already_heard",
+        "shuffle true",
+        "autofill/mod.rs",
+        ".filter(|t| !options.random && !ours",
+        ".filter(|t| !ours",
+    ),
 ]
 
 

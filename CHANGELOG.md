@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Keep playing: a suggested song you queue yourself plays once.** It takes its place among your
+  songs and leaves the suggestions. It stayed in both before.
+
 ## [1.0.0] - 2026-12-23
 
 ### Changed
