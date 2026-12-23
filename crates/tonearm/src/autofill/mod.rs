@@ -596,15 +596,15 @@ impl Keeper {
             self.edit(lines, now).await;
             return true;
         }
-        let tail = now
+        let after_yours = now
             .q
             .tracks
             .iter()
             .rposition(|t| !ours.contains(&t.id))
-            .unwrap_or(0);
+            .map_or(0, |i| i + 1);
         self.st
             .songs
-            .retain(|k| !now.is_ahead(k) || now.at.get(&k.id).is_some_and(|i| *i > tail));
+            .retain(|k| !now.is_ahead(k) || now.at.get(&k.id).is_some_and(|i| *i >= after_yours));
         self.drop_unwanted(now).await
     }
 
@@ -628,7 +628,6 @@ impl Keeper {
             && now.p.state == PlayState::Play
             && !now.p.options.random
             && self.skipped_disliked != Some(k.id)
-            && now.first_ahead() < now.q.tracks.len()
         {
             self.skipped_disliked = Some(k.id);
             self.touches += 1;
@@ -873,9 +872,12 @@ impl Keeper {
             self.st.songs.extend(added);
             return true;
         };
+        let ours = |id: &u32| added.iter().any(|k| k.id == *id);
         let still_there = after.playlist_length as usize == now.q.tracks.len() + added.len()
             && after.state != PlayState::Stop
-            && after.song_id.is_some_and(|id| now.at.contains_key(&id));
+            && after
+                .song_id
+                .is_some_and(|id| now.at.contains_key(&id) || ours(&id));
         if still_there {
             self.st.songs.extend(added);
         } else {

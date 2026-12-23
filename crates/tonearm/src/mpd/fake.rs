@@ -310,6 +310,7 @@ struct Model {
     takes_first: usize,
     output: (String, bool),
     cuts_in: Option<(String, Vec<String>)>,
+    ends_with: Option<usize>,
 }
 
 impl Model {
@@ -645,6 +646,7 @@ impl FakeMpd {
                 takes_first: 0,
                 output: ("null".to_owned(), true),
                 cuts_in: None,
+                ends_with: None,
             })),
             events,
         }
@@ -742,6 +744,10 @@ impl FakeMpd {
 
     pub fn cut_in_at(&self, command: &str, uris: &[String]) {
         self.lock().cuts_in = Some((command.to_owned(), uris.to_vec()));
+    }
+
+    pub fn end_song_with(&self, in_the_queue: usize) {
+        self.lock().ends_with = Some(in_the_queue);
     }
 
     pub fn end_song(&self) {
@@ -1089,6 +1095,10 @@ impl FakeMpd {
         let no_song = || (50, "No such song".to_owned());
         let mut events: Vec<&'static str> = Vec::new();
         let mut out = String::new();
+        let queued = m.queue.len();
+        if m.ends_with.take_if(|n| *n == queued).is_some() {
+            events.extend(m.advance(true));
+        }
         if let Some((_, uris)) = m.cuts_in.take_if(|(at, _)| at == name) {
             for uri in &uris {
                 if let Some(i) = m.library.iter().position(|s| s.uri == *uri) {
