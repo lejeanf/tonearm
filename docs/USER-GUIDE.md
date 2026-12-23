@@ -734,8 +734,10 @@ a level meter, a dial and an on/off button. Volume and power go through
 [cuemix-web](https://github.com/lejeanf/cuemix-web), so the dials also follow changes made
 on its own screen (and the other way round). Turn a dial to set the level; **On** and **Off**
 fade, and the monitors go through their speaker-plug sequence. When a channel is off, turning
-its dial chooses the level its next **On** fades back to. An off channel is grey and keeps
-showing that level; it does not fall with the fade. Changes apply immediately; there are no
+its dial chooses the level its next **On** fades back to. The dial and its number follow a
+fade as it runs; once the channel is off the dial turns grey at the level it comes back to, and the box reads
+**Off** and "returns to" that level.
+Turning a dial during a fade sets the level and ends the fade. Changes apply immediately; there are no
 Save buttons.
 A speaker plug switched at the wall shows on the **On** button within about 30 seconds, or at
 once when you come back to the page (with a cuemix-web newer than 0.10.0).

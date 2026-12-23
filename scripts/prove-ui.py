@@ -99,6 +99,15 @@ MUTATIONS = [
         'drop(done);',
     ),
     (
+        "unit",
+        'a dial that holds its return level and greys during a fade',
+        'a_fade_out_shows_the_live_level',
+        'grey during a fade',
+        'src/room.rs',
+        'level.fading.is_none() && !level.on',
+        '!intent(level)',
+    ),
+    (
         "browser",
         'a last value dropped when the dial goes away',
         'room.spec.ts|lifting the finger, hiding the page and leaving it',

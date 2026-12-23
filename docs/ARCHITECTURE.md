@@ -498,11 +498,13 @@ down, why.
   second fall, a 1.5 s peak mark, marks at −40/−18/−6 dBFS on a −60..0 scale), writes the DOM
   only when a bar moved, and with `prefers-reduced-motion` follows the level in coarse steps
   without peak marks.
-- **Off state:** an off channel, or one fading out, is drawn grey (arc and needle) and keeps
-  showing the level its next *On* returns to; it never follows the fade down to −100. The
-  level comes from cuemix-web's `return_db`; when a cuemix-web does not send it, the mirror
-  keeps the last steady level before the fade-out. A drag on a grey knob sets that return
-  level.
+- **Fades and off state:** during a fade the dial and the number show the live level and keep
+  their colours, and a turn sets the level, which ends the fade (cuemix-web's rule). The
+  button already shows where the channel is heading. Once a channel is off and nothing fades,
+  the box is drawn grey, its number reads "Off", a line under the name says "returns to X dB"
+  and the dial stands at that level, as in CueDesk. The level comes from
+  cuemix-web's `return_db`; when a cuemix-web does not send it, the mirror keeps the last
+  steady level before the fade-out. A drag on a grey knob sets that return level.
 - **Link:** reconnects with backoff (0.5 s doubling to 15 s, plus jitter), drops a silent link
   after 45 s, and after a reconnect takes the fresh snapshot. While it is down the card shows
   a status line with disabled controls and commands are refused with a readable reason.
