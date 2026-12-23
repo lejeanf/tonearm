@@ -1678,6 +1678,14 @@ MUTATIONS = [
         "if now.pictures() != before.pictures() {",
         "if false {",
     ),
+    (
+        "a file that cannot be read reported as too large",
+        "lib|tidy::tags::tests::a_file_that_cannot_be_read_is_not_called_too_large",
+        "a folder is reported as",
+        "tidy/tags.rs",
+        "        std::io::ErrorKind::Other => FileError::TooLarge,\n        _ => e.into(),",
+        "        _ => FileError::TooLarge,",
+    ),
 ]
 
 
