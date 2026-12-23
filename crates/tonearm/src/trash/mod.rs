@@ -16,6 +16,7 @@ use tonearm_proto::{Rating, Severity, Source};
 use crate::engine::activity::NewEntry;
 use crate::fileerror::FileError;
 use crate::library;
+use crate::lidarr::monitoring::{Leaving, Removal};
 use crate::ratings::Ratings;
 
 pub use crate::fsutil::off;
@@ -25,6 +26,11 @@ pub use bin::{
 
 const RESTORING: &str = "Restoring";
 const EMPTYING: &str = "Emptying the trash";
+const ANSWERS: std::time::Duration = std::time::Duration::from_secs(5);
+const LATER: &str =
+    "Lidarr does not answer. The album can still be removed; Tonearm tells Lidarr later.";
+const UNSURE: &str = "Tonearm cannot tell which album this is in Lidarr. If Lidarr monitors it, it may download it again.";
+const NOT_YET: &str = "Lidarr does not monitor it again yet: Tonearm keeps trying";
 const SETTLES: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn plural(n: usize, one: &str) -> String {
@@ -98,20 +104,32 @@ impl Task for Empty {
 
 impl Trash {
     pub fn new(cfg: Config) -> Arc<Self> {
+        cfg.lidarr.use_trash(cfg.bin.clone());
         Arc::new(Self { cfg })
     }
 
     pub fn list(&self) -> TrashList {
-        self.cfg.bin.list()
+        self.mark_waiting(self.cfg.bin.list())
+    }
+
+    fn mark_waiting(&self, mut list: TrashList) -> TrashList {
+        let waits = self.cfg.lidarr.not_told_to_stop();
+        if !waits.is_empty() {
+            let ids = self.cfg.bin.holding(&waits);
+            for i in &mut list.items {
+                i.lidarr_waits = ids.contains(&i.id);
+            }
+        }
+        list
     }
 
     pub async fn overview(&self) -> TrashList {
         let bin = self.cfg.bin.clone();
         match off(move || Ok(bin.overview())).await {
-            Ok(list) => list,
+            Ok(list) => self.mark_waiting(list),
             Err(why) => TrashList {
                 why: why.to_string(),
-                ..self.cfg.bin.list()
+                ..self.list()
             },
         }
     }
@@ -128,7 +146,7 @@ impl Trash {
         self.cfg.bin.retry().await
     }
 
-    async fn look(&self, album: u32) -> Result<(String, String, plan::Plan), String> {
+    async fn look(&self, album: u32) -> Result<(Leaving, plan::Plan), String> {
         let index = self
             .cfg
             .library
@@ -143,14 +161,20 @@ impl Trash {
                 .map_err(|e| FileError::Other(e.to_owned()))?;
             bin.writable().map_err(FileError::Other)?;
             let plan = plan::plan(bin.root(), &index, al).map_err(FileError::Other)?;
-            Ok((al.title.clone(), al.artist_name.clone(), plan))
+            let leaving = Leaving {
+                artist: al.artist_name.clone(),
+                title: al.title.clone(),
+                release: al.mb_album.clone(),
+                paths: plan.own.clone(),
+            };
+            Ok((leaving, plan))
         })
         .await
         .map_err(String::from)
     }
 
     pub async fn preview(&self, album: u32) -> RemovePreview {
-        let (title, artist, plan) = match self.look(album).await {
+        let (leaving, plan) = match self.look(album).await {
             Ok(v) => v,
             Err(blocked) => {
                 return RemovePreview {
@@ -159,23 +183,34 @@ impl Trash {
                 };
             }
         };
-        let (lidarr, warning) = match self.cfg.lidarr.monitored_album(&artist, &title).await {
-            Ok(id) => (id.is_some(), String::new()),
-            Err(_) => (
-                false,
-                "Lidarr cannot be reached: if it monitors this album, it may download it again."
-                    .to_owned(),
-            ),
+        let (title, artist) = (leaving.title.clone(), leaving.artist.clone());
+        let asked = tokio::time::timeout(ANSWERS, self.cfg.lidarr.removal(leaving)).await;
+        let (removal, warning) = match asked {
+            Ok(Ok(r)) if r.unsure => (r, UNSURE),
+            Ok(Ok(r)) => (r, ""),
+            Ok(Err(_)) | Err(_) => {
+                let later = Removal {
+                    monitored: true,
+                    ..Removal::default()
+                };
+                (later, LATER)
+            }
         };
         RemovePreview {
             title,
             artist,
             files: plan.files,
             bytes: plan.bytes,
-            lidarr,
+            lidarr: removal.monitored,
             blocked: String::new(),
-            warning,
+            warning: warning.to_owned(),
+            other_copy: removal.other_copy,
+            request: removal.request,
         }
+    }
+
+    async fn monitored_again(&self) -> bool {
+        self.cfg.lidarr.tell(ANSWERS).await || !self.cfg.lidarr.has_to_monitor_again()
     }
 
     async fn log(&self, code: &'static str, message: &str) {
@@ -212,26 +247,11 @@ impl Trash {
     }
 
     pub async fn remove(&self, album: u32, unmonitor: bool) -> Result<TrashDone, String> {
-        let _w = self.cfg.bin.single().await?;
-        let (title, artist, plan) = self.look(album).await?;
-        let lidarr = if unmonitor {
-            let failed = |e| {
-                format!("Lidarr could not be told to stop ({e}). Untick the box to remove anyway.")
-            };
-            let id = self
-                .cfg
-                .lidarr
-                .monitored_album(&artist, &title)
-                .await
-                .map_err(failed)?;
-            if let Some(id) = id {
-                self.cfg
-                    .lidarr
-                    .set_monitored(id, false)
-                    .await
-                    .map_err(failed)?;
-            }
-            id
+        let alone = self.cfg.bin.single().await?;
+        let (leaving, plan) = self.look(album).await?;
+        let (title, artist) = (leaving.title.clone(), leaving.artist.clone());
+        let telling = if unmonitor {
+            self.cfg.lidarr.album_leaving(leaving)
         } else {
             None
         };
@@ -255,7 +275,6 @@ impl Trash {
                     files: plan.files,
                     bytes: plan.bytes,
                     units: plan.units,
-                    lidarr,
                     rating: before,
                 })
             })
@@ -266,8 +285,8 @@ impl Trash {
                 if let Err(e) = self.cfg.ratings.set_gone_album(&artist, &title, before) {
                     tracing::warn!(error = %e, "cannot save the album's rating");
                 }
-                if let Some(id) = lidarr {
-                    let _ = self.cfg.lidarr.set_monitored(id, true).await;
+                if let Some(id) = telling {
+                    self.cfg.lidarr.album_left(id, why == FileError::NoAnswer);
                 }
                 return Err(why.to_string());
             }
@@ -282,6 +301,11 @@ impl Trash {
             ),
         )
         .await;
+        if let Some(id) = telling {
+            self.cfg.lidarr.album_left(id, true);
+            drop(alone);
+            self.cfg.lidarr.tell(ANSWERS).await;
+        }
         Ok(TrashDone {
             id: entry.id,
             warnings: Vec::new(),
@@ -289,11 +313,15 @@ impl Trash {
     }
 
     pub async fn restore(&self, id: u64) -> Result<TrashDone, String> {
-        let _w = self.cfg.bin.single().await?;
+        let alone = self.cfg.bin.single().await?;
         let done = self.restore_locked(id).await;
         self.cfg.bin.flush_off().await;
-        let done = done.map_err(String::from)?;
+        let (mut done, again) = done.map_err(String::from)?;
         self.rescan();
+        drop(alone);
+        if again && !self.monitored_again().await {
+            done.warnings.push(NOT_YET.to_owned());
+        }
         Ok(done)
     }
 
@@ -308,22 +336,27 @@ impl Trash {
     async fn restore_all(&self, ids: Vec<u64>) {
         let _w = self.cfg.bin.writing.lock().await;
         let bin = &self.cfg.bin;
+        let mut again = false;
         for id in ids {
             let name = bin.entry(id).map_or_else(|| id.to_string(), |e| e.title);
             if bin.stop_asked(&name) {
                 break;
             }
             let r = self.restore_locked(id).await;
-            if let Ok(done) = &r {
+            if let Ok((done, monitors)) = &r {
+                again |= monitors;
                 for w in &done.warnings {
                     bin.failed(format!("{name}: {w}"));
                 }
             }
-            let gave_up = r == Err(FileError::NoAnswer);
+            let gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
             bin.stepped(&id.to_string(), &name, r.map(|_| true));
             if gave_up {
                 break;
             }
+        }
+        if again && !self.monitored_again().await {
+            bin.failed(NOT_YET.to_owned());
         }
         self.finish_job("restored").await;
     }
@@ -337,9 +370,10 @@ impl Trash {
         self.cfg.bin.end();
     }
 
-    async fn restore_locked(&self, id: u64) -> Result<TrashDone, FileError> {
+    async fn restore_locked(&self, id: u64) -> Result<(TrashDone, bool), FileError> {
         let bin = self.cfg.bin.clone();
         let entry = self.cfg.bin.off(move || bin.restore(id)).await?;
+        let mut again = self.cfg.lidarr.came_back(&entry.units);
         if entry.kind == bin::Kind::Song {
             let line = format!(
                 "Restored {} \u{2013} {} from the trash",
@@ -348,10 +382,11 @@ impl Trash {
             let n = entry.units.len();
             self.log_with("library.song_restored", &line, entry.units, n)
                 .await;
-            return Ok(TrashDone {
+            let done = TrashDone {
                 id,
                 warnings: Vec::new(),
-            });
+            };
+            return Ok((done, again));
         }
         let mut done = TrashDone {
             id,
@@ -365,11 +400,9 @@ impl Trash {
             done.warnings
                 .push(format!("The album's rating could not be saved: {e}"));
         }
-        if let Some(album) = entry.lidarr
-            && let Err(e) = self.cfg.lidarr.set_monitored(album, true).await
-        {
-            done.warnings
-                .push(format!("Lidarr does not monitor it again: {e}"));
+        if let Some(album) = entry.lidarr {
+            self.cfg.lidarr.monitor_again(album);
+            again = true;
         }
         self.log(
             "library.album_restored",
@@ -379,7 +412,7 @@ impl Trash {
             ),
         )
         .await;
-        Ok(done)
+        Ok((done, again))
     }
 
     pub async fn start_empty(self: &Arc<Self>) -> Result<WorkStatus, String> {

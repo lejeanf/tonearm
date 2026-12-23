@@ -318,6 +318,7 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         playlists.use_ratings(ratings.clone());
     }
     lidarr.use_ratings(ratings.clone());
+    duplicates.use_lidarr(lidarr.clone());
     let trash = crate::trash::Trash::new(crate::trash::Config {
         library: cfg.library.clone(),
         bin: bin.clone(),

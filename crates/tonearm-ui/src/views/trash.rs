@@ -32,6 +32,11 @@ fn row(i: &TrashItem) -> Row {
             (by, i.path.clone())
         }
     };
+    let under = if i.lidarr_waits {
+        format!("{under} \u{b7} Lidarr not told yet, trying again")
+    } else {
+        under
+    };
     Row {
         key: i.id.to_string(),
         title: i.title.clone(),
@@ -289,6 +294,7 @@ mod tests {
             since_ms: 0,
             kind,
             album: "Al".into(),
+            lidarr_waits: false,
             path: format!("A/Al/0{id}.flac"),
         }
     }
@@ -342,6 +348,14 @@ mod tests {
         assert_eq!(
             (a.key.as_str(), a.under.as_str()),
             ("1", "Album \u{b7} 2 files")
+        );
+        let waits = row(&TrashItem {
+            lidarr_waits: true,
+            ..item(TrashKind::Album, 1)
+        });
+        assert_eq!(
+            waits.under,
+            "Album \u{b7} 2 files \u{b7} Lidarr not told yet, trying again"
         );
         let s = row(&item(TrashKind::Song, 2));
         assert_eq!(

@@ -132,6 +132,7 @@ pub struct Duplicates {
     trash: Arc<Bin>,
     bell: crate::fixes::Bell,
     activity: Option<crate::engine::Handle>,
+    lidarr: std::sync::OnceLock<crate::lidarr::Lidarr>,
 }
 
 fn id_of(paths: &[String]) -> String {
@@ -193,6 +194,7 @@ impl Duplicates {
             state_dir: cfg.state_dir,
             mpd: cfg.mpd,
             activity: cfg.activity,
+            lidarr: std::sync::OnceLock::new(),
             detected: Mutex::new(None),
             check: Mutex::new(Check::default()),
             hidden: Mutex::new(None),
@@ -816,6 +818,7 @@ impl Duplicates {
             self.trash.stepped(p, p, r);
         }
         let keepers = spares(&groups);
+        let mut moved = Vec::new();
         for p in aside {
             if self.trash.stop_asked(p) {
                 break;
@@ -833,12 +836,22 @@ impl Duplicates {
                 }
             };
             let gave_up = r == Err(FileError::NoAnswer);
+            if r.is_ok() {
+                moved.push(p.clone());
+            }
             self.trash.stepped(p, p, r.map(|()| true));
             if gave_up {
                 break;
             }
         }
+        if let Some(lidarr) = self.lidarr.get() {
+            lidarr.copies_left(moved);
+        }
         Ok(())
+    }
+
+    pub fn use_lidarr(&self, lidarr: crate::lidarr::Lidarr) {
+        let _ = self.lidarr.set(lidarr);
     }
 
     fn move_spare(&self, path: &str, keeper: &str) -> Result<(), FileError> {

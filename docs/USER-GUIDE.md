@@ -621,8 +621,14 @@ folder. **Close** puts the list away.
 On an album page, tap **⋯**, then **Remove album from disk…**. Tonearm shows the number of
 files and their size before anything happens. **Move to trash** takes the album out of the
 library and marks it disliked; if Lidarr monitors it, a box (ticked) stops Lidarr from
-downloading it again. **Undo** in the message that follows, or **Restore** in [the
-trash](#the-trash), puts it all back.
+downloading it again, and an open request for it is closed. **Undo** in the message that
+follows, or **Restore** in [the trash](#the-trash), puts the album back.
+
+Lidarr keeps monitoring the album when another copy of it stays in your library, or when
+Tonearm cannot tell for sure which album it is in Lidarr; the page says so. If Lidarr does not
+answer, the album is removed anyway and Tonearm tells Lidarr later: until then its row in the
+trash says **Lidarr not told yet, trying again**. Setting aside every song of Lidarr's own copy
+in Duplicates stops it the same way.
 
 ### The trash
 
@@ -634,7 +640,7 @@ sees the share. The page says where it is. It is listed under **Music > Trash**.
 with where it goes back, its size and when it was trashed.
 
 - **Restore** puts one back where it was. An album comes back whole, with the rating it had
-  and Lidarr monitoring it again; a song comes back in Duplicates' **To review**. Tick several (Shift
+  and, if Tonearm had stopped it, Lidarr monitoring it again; a song comes back in Duplicates' **To review**. Tick several (Shift
   ticks a run) for **Restore N**: it runs on the server with the same progress card and
   **Stop** as Duplicates.
 - **Empty trash** deletes everything in it after a confirmation that says how many albums,

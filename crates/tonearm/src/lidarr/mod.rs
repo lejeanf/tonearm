@@ -7,6 +7,7 @@ pub mod discover;
 mod explore;
 mod mb;
 pub mod model;
+pub mod monitoring;
 mod related;
 mod room;
 mod slskd;
@@ -24,7 +25,6 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
-use tonearm_proto::library::fold;
 use tonearm_proto::lidarr::{
     AlbumHit, ArtistDetail, ArtistHit, LidarrState, Options, Presence, Problem, Profile,
     RequestBody, RequestItem, RootFolder as RootFolderMsg, SearchResults, Stage, TestResult,
@@ -182,6 +182,7 @@ struct Inner {
     error: Mutex<Option<Problem>>,
     room: room::Room,
     turn: Turn,
+    monitoring: monitoring::Monitoring,
     state: watch::Sender<LidarrState>,
     kick: Notify,
     searched_again_ms: AtomicU64,
@@ -215,6 +216,7 @@ impl Lidarr {
             .unwrap_or(u64::MAX),
             room: room::Room::new(cfg.music_root.clone(), cfg.disk),
             turn: Turn::new(cfg.turn_limits),
+            monitoring: monitoring::Monitoring::open(cfg.state_dir.as_deref()),
             music_root: cfg.music_root,
             searched_again_ms: AtomicU64::new(again::last_sent_ms(
                 store.entries.iter().map(|e| e.searched_ms),
@@ -250,6 +252,7 @@ impl Lidarr {
             });
         }
         tokio::spawn(run(inner.clone()));
+        tokio::spawn(monitoring::run(inner.clone()));
         Self { inner }
     }
 
@@ -261,36 +264,11 @@ impl Lidarr {
         let _ = self.inner.ratings.set(ratings);
     }
 
-    pub async fn monitored_album(
-        &self,
-        artist: &str,
-        title: &str,
-    ) -> Result<Option<i64>, LidarrError> {
-        let Ok(client) = self.inner.client() else {
-            return Ok(None);
-        };
-        let artists: Vec<Artist> = client.get_max("/artist", discover::BIG_ANSWER).await?;
-        let wanted = fold(artist);
-        let Some(owner) = artists.iter().find(|a| fold(&a.artist_name) == wanted) else {
-            return Ok(None);
-        };
-        let albums: Vec<Album> = client.get(&format!("/album?artistId={}", owner.id)).await?;
-        let wanted = fold(title);
-        Ok(albums
-            .iter()
-            .find(|a| a.monitored && fold(&a.title) == wanted)
-            .map(|a| a.id))
-    }
-
-    pub async fn set_monitored(&self, album: i64, on: bool) -> Result<(), LidarrError> {
-        let client = self.inner.client()?;
-        self.inner.monitor(&client, &[album], on).await
-    }
-
     pub fn set_key(&self, key: &str) -> Result<(), LidarrError> {
         self.inner.key_slot().set(key)?;
         self.inner.publish();
         self.inner.kick.notify_one();
+        self.inner.monitoring.kick.notify_one();
         Ok(())
     }
 
@@ -652,24 +630,7 @@ impl Lidarr {
     }
 
     pub fn dismiss(&self, id: &str) -> Result<(), LidarrError> {
-        {
-            let mut store = lock(&self.inner.store);
-            if store.get(id).is_none_or(|e| e.removed_ms.is_some()) {
-                return Err(LidarrError::Invalid("that request is not followed".into()));
-            }
-            store
-                .edit(|s| {
-                    if let Some(e) = s.get_mut(id) {
-                        e.removed_ms = Some(now_ms());
-                    }
-                })
-                .map_err(LidarrError::Failed)?;
-        }
-        lock(&self.inner.seen).remove(id);
-        self.inner.unstick.forget(id);
-        self.inner.publish();
-        self.inner.kick.notify_one();
-        Ok(())
+        self.inner.dismiss(id)
     }
 }
 
@@ -818,6 +779,27 @@ fn posters_of(artists: &[Artist], name: &str, mb: &str) -> Vec<(i64, String)> {
 }
 
 impl Inner {
+    fn dismiss(&self, id: &str) -> Result<(), LidarrError> {
+        {
+            let mut store = lock(&self.store);
+            if store.get(id).is_none_or(|e| e.removed_ms.is_some()) {
+                return Err(LidarrError::Invalid("that request is not followed".into()));
+            }
+            store
+                .edit(|s| {
+                    if let Some(e) = s.get_mut(id) {
+                        e.removed_ms = Some(now_ms());
+                    }
+                })
+                .map_err(LidarrError::Failed)?;
+        }
+        lock(&self.seen).remove(id);
+        self.unstick.forget(id);
+        self.publish();
+        self.kick.notify_one();
+        Ok(())
+    }
+
     async fn monitor(&self, client: &Client, albums: &[i64], on: bool) -> Result<(), LidarrError> {
         client
             .put(

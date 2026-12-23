@@ -111,6 +111,7 @@ export function launchFakeLidarr({ folders = [], naming } = {}) {
     lastSearchTime: a.lastSearchTime,
     statistics: { trackFileCount: 0, trackCount: 10, totalTrackCount: 10, sizeOnDisk: 0, percentOfTracks: 0 },
     images: [],
+    releases: [{ id: a.id * 10, foreignReleaseId: `5${a.mbid.slice(1)}`, title: a.title }],
   });
   const state = { forbidden: false, slowMs: 0, holdSearch: false };
   const commands = [];
@@ -170,7 +171,7 @@ export function launchFakeLidarr({ folders = [], naming } = {}) {
         .map((a) => json(a, true));
     }
     if (method === "PUT" && p === "/album/monitor") {
-      for (const a of albums) if ((body.albumIds ?? []).includes(a.id)) a.monitored = true;
+      for (const a of albums) if ((body.albumIds ?? []).includes(a.id)) a.monitored = body.monitored;
       return [];
     }
     if (method === "POST" && p === "/command") {
@@ -183,6 +184,7 @@ export function launchFakeLidarr({ folders = [], naming } = {}) {
       const one = albums.find((a) => a.id === Number(p.slice("/album/".length)));
       return one ? json(one, true) : null;
     }
+    if (method === "GET" && p === "/trackfile") return [];
     if (method === "GET" && p === "/release") return q.get("albumId") === "22" ? offers : [];
     if (method === "POST" && p === "/release") {
       grabbed.push(body);

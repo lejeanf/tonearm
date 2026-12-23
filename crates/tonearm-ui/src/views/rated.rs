@@ -156,7 +156,7 @@ pub fn RemoveSheet(sel: RwSignal<Option<u32>>) -> impl IntoView {
         busy.set(true);
         let body = RemoveRequest {
             album: id,
-            unmonitor: lidarr && unmonitor.get_untracked(),
+            unmonitor: !lidarr || unmonitor.get_untracked(),
         };
         spawn_local(async move {
             let r = http::post_for::<_, TrashDone>("/api/trash/remove", &body).await;
@@ -184,7 +184,7 @@ pub fn RemoveSheet(sel: RwSignal<Option<u32>>) -> impl IntoView {
                     failed(p.blocked)
                 }
                 Some((id, Ok(p))) => {
-                    let (lidarr, title) = (p.lidarr, p.title.clone());
+                    let (lidarr, request, title) = (p.lidarr, p.request, p.title.clone());
                     view! {
                         <p>{format!("{} by {}", p.title, p.artist)}</p>
                         <p>{format!("{}, {}", plural(p.files as usize, "file"), fmt_bytes(p.bytes))}</p>
@@ -207,6 +207,12 @@ pub fn RemoveSheet(sel: RwSignal<Option<u32>>) -> impl IntoView {
                                     </button>
                                 }
                             })}
+                        {p.other_copy
+                            .then(|| view! { <p class="muted">"Another copy stays in your library, so Lidarr keeps monitoring it."</p> })}
+                        {move || {
+                            (request && (!lidarr || unmonitor.get()))
+                                .then(|| view! { <p class="muted">"Its request is closed too. A download that has already started may still arrive."</p> })
+                        }}
                         <div class="btns">
                             <button class="btn ghost" type="button" on:click=move |_| open.set(false)>"Cancel"</button>
                             <button
