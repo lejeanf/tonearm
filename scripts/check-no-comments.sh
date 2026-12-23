@@ -3,7 +3,6 @@ set -euo pipefail
 
 cd "${1:-$(dirname "$0")/..}"
 
-pending='^crates/tonearm-ui/src/.*'
 templates='^(config\.example\.toml|deploy/proxmox\.env\.example)$'
 # shellcheck disable=SC2016
 program='
@@ -37,10 +36,6 @@ while IFS= read -r -d '' file; do
 	esac
 	if [[ "${file}" =~ ${templates} ]]; then
 		echo "skipped, operator template: ${file}"
-		continue
-	fi
-	if [[ "${file}" =~ ${pending} ]]; then
-		echo "skipped, still to sweep: ${file}"
 		continue
 	fi
 	echo "examined: ${file}"

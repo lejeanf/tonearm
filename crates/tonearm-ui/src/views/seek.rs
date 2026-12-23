@@ -1,6 +1,3 @@
-//! The seek slider of the full player and the now-playing bar, and the scrub gesture both
-//! share (docs/ARCHITECTURE.md).
-
 use leptos::prelude::*;
 use std::fmt::Write as _;
 use tonearm_proto::Command;
@@ -11,20 +8,13 @@ use web_sys::{Element, KeyboardEvent, MouseEvent, PointerEvent, Response};
 use crate::live::{Live, fmt_ms};
 use crate::ws::Conn;
 
-/// Width of one bar and its gap on screen.
 const BAR_PX: f64 = 3.0;
 const STEP_MS: u32 = 5_000;
-/// A seek never lands closer to the end than this: the end itself starts the next track.
 const END_MARGIN_MS: u32 = 1_000;
-/// Asks for a waveform that is still being computed, every 2 s, this many times.
 const TRIES: u32 = 12;
-/// How far sideways a finger travels on the bar before the press is a scrub, not a tap.
 const SLIDE_PX: f64 = 8.0;
-/// A scrub this far above or below where it started is called off until it comes back.
 const OFF_PX: f64 = 64.0;
 
-/// `bars` (at most one per peak) as one path: vertical strokes 4 units apart, mirrored around
-/// the middle of a 48-unit box, each the loudest of its slice of the envelope.
 fn bars_path(peaks: &[u8], bars: usize) -> String {
     let n = peaks.len();
     let mut d = String::with_capacity(bars * 12);
@@ -82,8 +72,6 @@ async fn pause(ms: i32) {
     let _ = JsFuture::from(promise).await;
 }
 
-/// The envelope of the current library track, empty while there is none (a stream, a format
-/// the server cannot decode, or not yet computed). Fetched again when the track changes.
 pub fn use_waveform(live: Live) -> ReadSignal<Vec<u8>> {
     let (peaks, set_peaks) = signal(Vec::<u8>::new());
     let track = Memo::new(move |_| {
@@ -126,10 +114,8 @@ pub fn use_waveform(live: Live) -> ReadSignal<Vec<u8>> {
 
 const WAVE_BARS: usize = 120;
 
-/// What makes a copy's waveform the player's slider while that copy plays.
 #[derive(Clone, Copy)]
 pub struct WaveSeek {
-    /// This copy is the track in the player.
     pub on: Signal<bool>,
     pub dur: u32,
     pub dragging: RwSignal<Option<u32>>,
@@ -137,9 +123,6 @@ pub struct WaveSeek {
     pub conn: Conn,
 }
 
-/// The waveform of one library file, to compare copies: a flat line while it is computed or
-/// when the server cannot decode it. While the copy plays, what was played is coloured and the
-/// wave is the slider.
 #[component]
 pub fn Wave(uri: String, seek: WaveSeek) -> impl IntoView {
     let WaveSeek {
@@ -251,14 +234,12 @@ struct Press {
 }
 
 impl Press {
-    /// The moment under the pointer; `None` while it is too far above or below.
     fn at(self, x: f64, y: f64) -> Option<u32> {
         let along = ((x - self.left) / self.width).clamp(0.0, 1.0);
         ((y - self.y).abs() <= OFF_PX).then_some((along * f64::from(self.dur)) as u32)
     }
 }
 
-/// One pointer scrubbing across an element whose width stands for the whole track.
 #[derive(Clone, Copy)]
 pub struct Scrub {
     dur: Signal<Option<u32>>,
@@ -292,8 +273,6 @@ impl Scrub {
         scrub
     }
 
-    /// `at_once`: the press already is a scrub (the slider), or it becomes one by sliding
-    /// sideways (the bar, where a tap means something else).
     pub fn down(self, e: &PointerEvent, at_once: bool) {
         self.swallow.set_value(false);
         let Some(dur) = self.dur.get_untracked().filter(|d| *d > 0) else {
@@ -327,7 +306,6 @@ impl Scrub {
         };
         self.press.set_value(Some(press));
         if at_once {
-            // A pointer must not take the focus: Space would stop meaning play/pause.
             e.prevent_default();
             let _ = el.set_pointer_capture(press.id);
             self.dragging.set(press.at(press.x, press.y));
@@ -341,7 +319,6 @@ impl Scrub {
         let (x, y) = (f64::from(e.client_x()), f64::from(e.client_y()));
         if !press.sliding {
             let (dx, dy) = ((x - press.x).abs(), (y - press.y).abs());
-            // A mouse released elsewhere sends no pointerup here.
             if e.buttons() == 0 || (dy > SLIDE_PX && dy >= dx) {
                 self.press.set_value(None);
                 return;
@@ -404,9 +381,7 @@ impl Scrub {
         self.dragging.set(None);
     }
 
-    /// The click that ends a scrub must not press the button or follow the link under it.
     pub fn click(self, e: &MouseEvent) {
-        // A click from the keyboard has no detail.
         if self.swallow.get_value() && e.detail() > 0 {
             e.prevent_default();
             e.stop_propagation();
@@ -417,7 +392,6 @@ impl Scrub {
 #[derive(Clone, Copy)]
 pub struct Peaks(pub ReadSignal<Vec<u8>>);
 
-/// The slider. A track without a duration (a radio stream) has none.
 #[component]
 pub fn SeekBar(
     dur: Option<u32>,
@@ -441,7 +415,6 @@ pub fn SeekBar(
             .min(dur)
     };
     let commit = move |ms: u32| conn.command(Command::Seek { ms: ms.min(last) }, None);
-    // As many bars as the slider has room for, known once it is scrubbed.
     let room = RwSignal::new(0usize);
     let bars = Memo::new(move |_| room.get().min(peaks.with(Vec::len)));
     let d = Memo::new(move |_| peaks.with(|p| bars_path(p, bars.get())));

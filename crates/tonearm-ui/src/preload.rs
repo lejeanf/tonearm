@@ -1,7 +1,3 @@
-//! Pictures fetched and decoded before they are shown: the rows ahead of a scroll or of the
-//! alphabet rail, and the album covers of the artist under the pointer. See
-//! docs/ARCHITECTURE.md, "The Artists list".
-
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
@@ -11,11 +7,8 @@ use leptos::task::spawn_local;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlImageElement;
 
-/// Fetches at a time, so a prediction never holds up a picture that is on screen.
 const IN_FLIGHT: usize = 3;
-/// Predictions waiting; the oldest are dropped first.
 const QUEUED: usize = 48;
-/// Decoded pictures held, so the browser keeps them in memory.
 const KEPT: usize = 240;
 
 #[derive(Default)]
@@ -31,8 +24,6 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
-/// Replaces what was predicted before with `urls`, in order of need. Nothing when the browser
-/// asks to save data.
 pub fn predict(urls: impl IntoIterator<Item = String>) {
     if crate::lazy::save_data() {
         return;

@@ -9,6 +9,7 @@ failures=0
 
 run_case() {
 	local want="$1" file="$2" content="$3" got=pass out
+	mkdir -p "$(dirname "${work}/${file}")"
 	printf '%b\n' "${content}" >"${work}/${file}"
 	out="$("${check}" "${work}" 2>&1)" || got=fail
 	if [[ "${got}" == "${want}" && "${out}" == *"examined: ${file}"* ]]; then
@@ -33,6 +34,7 @@ run_case fail .gitignore '# planted'
 run_case fail a.rs '/// planted'
 run_case fail a.rs '//! planted'
 run_case fail a.rs '  // planted'
+run_case fail crates/tonearm-ui/src/a.rs '// planted'
 run_case fail a.js '/* planted */'
 run_case fail a.css '  /* planted */'
 run_case fail a.html '<!-- planted -->'

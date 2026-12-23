@@ -113,7 +113,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `auto.rs`, `room.rs`, `station.rs` | State and pure logic for automations, the room card and radio display. |
 | `http.rs` | `fetch` helpers for the HTTP API. |
 | `media.rs`, `keys.rs` | Lock-screen controls (Media Session) and keyboard shortcuts. |
-| `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
+| `now_playing.rs`, `perf.rs` | The now-playing text saved in `localStorage` for the skeleton, whose inline script in `index.html` reads the same JSON shape; performance marks for the budgets. A failing mark is ignored. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls, cover art and avatars; `bump` for a signal that counts changes and `Counter` for "the latest request wins". |
 | `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `job_card` (a running job and its end report, for any `JobOf`), `duplicates` and `trash`, which share `bin_table` (the tick-box table, the job card), `confirm` (the confirmation sheet and its `Ask`, shared with `tidy`), `rate` (the heart and ban buttons), `rated` (Liked & disliked, removal sheet), `settings`, `host` (music folder and audio output), `room_card` (the cuemix-web card), `volume` (the dial without cuemix-web), `automations`, `updates`. |
 
@@ -362,6 +362,13 @@ What `tonearm-proto` means beyond its names. Each feature section below has the 
   colours come from classes or the CSSOM and a chosen photo is shown as a `data:` URL. SVG
   `<use>` elements are built with runtime strings, which is what the `view!` macro does not
   template.
+- **Keyboard.** Space and the media key toggle playback even while a button has focus: `keys.rs`
+  prevents the default on keydown, or the button is pressed and the page scrolls, and on keyup,
+  because Firefox presses a focused button on Space release. Space is left alone in text
+  fields, dialogs and controls that use it (switches, check boxes, radios, tabs, sliders), and
+  with a modifier held.
+- **A stream without a title.** Without an MPD `Title` the server puts the stream address in
+  `title`; the page never shows it over a station's name.
 - **Radios.** Adding with **+** only turns the button into a tick; the server's list decides. A tap
   on the favourite that is playing does not restart it. The directory search waits longer than
   the server's three attempts, because `fetch` has no time limit of its own.
@@ -373,7 +380,8 @@ What `tonearm-proto` means beyond its names. Each feature section below has the 
 - **Requests.** Lidarr lists releases only for artists it holds, so an unknown artist is first
   added with nothing monitored, and the page reads again every 2 s until releases appear.
   A search Lidarr has not made before can take half a minute; the page says so.
-- **Updates.** A page left on another version or build reloads once no update job is running.
+- **Updates.** A page left on another version or build reloads once no update job is running,
+  through `window.taRefresh` of `index.html`, at most once per version.
   A failed job does not say where it stopped; a rolled-back one means the health check failed.
 
 ### Room card design (Settings, simple view)
@@ -2102,7 +2110,8 @@ section) lives outside the page's component, or there is nothing to return to.
 
 Rings are styled on `:focus-visible` only, but a browser also matches it for focus moved by
 script and for a mouse-focused button once any key is pressed. So `keys.rs` takes the focus
-off a button or link after a pointer click (inside a dialog, onto the dialog), and remembers
+off a button or link after a pointer click (inside a dialog, onto the dialog, so Escape still
+reaches it; a click made with the keyboard has no `detail` and keeps the focus), and remembers
 whether a key or a pointer was used last: the player focuses its close button, and gives the
 focus back to the bar, only for the keyboard.
 
@@ -2115,7 +2124,8 @@ knob. While the thumb is down a bubble above it and the player show the target t
 release (`seekcur` in MPD, a path that already existed end to end: protocol, engine, MPD
 client, fake MPD, tests), the position moves at once and the next server event corrects it. A
 radio stream or a track without a duration is not seekable: no bar is shown.
-A seek never lands closer than 1 s to the end, which would start the next track. The slider of the full
+A seek never lands closer than 1 s to the end, which would start the next track. A pointer
+press on the slider takes no focus, so Space keeps meaning play/pause. The slider of the full
 player has a fixed box at least 44 px tall, so a waveform arriving later moves nothing.
 
 `Scrub` (same file) is the pointer gesture, used by the slider and by the whole now-playing
@@ -2127,7 +2137,7 @@ animation frame. Esc, or 64 px above or below the starting point, drops the prev
 nothing is sought if released there. A track change during a scrub drops it too.
 
 At rest the slider is a thin line. While it is dragged the page draws the track's loudness as
-one bar per 3 px of the slider (one SVG path, the played part clipped in the accent colour,
+one bar per 3 px of the slider, at most one per peak (one SVG path, the played part clipped in the accent colour,
 the rest in `--line2`), growing in and out over 180 ms (not under `prefers-reduced-motion`):
 in place in the full player, and across the whole now-playing bar for the mini slider, whose
 touch target is 24 px high. There the SVG sits at `z-index: -1`, so it is painted above the
@@ -2268,6 +2278,8 @@ itself. `host/` splits the work the same way the updater does:
   resolved and the target checked like a typed path.
 - The server gives up on a helper after 90 s. A job's id is the time it was asked, so a
   restarted server still knows the answer. A folder probe stops counting at 200,000 entries.
+- The page (`views/host.rs`) watches a job for two minutes: the helper restarts services, so the
+  server not answering meanwhile is expected.
 
 The helper's unit has a read-only system apart from `/etc/tonearm`, `/etc/systemd/system`,
 `/etc/mpd.conf` and the state directory, no devices and only the capabilities needed to write
@@ -2387,6 +2399,8 @@ than 40 rows (the first 20, the rest of the first chunk, the last one) gets an i
 for its own row count, set through the CSSOM (the page's CSP blocks `style` attributes), so off
 screen it does not count as a whole chunk. After the
 last chunk the list ends with "End of list (N artists)" and **Back to top**.
+- **Search.** While the search box has text the list is hidden, not removed, so it is there as
+  it was when the box is cleared.
 - **Now playing**: one effect adds the `now` class to the playing artist's row by its id,
   instead of every row watching the player.
 - **Rail**: a pointer move lights its letter directly (the `at` class), with no reactive update
@@ -2499,6 +2513,8 @@ Two things pull code back into the first load:
   helper that the now-playing bar uses is in every first load.
 - **Sharing between chunks.** Code used by several chunks goes into a `chunk-N` file, and the
   one that all tabs use is part of every first load. Share a helper only when it is worth that.
+  The rate buttons (`views/rate.rs`) take a const parameter, `HERE`, so that each chunk has its
+  own copy instead.
 
 Check the size before pushing:
 
@@ -2795,9 +2811,9 @@ The server reads every URL with `net::http::Target::parse` (at most 4,096 charac
 
 ### Lock screen (Media Session)
 
-The music plays on the server, and mobile browsers show media controls only for a page that is playing media. While MPD plays, the page therefore loops silence (`/silence.wav`) in an `<audio>` element. The browser may refuse until the first tap on the page; the next tap retries.
+The music plays on the server, and mobile browsers show media controls only for a page that is playing media. While MPD plays, the page therefore loops silence (`/silence.wav`) in an `<audio>` element. The browser may refuse until the first tap on the page; the next tap retries. The loop can only start inside a button press, so the lock screen's Play starts it before the server answers.
 
-Play maps to the player's Play; pause and stop both map to Pause. Next and previous go to the neighbouring favourite (wrapping) while a favourite radio is current, otherwise to the queue. There are no `seekforward`/`seekbackward` handlers: iOS draws +-10 s buttons instead of the track buttons when they exist. Library tracks still seek through `seekto`.
+Play maps to the player's Play; pause and stop both map to Pause. Next and previous go to the neighbouring favourite (wrapping) while a favourite radio is current, otherwise to the queue. There are no `seekforward`/`seekbackward` handlers: iOS draws +-10 s buttons instead of the track buttons when they exist. Library tracks still seek through `seekto`. A stream has no position, which is cleared, and `setPositionState` throws while the numbers disagree for a moment; the next event sets it. An action the browser does not know is ignored.
 
 The Media Session API has a fixed list of actions, none for volume or a custom button, so room volume and power cannot be on the lock screen (see USER-GUIDE, "Lock screen"). The code uses `Reflect` calls because the web-sys Media Session types are behind its unstable-API flag.
 

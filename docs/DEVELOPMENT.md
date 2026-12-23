@@ -390,7 +390,7 @@ covers every crate, `npm --prefix e2e test` runs every `e2e/*.spec.ts` except th
 it examined. What stays is what a tool reads: shebangs, `# shellcheck` directives, `// SAFETY:`
 blocks, the version after a SHA-pinned `uses:`, the Lucide licence line, text inside heredocs
 and strings, and the two operator templates (`config.example.toml`,
-`deploy/proxmox.env.example`). Its `pending` pattern names the paths it does not examine yet.
+`deploy/proxmox.env.example`).
 How code works is written in these documents.
 
 The updater tests use signed release fixtures, two releases from one throw-away key and one
