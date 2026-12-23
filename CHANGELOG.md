@@ -20,6 +20,21 @@ means nothing has been released yet.
 
 ### Fixed
 
+- **Tags & names writes more files it used to refuse.** An MP3, WAV or AIFF whose year is not
+  one year ("2007/2008", "unknown"): that year stays as it is until you change it. An MP3
+  whose tag has an extended header. A WAV or AIFF whose tag has text without a byte order
+  mark or a comment without a language, as an MP3 already was. A track or disc number written
+  with its total ("3/12") can be cleared, and the total goes with it. Two genres in an
+  ID3v2.3 tag are written "One/Two", not "(One)Two".
+- **Tags that sit beside the usual place in an M4A are shown.** Such a file is still not
+  written.
+- **An M4A, APE or WavPack file is no longer changed in a way nobody asked for.** A number
+  under a name Tonearm does not know, a flag that is neither 0 nor 1 and APE flag bits were
+  written back differently in a change reported as done; such a file is now refused and left
+  as it is.
+- **Clearer reasons.** A file in a folder Tonearm may not enter is reported as "no
+  permission to read", not as a read-only library; text named `.mp3` or `.wv` is reported as
+  a file type that cannot be tagged, not as a layout that cannot be rewritten.
 - **A MusicBrainz value follows the rules of a typed one.** A suggested value with a line
   break, another control character or more than 300 characters is not offered, and its album
   is not fixed without you looking.

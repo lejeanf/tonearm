@@ -70,6 +70,14 @@ impl Field {
         }
     }
 
+    fn total(self) -> Option<ItemKey> {
+        match self {
+            Self::Track => Some(ItemKey::TrackTotal),
+            Self::Disc => Some(ItemKey::DiscTotal),
+            _ => None,
+        }
+    }
+
     fn key(self) -> ItemKey {
         match self {
             Self::Title => ItemKey::TrackTitle,
@@ -106,6 +114,7 @@ type Print = (u64, String);
 
 trait Format: SplitTag + Default + Clone {
     const TYPE: TagType;
+    const TOTAL_IN_NUMBER: bool = false;
 
     fn prints(&self) -> Vec<Print>;
 
@@ -124,6 +133,7 @@ trait Format: SplitTag + Default + Clone {
 
 impl Format for Id3v2Tag {
     const TYPE: TagType = TagType::Id3v2;
+    const TOTAL_IN_NUMBER: bool = true;
 
     fn prints(&self) -> Vec<Print> {
         self.into_iter()
@@ -138,6 +148,18 @@ impl Format for Id3v2Tag {
             if !new.is_empty() {
                 self.insert_user_text(NAME.into(), new.join("\0"));
             }
+        }
+        if let Some((_, genres)) = edits.iter().find(|e| e.0 == Field::Genre)
+            && genres.len() > 1
+            && self.original_version() == Id3v2Version::V3
+        {
+            self.insert(lofty::id3::v2::Frame::Text(
+                lofty::id3::v2::TextInformationFrame::new(
+                    lofty::id3::v2::FrameId::Valid(std::borrow::Cow::Borrowed("TCON")),
+                    lofty::TextEncoding::UTF8,
+                    genres.join("/"),
+                ),
+            ));
         }
         self
     }
@@ -210,6 +232,7 @@ impl Format for lofty::mp4::Ilst {
 
 impl Format for lofty::ape::ApeTag {
     const TYPE: TagType = TagType::Ape;
+    const TOTAL_IN_NUMBER: bool = true;
 
     fn prints(&self) -> Vec<Print> {
         self.into_iter()
@@ -351,11 +374,12 @@ impl Seen {
         self.others.iter().filter(|o| o.1 == PICTURE).count()
     }
 
-    fn lost(&self, before: &Seen) -> Option<String> {
+    fn lost(&self, before: &Seen, fields: &[Field]) -> Option<String> {
         let mut left: Vec<u64> = self.others.iter().map(|o| o.0).collect();
         before
             .others
             .iter()
+            .filter(|o| !id3::replaced(o.1.as_bytes(), fields))
             .find(|o| {
                 left.iter()
                     .position(|l| *l == o.0)
@@ -402,7 +426,14 @@ where
     let mut audio = A::read_from(file, parse).map_err(|e| plain(e, FileError::Unreadable))?;
     let original = audio.tag().cloned().unwrap_or_default();
     let (rest, mut generic) = original.clone().split_tag();
-    let keys: Vec<ItemKey> = fields.iter().map(|f| f.key()).collect();
+    let mut keys: Vec<ItemKey> = fields.iter().map(|f| f.key()).collect();
+    let cleared: Vec<ItemKey> = edits
+        .into_iter()
+        .flatten()
+        .filter(|e| A::Tag::TOTAL_IN_NUMBER && e.1.is_empty())
+        .filter_map(|e| e.0.total())
+        .collect();
+    keys.extend(&cleared);
     let mut others = rest.prints();
     others.extend(audio.loose());
     others.extend(
@@ -440,6 +471,9 @@ where
         return Ok(seen);
     };
     let tag = original.edited(edits).unwrap_or_else(|| {
+        for key in &cleared {
+            generic.remove_key(*key);
+        }
         for (field, new) in edits {
             generic.remove_key(field.key());
             for v in new {
@@ -521,16 +555,80 @@ struct Source {
     kind: FileType,
     like: std::fs::Metadata,
     head: Option<id3::Head>,
+    chunk: Option<(u64, id3::Head)>,
     lead: u64,
 }
 
-impl Source {
-    fn sound(&mut self) -> Behind<'_> {
-        Behind {
-            file: &mut self.file,
-            lead: self.lead,
+fn strict(kind: FileType) -> bool {
+    kind != FileType::Mpeg
+}
+
+struct Tagged<'a> {
+    kind: FileType,
+    lead: u64,
+    head: Option<&'a id3::Head>,
+    chunk: Option<&'a id3::Head>,
+}
+
+fn look<F: FileLike>(
+    kind: FileType,
+    file: &mut F,
+    junk: bool,
+    fields: &[Field],
+    forgiving: bool,
+) -> Result<Seen, FileError> {
+    match pass_any(kind, file, junk, fields, None) {
+        Err(FileError::Unreadable) if forgiving => {
+            pass_in(kind, file, junk, fields, None, ParsingMode::Relaxed)
         }
+        seen => seen,
     }
+}
+
+fn through(
+    file: &mut File,
+    tagged: &Tagged<'_>,
+    strict: bool,
+    fields: &[Field],
+    forgiving: bool,
+) -> Result<Seen, FileError> {
+    let junk = tagged.head.is_some();
+    if let Some(head) = tagged.head
+        && let Some(mut bytes) = id3::repaired(head, strict)
+    {
+        let tag = bytes.len();
+        bytes.resize(tag + READ_AHEAD, 0);
+        let got = sound::read_at(file, head.bytes.len() as u64, &mut bytes[tag..])?;
+        bytes.truncate(tag + got);
+        return look(
+            tagged.kind,
+            &mut Cursor::new(bytes),
+            junk,
+            fields,
+            forgiving,
+        );
+    }
+    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)) {
+        let alone = id3::before_sound(&mended);
+        return look(
+            FileType::Mpeg,
+            &mut Cursor::new(alone),
+            false,
+            fields,
+            forgiving,
+        );
+    }
+    if tagged.kind == FileType::Mp4
+        && forgiving
+        && let Some(beside) = sound::mp4_tags_beside(file)?
+    {
+        return look(tagged.kind, &mut Cursor::new(beside), junk, fields, true);
+    }
+    let mut behind = Behind {
+        file,
+        lead: tagged.lead,
+    };
+    look(tagged.kind, &mut behind, junk, fields, forgiving)
 }
 
 fn open(path: &Path) -> Result<Source, FileError> {
@@ -546,18 +644,23 @@ fn open(path: &Path) -> Result<Source, FileError> {
     })?;
     let lead = sound::flac_after(&mut file, head.as_ref().map_or(0, |h| h.bytes.len() as u64))?;
     file.rewind()?;
-    let kind = match lead {
-        Some(_) => FileType::Flac,
+    let told = match lead {
+        Some(_) => Some(FileType::Flac),
         None => Probe::new(std::io::BufReader::new(&mut file))
             .guess_file_type()?
-            .file_type()
-            .or(named)
-            .ok_or(FileError::Unsupported)?,
+            .file_type(),
     };
-    if kind == FileType::Mpeg && named.is_some_and(|n| n != kind) {
+    let kind = told.or(named).ok_or(FileError::Unsupported)?;
+    if told.is_none() && kind != FileType::Mpeg {
+        return Err(FileError::Unsupported);
+    }
+    if kind == FileType::Mpeg && (told.is_none() || named.is_some_and(|n| n != kind)) {
         let mut start = [0; 3];
         let got = sound::read_at(&mut file, 0, &mut start)?;
         let mpeg = matches!(start[..got], [b'I', b'D', b'3'] | [0xFF, 0xE0..=0xFF, ..]);
+        if !mpeg && told.is_none() {
+            return Err(FileError::Unsupported);
+        }
         if !mpeg {
             return Err(FileError::Unreadable);
         }
@@ -566,10 +669,15 @@ fn open(path: &Path) -> Result<Source, FileError> {
     if like.len() > if streamed { STREAMED } else { BUFFERED } {
         return Err(FileError::TooLarge);
     }
+    let chunk = match kind {
+        FileType::Wav | FileType::Aiff => id3::held(&mut file, kind)?,
+        _ => None,
+    };
     Ok(Source {
         file,
         kind,
         like,
+        chunk,
         head: head.filter(|_| kind == FileType::Mpeg),
         lead: lead.unwrap_or(0),
     })
@@ -583,31 +691,13 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, FileError> {
     must_be_off();
     let _span = about(path);
     let mut source = open(path)?;
-    let junk = source.head.is_some();
-    let Some(mended) = source.head.as_ref().and_then(id3::repaired) else {
-        return shown(source.kind, &mut source.sound(), junk, fields);
+    let tagged = Tagged {
+        kind: source.kind,
+        lead: source.lead,
+        head: source.head.as_ref(),
+        chunk: source.chunk.as_ref().map(|c| &c.1),
     };
-    let from = source.head.map_or(0, |h| h.bytes.len());
-    let mut bytes = mended;
-    let tag = bytes.len();
-    bytes.resize(tag + READ_AHEAD, 0);
-    let got = sound::read_at(&mut source.file, from as u64, &mut bytes[tag..])?;
-    bytes.truncate(tag + got);
-    shown(source.kind, &mut Cursor::new(bytes), junk, fields)
-}
-
-fn shown<F: FileLike>(
-    kind: FileType,
-    file: &mut F,
-    junk: bool,
-    fields: &[Field],
-) -> Result<Values, FileError> {
-    match pass_any(kind, file, junk, fields, None) {
-        Err(FileError::Unreadable) => {
-            Ok(pass_in(kind, file, junk, fields, None, ParsingMode::Relaxed)?.values)
-        }
-        seen => Ok(seen?.values),
-    }
+    Ok(through(&mut source.file, &tagged, false, fields, true)?.values)
 }
 
 struct Copy(PathBuf);
@@ -629,8 +719,16 @@ fn copy_beside(path: &Path, source: &mut Source) -> Result<(Copy, File), FileErr
         .open(&temp)?;
     let guard = Copy(temp);
     let mut from = 0;
+    if let Some((at, head)) = &source.chunk
+        && let Some(mended) = id3::repaired(head, true)
+    {
+        let big = source.kind == FileType::Aiff;
+        id3::rechunked(&mut source.file, &mut to, *at, &mended, big)?;
+        step("copy")?;
+        return Ok((guard, to));
+    }
     if let Some(head) = &source.head
-        && let Some(mended) = id3::repaired(head)
+        && let Some(mended) = id3::repaired(head, false)
     {
         std::io::Write::write_all(&mut to, &mended)?;
         from = head.bytes.len() as u64;
@@ -659,22 +757,28 @@ pub(super) fn same_values(a: &Values, b: &Values) -> bool {
 fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Result<(), FileError> {
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let mut again = File::open(copy)?;
-    let mut behind = Behind {
-        file: &mut again,
-        lead: source.lead,
+    let after = match source.kind {
+        FileType::Mpeg => id3::head(&mut again).map_err(|_| FileError::NotBack)?,
+        _ => None,
     };
-    let now = pass_any(
-        source.kind,
-        &mut behind,
-        source.head.is_some(),
-        &fields,
-        None,
-    )
-    .map_err(|_| FileError::NotBack)?;
+    let chunk = match source.kind {
+        FileType::Wav | FileType::Aiff => {
+            id3::held(&mut again, source.kind).map_err(|_| FileError::NotBack)?
+        }
+        _ => None,
+    };
+    let tagged = Tagged {
+        kind: source.kind,
+        lead: source.lead,
+        head: after.as_ref(),
+        chunk: chunk.as_ref().map(|c| &c.1),
+    };
+    let now = through(&mut again, &tagged, strict(source.kind), &fields, false)
+        .map_err(|_| FileError::NotBack)?;
     if !same_values(&now.values, edits) {
         return Err(FileError::NotBack);
     }
-    if let Some(what) = now.lost(before) {
+    if let Some(what) = now.lost(before, &fields) {
         return Err(FileError::OthersLost(what));
     }
     if now.pictures() != before.pictures() {
@@ -688,16 +792,13 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
     if source.kind == FileType::Mpeg && !sound::same_lyrics3(&mut source.file, &mut again)? {
         return Err(FileError::OthersLost("its Lyrics3 block".to_owned()));
     }
-    if source.kind == FileType::Mpeg {
-        let after = id3::head(&mut again).map_err(|_| FileError::NotBack)?;
-        if let Some(what) = id3::lost_frame(source.head.as_ref(), after.as_ref(), &fields) {
-            return Err(FileError::OthersLost(what));
-        }
+    if source.kind == FileType::Mpeg
+        && let Some(what) = id3::lost_frame(source.head.as_ref(), after.as_ref(), &fields)
+    {
+        return Err(FileError::OthersLost(what));
     }
     if matches!(source.kind, FileType::Wav | FileType::Aiff) {
-        let was = id3::held(&mut source.file, source.kind).map_err(|_| FileError::NotBack)?;
-        let now = id3::held(&mut again, source.kind).map_err(|_| FileError::NotBack)?;
-        let (was, now) = (was.as_ref().map(|h| &h.1), now.as_ref().map(|h| &h.1));
+        let (was, now) = (source.chunk.as_ref().map(|h| &h.1), tagged.chunk);
         if let Some(what) = id3::lost_frame(was, now, &fields) {
             return Err(FileError::OthersLost(what));
         }
@@ -706,6 +807,17 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
         let edited: Vec<&[u8]> = fields.iter().flat_map(|f| f.atoms()).copied().collect();
         if !sound::keeps_atoms(&mut source.file, &mut again, &edited)? {
             return Err(FileError::OthersLost("an item of the tag list".to_owned()));
+        }
+    }
+    if matches!(source.kind, FileType::Ape | FileType::WavPack) {
+        let edited: Vec<&str> = fields
+            .iter()
+            .flat_map(|f| [Some(f.key()), f.total()])
+            .flatten()
+            .filter_map(|k| k.map_key(TagType::Ape))
+            .collect();
+        if !sound::keeps_ape(&mut source.file, &mut again, &edited)? {
+            return Err(FileError::OthersLost("an item of the APE tag".to_owned()));
         }
     }
     if !sound::same(source.kind, &mut source.file, &mut again)? {
@@ -822,7 +934,15 @@ fn rewritten(
         &fields,
         Some(edits),
     )?;
-    id3::put_back(&mut copy, source.kind, held.as_ref(), &fields)?;
+    let original = source.head.as_ref().or(source.chunk.as_ref().map(|c| &c.1));
+    id3::put_back(
+        &mut copy,
+        source.kind,
+        held.as_ref(),
+        original,
+        strict(source.kind),
+        &fields,
+    )?;
     if let Some(block) = &lyrics {
         sound::paste_lyrics3(&mut copy, block)?;
     }
@@ -839,7 +959,11 @@ fn rewritten(
 pub fn write(path: &Path, edits: &Values) -> Result<(), FileError> {
     must_be_off();
     let _span = about(path);
-    if std::fs::symlink_metadata(path)?.is_symlink() {
+    let reached = std::fs::symlink_metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => FileError::NoAccess,
+        _ => e.into(),
+    })?;
+    if reached.is_symlink() {
         return Err(FileError::Link);
     }
     let mut source = open(path)?;
@@ -962,7 +1086,9 @@ mod tests {
             id3::head(&mut a).expect("head"),
             id3::head(&mut b).expect("head"),
         );
-        let kept = now.as_ref().is_some_and(|h| id3::repaired(h).is_none())
+        let kept = now
+            .as_ref()
+            .is_some_and(|h| id3::repaired(h, false).is_none())
             && id3::lost_frame(was.as_ref(), now.as_ref(), &[edited]).is_none()
             && sound::same(FileType::Mpeg, &mut a, &mut b).expect("sound");
         std::fs::remove_file(old).expect("tidy");
@@ -990,6 +1116,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_with_leftovers_in_its_padding_is_not_repaired() {
+        let dir = TempDir::new("tags-leftovers");
+        for (name, leftover, mended) in [("zeros", 0, true), ("leftovers", 7, false)] {
+            let mut bytes = tag(&[("TALB", unmarked("Old album"))]);
+            let last = bytes.len() - 1;
+            bytes[last] = leftover;
+            bytes.extend(mp3());
+            let path = dir.join("a.mp3");
+            std::fs::write(&path, &bytes).expect("write");
+            let mut file = File::open(&path).expect("open");
+            let head = id3::head(&mut file).expect("head").expect("a tag");
+            assert_eq!(id3::repaired(&head, false).is_some(), mended, "{name}");
+        }
+    }
+
+    #[test]
     fn a_tag_that_cannot_be_walked_to_its_end_is_not_repaired() {
         let twice = b"\x002013\x002013".to_vec();
         let whole = tag(&[("TYER", twice.clone())]);
@@ -998,7 +1140,7 @@ mod tests {
             let (_d, path) = put("walk", &[tag, mp3()].concat());
             let mut file = File::open(&path).expect("open");
             let head = id3::head(&mut file).expect("head").expect("a tag");
-            assert_eq!(id3::repaired(&head).is_some(), mended, "{name}");
+            assert_eq!(id3::repaired(&head, false).is_some(), mended, "{name}");
         }
     }
 

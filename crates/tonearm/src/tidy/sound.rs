@@ -314,6 +314,16 @@ fn mp4_items(f: &mut File) -> Result<Option<Vec<Vec<u8>>>> {
         } else {
             id.to_vec()
         };
+        let whole_number = exactly::<12>(f, body.start)?
+            .is_some_and(|d| &d[4..8] == b"data" && d[8..] == [0, 0, 0, 21]);
+        let payload = body.start + 16..body.end;
+        if whole_number && &id == b"tmpo" && payload.end - payload.start <= 8 {
+            let digits = bytes_of(f, payload)?.unwrap_or_default();
+            let value = digits.iter().fold(0u64, |n, &d| (n << 8) | u64::from(d));
+            item.extend(value.to_be_bytes());
+        } else if whole_number {
+            item.extend(hashed(f, body.clone())?.to_be_bytes());
+        }
         if &id == b"----" {
             let Some(parts) = atoms(f, body)? else {
                 return Ok(None);
@@ -337,6 +347,113 @@ pub fn keeps_atoms(a: &mut File, b: &mut File, edited: &[&[u8]]) -> Result<bool>
         .iter()
         .filter(|item| !edited.iter().any(|e| item.starts_with(e)))
         .all(|item| now.contains(item)))
+}
+
+fn bytes_of(f: &mut File, range: Range<u64>) -> Result<Option<Vec<u8>>> {
+    let mut out = vec![0; (range.end - range.start) as usize];
+    Ok((read_at(f, range.start, &mut out)? == out.len()).then_some(out))
+}
+
+pub fn mp4_tags_beside(f: &mut File) -> Result<Option<Vec<u8>>> {
+    let atom = |name: &[u8; 4], body: &[u8]| {
+        let mut out = u32::try_from(body.len() + 8)
+            .unwrap_or(u32::MAX)
+            .to_be_bytes()
+            .to_vec();
+        out.extend(name);
+        out.extend(body);
+        out
+    };
+    let named = |all: &[Atom], name: &[u8; 4]| all.iter().find(|a| &a.0 == name).cloned();
+    let end = f.metadata()?.len();
+    let Some(top) = atoms(f, 0..end)? else {
+        return Ok(None);
+    };
+    let (Some(kind), Some(moov)) = (named(&top, b"ftyp"), named(&top, b"moov")) else {
+        return Ok(None);
+    };
+    let Some(inside) = atoms(f, moov.1)? else {
+        return Ok(None);
+    };
+    let Some(meta) = named(&inside, b"meta") else {
+        return Ok(None);
+    };
+    if let Some(udta) = named(&inside, b"udta")
+        && atoms(f, udta.1)?.is_none_or(|u| named(&u, b"meta").is_some())
+    {
+        return Ok(None);
+    }
+    let (Some(kind), Some(meta)) = (bytes_of(f, kind.1)?, bytes_of(f, meta.1)?) else {
+        return Ok(None);
+    };
+    let moov = atom(b"moov", &atom(b"udta", &atom(b"meta", &meta)));
+    Ok(Some([atom(b"ftyp", &kind), moov].concat()))
+}
+
+type ApeItem = (Vec<u8>, u32, u64);
+
+fn ape_items(f: &mut File) -> Result<Option<Vec<ApeItem>>> {
+    let end = match id3v1_at(f)? {
+        Some(at) => at,
+        None => f.metadata()?.len(),
+    };
+    let le = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let Some(footer) = end
+        .checked_sub(32)
+        .map(|at| exactly::<32>(f, at))
+        .transpose()?
+        .flatten()
+        .filter(|foot| foot.starts_with(b"APETAGEX"))
+    else {
+        return Ok(Some(Vec::new()));
+    };
+    let (size, count) = (u64::from(le(&footer[12..])), le(&footer[16..]));
+    let Some(start) = (end - 32).checked_sub(size.saturating_sub(32)) else {
+        return Ok(None);
+    };
+    let Some(body) = bytes_of(f, start..end - 32)? else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    for _ in 0..count {
+        let Some(head) = body.get(at..at + 8) else {
+            return Ok(None);
+        };
+        let (len, flags) = (le(head) as usize, le(&head[4..]));
+        let Some(key_len) = body[at + 8..].iter().position(|&b| b == 0) else {
+            return Ok(None);
+        };
+        let value_at = at + 8 + key_len + 1;
+        let Some(value) = body.get(value_at..value_at + len) else {
+            return Ok(None);
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        value.hash(&mut h);
+        let key = body[at + 8..at + 8 + key_len].to_ascii_uppercase();
+        out.push((key, flags, h.finish()));
+        at = value_at + len;
+    }
+    Ok(Some(out))
+}
+
+pub fn keeps_ape(a: &mut File, b: &mut File, edited: &[&str]) -> Result<bool> {
+    let (Some(was), Some(mut now)) = (ape_items(a)?, ape_items(b)?) else {
+        return Ok(false);
+    };
+    Ok(was
+        .iter()
+        .filter(|item| {
+            !edited
+                .iter()
+                .any(|e| e.as_bytes().eq_ignore_ascii_case(&item.0))
+        })
+        .all(|item| {
+            now.iter()
+                .position(|n| n == item)
+                .map(|at| now.swap_remove(at))
+                .is_some()
+        }))
 }
 
 fn chunk(f: &mut File, form: &[u8; 4], id: &[u8; 4], big: bool) -> Result<Option<Range<u64>>> {
