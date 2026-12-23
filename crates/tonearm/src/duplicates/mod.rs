@@ -1510,21 +1510,20 @@ mod tests {
         })
     }
 
-    async fn overview_of(root: &TempDir, songs: &[(&str, u32, usize)]) -> DupOverview {
-        let d = finder(root, None);
+    fn holding(d: &Duplicates, songs: &[(&str, &str, u32, &[u8])]) {
         let songs = songs
             .iter()
-            .map(|&(uri, duration_ms, bytes)| {
+            .map(|&(uri, recording, duration_ms, bytes)| {
                 let file = d.root.join(uri);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                std::fs::write(file, vec![0; bytes]).unwrap();
+                std::fs::write(file, bytes).unwrap();
                 library::model::DbSong {
                     uri: uri.to_owned(),
-                    title: "Song".to_owned(),
+                    title: recording.to_owned(),
                     artist: "X".to_owned(),
                     album: "One".to_owned(),
                     duration_ms,
-                    mb_track: "one-recording".to_owned(),
+                    mb_track: recording.to_owned(),
                     ..Default::default()
                 }
             })
@@ -1532,6 +1531,17 @@ mod tests {
         let index = Arc::new(Index::build(songs, 1, 1));
         let groups = Arc::new(detect::detect(&index));
         *lock(&d.detected) = Some(Detected { index, groups });
+    }
+
+    async fn overview_of(root: &TempDir, songs: &[(&str, u32, usize)]) -> DupOverview {
+        let d = finder(root, None);
+        let bytes: Vec<Vec<u8>> = songs.iter().map(|s| vec![0; s.2]).collect();
+        let songs: Vec<_> = songs
+            .iter()
+            .zip(&bytes)
+            .map(|(&(uri, duration_ms, _), bytes)| (uri, "Song", duration_ms, bytes.as_slice()))
+            .collect();
+        holding(&d, &songs);
         d.overview().await
     }
 
@@ -1670,5 +1680,136 @@ mod tests {
             )]
         );
         assert_eq!(d.flagged().items[0].path, "new");
+    }
+
+    const SAME: &[u8] = b"the same audio";
+
+    async fn with_spares(root: &TempDir) -> Arc<Duplicates> {
+        let d = finder(root, None);
+        holding(
+            &d,
+            &[
+                ("a/1.mp3", "Song", 200_000, SAME),
+                ("b/1.mp3", "Song", 200_000, SAME),
+                ("c/1.mp3", "Song", 200_000, SAME),
+                ("d/2.mp3", "Other", 100_000, b"one take"),
+                ("e/2.mp3", "Other", 100_000, b"another take"),
+            ],
+        );
+        d.compare_audio().await;
+        d
+    }
+
+    async fn ended(d: &Duplicates) -> WorkStatus {
+        let mut job = d.trash.job_status();
+        job.wait_for(|s| !s.running).await.unwrap().clone()
+    }
+
+    fn numbered(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("gone/{i}")).collect()
+    }
+
+    #[tokio::test]
+    async fn a_fix_flags_and_moves_what_it_may_and_names_what_it_refused() {
+        let root = TempDir::new("dup-fix-job");
+        let d = with_spares(&root).await;
+        let started = d
+            .fix(
+                paths(&["d/2.mp3", "a/nope"]),
+                paths(&["b/1.mp3", "c/1.mp3", "a/1.mp3", "../x"]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (started.running, started.total, started.what.as_str()),
+            (true, 6, "Fixing")
+        );
+        let job = ended(&d).await;
+        assert_eq!(
+            job.failed,
+            [
+                "a/nope: not a copy to review",
+                "a/1.mp3: not an exact copy of one that is kept",
+                "../x: not a path in the music folder",
+            ]
+        );
+        assert_eq!((job.moved, job.errors), (2, 3));
+        assert_eq!(job.summary, "3 of 6 fixed, 3 failed");
+        let there = |p: &str| d.root.join(p).exists();
+        assert!(there("a/1.mp3") && there("d/2.mp3"));
+        assert!(!there("b/1.mp3") && !there("c/1.mp3"));
+        let flagged: Vec<String> = d.flagged().items.into_iter().map(|i| i.path).collect();
+        assert_eq!(flagged, ["d/2.mp3"]);
+    }
+
+    #[tokio::test]
+    async fn a_job_takes_from_one_to_a_hundred_thousand_paths() {
+        let root = TempDir::new("dup-job-limit");
+        let d = finder(&root, None);
+        let refused = Err("send between 1 and 100000 paths at a time".to_owned());
+        assert_eq!(d.fix(Vec::new(), Vec::new()).await, refused);
+        assert_eq!(d.fix(numbered(100_000), numbered(1)).await, refused);
+        for (flag, aside) in [(1, 0), (99_999, 1)] {
+            let started = d.fix(numbered(flag), numbered(aside)).await.unwrap();
+            assert_eq!(started.total as usize, flag + aside);
+            assert_eq!(ended(&d).await.errors, started.total);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_job_the_trash_has_no_room_for_does_not_start() {
+        let root = TempDir::new("dup-job-room");
+        let d = with_spares(&root).await;
+        let started = d.set_aside(paths(&["b/1.mp3"])).await.unwrap();
+        assert_eq!((started.total, started.what.as_str()), (1, "Setting aside"));
+        let first = ended(&d).await;
+        assert_eq!(first.moved, 1);
+        assert_eq!(
+            d.set_aside(numbered(100_000)).await,
+            Err("the trash is full: empty it first".to_owned())
+        );
+        assert_eq!(d.job(), first);
+    }
+
+    #[test]
+    fn a_move_that_gets_no_answer_is_the_last_one_tried() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = TempDir::new("dup-stalled");
+            let d = with_spares(&root).await;
+            let me = d.clone();
+            let mut run =
+                Box::pin(async move { me.run(&[], &paths(&["b/1.mp3", "c/1.mp3"])).await });
+            let first =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(run.as_mut().poll(cx))).await;
+            assert!(first.is_pending(), "looking at the groups first");
+            let (started, running) = tokio::sync::oneshot::channel();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            drop(tokio::task::spawn_blocking(move || {
+                let _ = started.send(());
+                held.recv()
+            }));
+            running.await.unwrap();
+            let run = tokio::spawn(run);
+            tokio::time::pause();
+            while !run.is_finished() {
+                tokio::time::advance(std::time::Duration::from_secs(61)).await;
+            }
+            tokio::time::resume();
+            drop(release);
+            assert_eq!(run.await.unwrap(), Ok(()));
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert_eq!(
+                d.job().failed,
+                [
+                    "b/1.mp3: the music folder did not answer in time; the change may still finish: check the trash"
+                ]
+            );
+            assert!(d.root.join("c/1.mp3").exists());
+        });
     }
 }
