@@ -3,24 +3,6 @@
 What Tonearm does today is in the [user guide](USER-GUIDE.md); what changed in each release is
 in the [changelog](../CHANGELOG.md). Versions and order are indicative.
 
-## Released
-
-Player and queue over MPD, library with search and covers, playlists, radios with a station
-directory, cover finder, artist pictures, Tags & names, duplicates, requests through Lidarr with
-suggestions, automations with Shelly devices, room volume through cuemix-web, and signed
-releases that update and roll back from the app.
-
-## 0.1.8
-
-- A guided installer for any Linux machine with systemd, and the music folder and audio output
-  editable in Settings.
-- Requests that are stuck say why, with ways to get the album anyway.
-- Covers: **Search all**, running on the server.
-- Tags & names: compact tables, a rename with progress, **Stop** and one **Undo**.
-- A faster start: each tab loads its own code.
-- Scrubbing anywhere on the now-playing bar, album and artist links in the player, and an
-  Activity log of what the server really did.
-
 ## Ahead
 
 | Milestone | Content | Done when |

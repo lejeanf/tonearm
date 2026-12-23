@@ -3,8 +3,7 @@
 A fast, self-hosted web interface for an [MPD](https://www.musicpd.org/)-based home music
 setup, written in Rust.
 
-> **Status: early releases.** Everything below works against a real MPD (the installer sets
-> it up). What is still to come: [docs/ROADMAP.md](docs/ROADMAP.md).
+What is still to come: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 <p>
   <img src="docs/images/radios-favourites.png" alt="Radio favourites" width="240">
@@ -20,30 +19,11 @@ The pictures show made-up music. A tour of every screen is in the
 Tonearm is the music interface for one household's MPD server: phone first, desktop as
 well, and light enough to feel instant.
 
-- **Radios**: favourites you can reorder, and a station directory to discover more; paste a
-  stream address and Tonearm recognises it.
-- **Music**: artists, albums and playlists, with search and an A-Z rail; play, shuffle or
-  queue a whole album or a single track.
-- **Queue and player**: the queue with history, a full player with previous and next, and
-  a seek bar that shows the track's waveform while you scrub.
-- **Covers**: a cover finder for albums that have none or a small one, and a picture for
-  every artist (a photo when one is found, else an album cover).
-- **Tags & names**: finds missing or inconsistent tags, and renames the library to one
-  convention after a preview; every change is confirmed first and can be undone.
-- **Duplicates**: finds songs you have more than once, compares the copies (waveform and
-  playback), hides the ones you flag, and moves exact copies to a hidden folder you can put
-  back or empty.
-- **Likes and dislikes**: rate tracks and albums; shuffle and suggestions follow them. Remove
-  an album you do not want from disk, through a trash you empty yourself.
-- **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
-  browse an artist's projects and a label's artists and releases; new releases by your artists and
-  suggestions linked to them (shared musicians, labels, similar artists).
-- **Settings**: a simple room view (volume and on/off through
-  [cuemix-web](https://github.com/lejeanf/cuemix-web)), with everything else under
-  Advanced; changes apply instantly. Updates can be checked automatically, installed and
-  rolled back from the app.
-- **Automations**: "when this, do that" rules, for example a Shelly plug starting a playlist.
-- One static binary with the interface embedded; signed releases and automatic updates.
+Radios, a library with search, playlists, queue and player, covers and artist pictures, tag
+and duplicate tidying, likes and a trash, requests through [Lidarr](https://lidarr.audio/),
+room volume through [cuemix-web](https://github.com/lejeanf/cuemix-web), automations, and
+signed updates, all in one static binary. Every screen is in the
+[user guide](docs/USER-GUIDE.md).
 
 It is built, tested, released and updated the way cuemix-web is. Home network only:
 Tonearm is not meant to face the internet (see [SECURITY.md](SECURITY.md)).
@@ -73,27 +53,8 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 
-You need Rust 1.89 or newer, the `wasm32-unknown-unknown` target, trunk and wasm-split-cli
-(the build splits rarely used screens into files of their own):
-
-```sh
-rustup target add wasm32-unknown-unknown
-cargo install --locked trunk
-sh scripts/install-wasm-split.sh
-
-make ui        # build the interface into crates/tonearm-ui/dist
-make build     # build the server with the interface embedded
-make test      # tests of the server and the shared types
-make lint      # rustfmt, clippy, shellcheck
-make deny      # licences, advisories (needs cargo-deny)
-make licenses  # rewrite THIRD-PARTY-LICENSES.txt after changing dependencies
-```
-
-`make help` lists every target. The static release binary is `make musl` (needs the
-`x86_64-unknown-linux-musl` target and `musl-tools`). The performance budgets
-(`make budgets`) run in headless Chromium through Playwright from `e2e/`. Rehearse a
-signed release locally with `make release-dry-run` (needs `minisign`). How the screenshots in
-the docs are regenerated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Rust 1.89 or newer; `make help` lists the targets. Requirements and commands:
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#build).
 
 ## Releases
 

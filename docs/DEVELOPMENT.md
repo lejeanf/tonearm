@@ -22,6 +22,29 @@ installer, and releases.
   extracted copy that is not installed, also set `MPD_LIBRARY_PATH` to the colon-separated
   directories that hold its shared libraries. MPD is never started as a system service.
 
+## Build
+
+```sh
+rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl
+cargo install --locked trunk          # once
+sh scripts/install-wasm-split.sh      # once
+sudo apt install musl-tools           # once (Debian, Ubuntu, WSL Ubuntu)
+
+make ui        # build the interface into crates/tonearm-ui/dist
+make build     # build the server with the interface embedded
+make musl      # the static release binary
+make test      # tests of the server and the shared types
+make lint      # rustfmt, clippy, shellcheck
+make deny      # licences, advisories (needs cargo-deny)
+make licenses  # rewrite THIRD-PARTY-LICENSES.txt after changing dependencies
+```
+
+`make musl` builds the interface with trunk, then the server for
+`x86_64-unknown-linux-musl`. `file target/x86_64-unknown-linux-musl/release/tonearm` must say
+`statically linked` (or `static-pie linked`): the Proxmox setup script refuses any other build.
+The performance budgets (`make budgets`) run in headless Chromium through Playwright from
+`e2e/`. `make release-dry-run` rehearses a signed release locally (needs `minisign`).
+
 ## Run an instance
 
 ```sh
@@ -402,7 +425,7 @@ endings of these signed files and of the fuzz seeds, which are raw bytes.
 ### Browser tests
 
 The specs, their server and their fakes are described in
-[ARCHITECTURE.md](ARCHITECTURE.md#budget-harness). `e2e/helpers.ts` holds what several specs
+[Budget harness](#budget-harness). `e2e/helpers.ts` holds what several specs
 share. The run has one worker, so that timing tests do not compete for the CPU.
 
 - The interface often flips before the server has the change: wait for the server's state (poll
@@ -417,6 +440,77 @@ share. The run has one worker, so that timing tests do not compete for the CPU.
   `scripts/check-private-ips.sh` does not report it.
 - The words of a request that outlasts the server's 15 s general limit are tested in the
   browser; that it may take that long is tested in `crates/tonearm/tests/lidarr.rs`.
+
+### Budget harness
+
+Run with Node 22: `TONEARM_BIN=/path/to/tonearm npm --prefix e2e ci`, `npx --prefix e2e playwright install --with-deps chromium`, then `TONEARM_BIN=/path/to/tonearm npm --prefix e2e run budgets`. `TONEARM_WSL` runs a Linux binary from a Windows host. Without `TONEARM_BIN` the built interface is served statically and tests that need `/ws` are skipped.
+
+Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2.
+
+The interaction budgets (tap to view, tap to Artists, search, library in memory) compare with
+main instead of a fixed number, because a shared CI runner's speed varies from run to run by
+more than the budgets' margin (the same tap measured 36 to 78 ms), while the samples of one run
+agree to within a few milliseconds:
+- **In the page.** A tap is a real click; its time runs from the moment the page handles the
+  click to the first frame that shows the new view, so the runner's delays in sending the click
+  do not count.
+- **Against main, in the same job.** CI downloads the server that main's latest successful run
+  built (kept 30 days; `TONEARM_BASE_BIN`) and starts it next to this build. Each test takes one
+  warm-up and then `tapRuns` (11) samples on each, alternating, so both see the same runner. It
+  fails when this build's trimmed mean (without the fastest and slowest quarter, because a tap
+  lands one frame earlier or later, so samples often fall into two groups) is more than
+  `regressionMax` (1.15) times main's. The log shows both means, the ratio, every sample, and
+  the budget and the hard cap.
+- **Without main's build** (none in the last 20 runs of main, or a local run without
+  `TONEARM_BASE_BIN`), the means are held to budget x 1.2.
+- **Targets and a hard cap.** With main's build, a mean over its budget (50 ms for a tap or a
+  search, 600 ms for the library in memory) is a warning on the run's summary, and a mean over
+  `hardCap` (2) times the budget fails even when main is as slow, so 15% steps cannot add up
+  unnoticed.
+
+"Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks of every page run in `e2e/a11y.spec.ts`; `e2e/budgets.spec.ts` holds only the timing and size budgets.
+
+The search budget counts the whole Artists list, not only its first rows, because clearing it is part of the cost. It types only once the list has been drawn, so the list's first layout is not counted, and it stops the clock in a task queued from the frame callback, which runs after that frame's layout and paint.
+
+#### Test server
+
+Every spec starts its own server through `startServer` (`e2e/start-server.mjs`), usually by way of `useServer` (`e2e/helpers.ts`). The environment chooses what runs:
+
+| Variable | Meaning |
+|---|---|
+| `TONEARM_BIN` | A Tonearm binary, such as `target/release/tonearm`. It is configured through `TONEARM_*` variables with a temporary state directory. |
+| `TONEARM_WSL` | A distribution name: the Linux binaries and the Node fakes run through `wsl -d <distro>`, for a Windows host that built them in WSL. |
+| `TONEARM_FAKE_MPD` | The `fake_mpd` example (`cargo build -p tonearm --features fake-mpd --example fake_mpd`), started next to the server, which is pointed at its socket. Without it the server has no MPD, the *Reconnecting to player* banner shows and the tests that need a player skip themselves. |
+| `TONEARM_LIBRARY` | The fake MPD's library: `scale` (default, 3,000 albums and 40,000 tracks, the size the budgets are set for), `demo` or `ALBUMSxTRACKS`. |
+| `E2E_CUEMIX_URL` | A running cuemix-web (0.10.x) the server connects to. The live tests of `room.spec.ts` run only with it. |
+| `TONEARM_DIST` | Used without `TONEARM_BIN`: the built interface (`crates/tonearm-ui/dist`) is served by `static-server.mjs`, which has no `/ws`, so the app shows *Offline*. |
+
+The options of `startServer`:
+
+| Option | Effect |
+|---|---|
+| `music` | Paths of empty files in a temporary music root (`TONEARM_MUSIC_ROOT`). |
+| `audio` | `{ path: bytes }`: files with that content under the music root. |
+| `env` | Further `TONEARM_*` settings. |
+| `library` | The fake MPD's library, overriding `TONEARM_LIBRARY`. |
+| `playlists` | `{ name: [uri, ...] }`: stored playlists the fake MPD starts with. |
+| `files` | `{ name: text }`: files written into the state directory before the start. |
+| `bin` | Another server binary than `TONEARM_BIN`; the budgets run main's build this way. |
+
+With a binary, the result has `musicFile(path)` (the file exists under the music root), `trashed(path)` (it is in `_Tonearm_Trash/<id>/`), `moveMusic(from, to)`, `setMode(path, mode)`, `stopMpd`, `startMpd`, `restart` and `stop`.
+
+No test reaches a real outside service: the update check and the station directory point at a closed local port unless a test points them at a fake, and tests of the cover finder set `TONEARM_COVER_SOURCES=false`, so every search ends as not found and nothing is fetched.
+
+#### Fakes
+
+| File | Stands in for |
+|---|---|
+| `fake-lidarr.mjs` | Lidarr (the API v1 calls Tonearm makes) and MusicBrainz (`/ws/2/`, `TONEARM_MUSICBRAINZ_URL`). Lidarr holds *Example Artist* (eight albums, two singles) and *The Example Band* (a fresh and an upcoming release for Discover; *Best Of* has one official release of five tracks and is found only when searched by name). *Sample Quartet* is in the demo library but not in Lidarr, whose lookup knows it; artists added are kept in `posted`. Nothing is downloaded: a requested album stays requested. The three releases offered for *Studio Album 2* are all rejected, and a grabbed one sits stalled in the queue until it is removed. `slowSearch(ms)` delays searches and lookups, `holdSearch(true)` keeps search commands running. In MusicBrainz, *Example Artist* has a duo and an alias, the label *Sunday Tapes* releases the duo, *Sample Quartet* and *Example Artist*, and a label search containing `outage` fails. `folders` gives artists a folder under the root; `naming` is Lidarr's naming settings. |
+| `fake-radio-browser.mjs` | The station directory, with invented stations whose stream addresses are never opened. |
+| `fake-github.mjs` | The release list. Its files are not signed by the release key, so an install always stops at the signature check. |
+| `fake-cuemix.mjs` | cuemix-web for the room card: levels, On/Off and meters. `room.meters` is `music` (default), `still` (fixed levels) or `silent`. It also runs by hand, `node fake-cuemix.mjs [port]` (default 8137), with `TONEARM_CUEMIX_URL` pointed at it. It meters the UltraLite-mk5 points of an interface whose Phones have their own mix. |
+| `fake-mixer.mjs` | `tonearm-mixer.socket` (`TONEARM_MIXER_SOCKET`): card 1 has a volume and a mute switch. |
+| `static-server.mjs` | The server's file serving, without `/ws`: `node static-server.mjs <dir> [port]`. |
 
 ### Proving a guard
 
@@ -448,18 +542,9 @@ an installed copy of `e2e/` if the checkout's has no `node_modules`).
 
 ## Continuous integration
 
-A pull request runs the heavy jobs only when their inputs changed
-(`scripts/ci-changes.sh`, tested by `scripts/test-ci-changes.sh`):
-
-| Changed | Server clippy, tests, MSRV | Interface (clippy, unit tests, build), musl binary, browser tests | Release dry run |
-|---|---|---|---|
-| docs, other `scripts/` and `deploy/` files, `fuzz/` | | | |
-| `crates/tonearm-ui/`, `e2e/`, `THIRD-PARTY-LICENSES.txt` | | yes | |
-| `crates/tonearm/`, `crates/tonearm-proto/`, `Cargo.lock` | yes | yes | |
-| `config.example.toml` | yes | | |
-| release scripts, `scripts/check-version.sh` | | | yes |
-| `Cargo.toml`, `deploy/minisign.pub` | yes | yes | yes |
-| `.github/`, `scripts/ci-changes.sh`, `scripts/install-*`, any path no rule names | yes | yes | yes |
+A pull request runs the heavy jobs (server, interface, release dry run) only when their inputs
+changed: `scripts/ci-changes.sh` maps changed paths to jobs, and `scripts/test-ci-changes.sh`
+holds the mapping.
 
 Always run: format, actionlint, shell scripts (with their tests and the comment check), one version, no private network details, cargo
 audit and deny, npm audit, gitleaks, dependency review, CodeQL for workflows. CodeQL for

@@ -1,4 +1,4 @@
-# Deploying Tonearm on Proxmox VE (first test install)
+# Deploying Tonearm on Proxmox VE
 
 This guide installs Tonearm in a **new, separate, unprivileged Debian 13 container** on a
 Proxmox VE 8 or 9 host. It does not touch any existing container.
@@ -29,33 +29,15 @@ On the Proxmox host:
 - `git` or another way to copy this repository to the host (section 3).
 - A free container ID and, if you want a fixed address, a free IP address.
 
-To build the binary yourself (section 2) you also need, on a build machine (WSL or any
-Linux): Rust 1.89 or newer, `rustup target add wasm32-unknown-unknown
-x86_64-unknown-linux-musl`, `cargo install --locked trunk`, `wasm-split-cli`
-(`sh scripts/install-wasm-split.sh`) and `musl-tools`.
-
 ## 2. Get the binary
 
 The server is one static x86_64 file with the web interface inside. Use **one** of:
 
 ### Option A: build it
 
-In the repository checkout, in WSL or Linux:
-
-```sh
-rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl
-cargo install --locked trunk          # once
-sh scripts/install-wasm-split.sh      # once
-sudo apt install musl-tools           # once (Debian, Ubuntu, WSL Ubuntu)
-
-make musl
-file target/x86_64-unknown-linux-musl/release/tonearm
-```
-
-`make musl` builds the interface with trunk, then the server with
-`cargo build --release --locked --target x86_64-unknown-linux-musl -p tonearm`. The `file`
-line must say `statically linked` (or `static-pie linked`); the setup script refuses any
-other build. Copy the result to the Proxmox host:
+In the repository checkout, in WSL or Linux, run `make musl`
+([DEVELOPMENT.md](DEVELOPMENT.md#build) lists what it needs). Copy the result to the Proxmox
+host:
 
 ```sh
 scp target/x86_64-unknown-linux-musl/release/tonearm root@pve.example.lan:/root/tonearm.bin
@@ -280,7 +262,7 @@ systemd-analyze security tonearm            # exposure score of the unit
 ```
 
 `systemd-analyze security tonearm` on the real host is a measurement worth recording: the
-unit is rated as an approximation in `deploy/README.md`, and a container may report
+unit is rated as an approximation in [ARCHITECTURE.md](ARCHITECTURE.md#code-map), and a container may report
 differently from the machine it was tested on. A healthy start logs `configuration loaded`
 and `tonearm X.Y.Z running`.
 
@@ -319,55 +301,12 @@ deploy/proxmox-setup.sh --ctid <CTID> --binary /root/tonearm.bin
 the user, the unit and the container settings are left as they are. If you changed
 `deploy/tonearm.service` in a new checkout, re-run without `--ctid` instead (it recognises
 its own container, keeps the config and reinstalls the unit). `--ctid` also installs or
-refreshes the helper units (updater and Settings) and the release key (next section), so an upgrade of
+refreshes the helper units (updater and Settings) and the release key, so an upgrade of
 an existing container gains the updater with the same command.
 
-### 11a. The updater (Settings > Updates)
+The updater in **Settings > Updates**: [INSTALL.md](INSTALL.md#upgrade).
 
-Once a signed release exists, Tonearm updates itself from **Settings > Updates**: it checks
-the releases of `lejeanf/tonearm` on GitHub (daily by default; 6 h, 12 h, daily or weekly),
-lists them with their notes, and installs or rolls back on request. Automatic installs are
-off by default and only ever take the newest **stable** release; betas (pre-releases) are
-shown only when you ask for them and are always installed by hand.
-
-The work is split so the service itself never gains any privilege:
-
-1. **The service** (user `tonearm`, no capabilities) downloads the release binary,
-   `SHA256SUMS` and their two `.minisig` signatures, checks the signatures against the
-   release key and the binary against the signed sum, puts the files in
-   `/var/lib/tonearm/update-staged/` and writes the request `/var/lib/tonearm/update-request`.
-2. **`tonearm-update.path`** notices the request and starts **`tonearm-update.service`**, a
-   short root job (`tonearm update-apply`, sandboxed: it can write only `/usr/local/bin`,
-   `/var/lib/tonearm` and its own `/var/lib/tonearm-update`). It treats the staged files as
-   untrusted and checks both signatures and the sum again with its own copy of the key.
-3. It keeps the running binary in `/var/lib/tonearm-update/`, swaps the new one in by an
-   atomic rename, restarts `tonearm.service` and waits up to 60 s for `/api/health` to report
-   the new version. If it does not, it puts the previous binary back, restarts again, and the
-   page says **Rolled back** with the reason. After a good install the version that was
-   running is kept as **Previous**, the one **Roll back** returns to.
-
-Every step is written to `/var/lib/tonearm/update-status.json`, which the page follows.
-With the admin token on, only a paired device can check, install or roll back.
-
-The release key is compiled into the binary from `deploy/minisign.pub`, and no key file on the
-machine is read. A binary whose compiled-in key does not parse (a build from a checkout with
-the placeholder) cannot verify anything: the page says so and installs nothing. The page also says when
-the helper units are missing: re-run the installer (`--ctid N` on Proxmox, or
-`linux-setup.sh --binary-only` elsewhere).
-
-Check the helper on the host:
-
-```sh
-systemctl status tonearm-update.path     # active (waiting)
-journalctl -u tonearm-update -n 50       # the last install or rollback
-cat /var/lib/tonearm/update-status.json
-```
-
-Rolling back by hand, if the interface itself does not come up: `cp
-/var/lib/tonearm-update/tonearm.previous /usr/local/bin/tonearm && systemctl restart
-tonearm` (as root), or install the older release with `--ctid N --version vX.Y.Z`.
-
-## 12. The music share, the sound card and MPD (M1)
+## 12. The music share, the sound card and MPD
 
 Tonearm plays through **MPD**, which the installer sets up inside the same container: the
 unix socket is the only way in (no TCP port), the password is generated and handed to
@@ -376,25 +315,8 @@ music share and the sound card to a new or an existing container.
 
 ### What the installer does
 
-Inside the container (`deploy/linux-setup.sh`, run for you):
-
-- installs the Debian `mpd` package and writes `/etc/mpd.conf`: unix socket
-  `/run/tonearm-mpd/socket`, database, playlists, state and sticker files in `/var/lib/mpd`,
-  `auto_update "no"`, the ffmpeg decoder, an ALSA output on `MPD_ALSA_DEVICE` and
-  `always_on "no"` so that MPD releases the card when playback stops. With a cuemix-web
-  server MPD leaves the volume alone (`mixer_type "none"`); without one it turns the card's
-  own volume control, or scales the sound itself when the card has none. A second sound card
-  (Settings > Playback) is a second ALSA output whose volume `tonearm-mixer.socket` turns
-  (needs `alsa-utils`, which the installer adds).
-  Without a sound card (`SOUND=0`) the output is a null output: the player runs, silently; with
-  `MPD_HTTPD_PORT` it is an MP3 stream instead.
-- masks Debian's own `mpd.socket`, and hardens `mpd.service` with a drop-in: the socket
-  directory is owned by the group `tonearm` (0750), the whole file system is read-only for
-  MPD except `/var/lib/mpd`, and the **music share is read-only for MPD** (`ReadOnlyPaths`).
-- creates a group with the share's group id (`MUSIC_GID`) that `tonearm` (read and write)
-  and `mpd` (read) both join, and lets `mpd` join `audio`.
-- generates `/etc/tonearm/mpd_password` (root only, 0600) once and keeps it on re-runs; a
-  drop-in gives it to the Tonearm service as the credential `mpd_password`.
+The installer, run for you inside the container, installs and hardens MPD and creates the
+music group ([ARCHITECTURE.md](ARCHITECTURE.md#installer)).
 
 ### The music share: bind mount and id mapping
 
@@ -538,32 +460,10 @@ The Debian template stays on the template storage; remove it from the web UI (st
 CT Templates) if you want the space back. `deploy/proxmox.env` is a local file; delete it
 with the checkout when you are done.
 
-## 14. Install on another machine (no Proxmox)
-
-[INSTALL.md](INSTALL.md): one downloaded file, guided questions. From a checkout, with your
-own build: `sudo deploy/linux-setup.sh --binary ./tonearm`.
-
 ## What is where in the container
 
-| Path | Content | Owner and mode |
-|---|---|---|
-| `/usr/local/bin/tonearm` | The binary | root, 0755 |
-| `/etc/systemd/system/tonearm.service` | The hardened unit | root, 0644 |
-| `/etc/tonearm/config.toml` | Configuration, generated from `config.example.toml` | root:tonearm, 0640 (the service can read it, not rewrite it) |
-| `/etc/tonearm/cover-sources/` | Optional, made by you: [custom cover sources](ARCHITECTURE.md#custom-cover-sources), read at start | root:tonearm, 0750; files 0640 |
-| `/etc/systemd/system/tonearm-update.{path,service}` | The updater's root helper and its trigger (section 11a) | root, 0644 |
-| `/var/lib/tonearm-update/` | The kept binaries: `tonearm.previous` and its version | root, 0700 (created by systemd) |
-| `/var/lib/tonearm/` | State: secrets (`secrets.json`, 0600), the Activity log (`activity.json`), later favourites and caches | tonearm, 0700 (created by systemd) |
-| `/etc/mpd.conf` | MPD's configuration, written by the installer (the original is kept as `mpd.conf.dpkg-orig-tonearm`) | root:tonearm, 0640 |
-| `/etc/tonearm/mpd_password` | The MPD password, given to the service as the credential `mpd_password` | root, 0600 |
-| `/etc/systemd/system/mpd.service.d/tonearm.conf` | MPD's hardening and socket directory | root, 0644 |
-| `/etc/systemd/system/tonearm.service.d/10-mpd.conf` | The MPD credential for the Tonearm service | root, 0644 |
-| `/etc/systemd/system/tonearm.service.d/20-library.conf`, `mpd.service.d/zz-library.conf` | The music folder in each service's sandbox; Settings rewrites them | root, 0644 |
-| `/etc/systemd/system/tonearm-host.{path,service}` | The [root helper](ARCHITECTURE.md#host-helper) behind Settings > Library and Playback | root, 0644 |
-| `/usr/local/lib/tonearm/`, `/usr/local/sbin/tonearm-install` | A copy of the installer, to run again | root |
-| `/run/tonearm-mpd/socket` | MPD's control socket (directory `mpd:tonearm`, 0750) | created by systemd |
-| `/var/lib/mpd/` | MPD's database, playlists, state and sticker file | mpd:audio, 0750 |
-| `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm` (covers, and the changes asked for in Tags & names, Duplicates and Remove album from disk), read-only for MPD | the host's owner, mapped 1:1 |
+The paths are in [INSTALL.md](INSTALL.md#where-things-are). The music share is mounted at
+`MUSIC_CT_DIR` (default `/mnt/music`), owned by the host's owner, mapped 1:1.
 
 The service runs as the `tonearm` system user with no capabilities, a read-only file system
 except its state directory, no devices and a system-call filter.
