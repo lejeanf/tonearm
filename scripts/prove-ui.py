@@ -451,6 +451,33 @@ MUTATIONS = [
         "observer.observe(&main);",
         "observer.observe(&main);\n    let again = place.clone();\n    let _ = set_interval_with_handle(move || apply(&again), Duration::from_millis(16));",
     ),
+    (
+        "browser",
+        "a search Stop that can be pressed again",
+        "covers-search.spec.ts|Stop says Stopping at once",
+        "toBeDisabled",
+        "src/views/job_card.rs",
+        "                asked.set(true);\n                on_stop();",
+        "                on_stop();",
+    ),
+    (
+        "browser",
+        "a cover search that hides the server's stopping state",
+        "covers-search.spec.ts|Stop says Stopping at once",
+        "Stopping…",
+        "src/views/covers.rs",
+        "stopping=Signal::derive(move || bulk.with(|b| b.stopping))\n                            on_stop",
+        "stopping=Signal::derive(|| false)\n                            on_stop",
+    ),
+    (
+        "browser",
+        "a tag lookup that hides the server's stopping state",
+        "tidy.spec.ts|Stop on a lookup says Stopping at once",
+        "Stopping…",
+        "src/views/tidy_albums.rs",
+        "stopping=Signal::derive(move || s.read(|o| o.job.stopping))",
+        "stopping=Signal::derive(|| false)",
+    ),
 ]
 
 

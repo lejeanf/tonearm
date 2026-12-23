@@ -216,7 +216,8 @@ covers for just those albums. If a cover cannot be written, the reason shows on 
 **Search all** in the bar above the table looks for a cover for every album listed (only the
 count you tapped, when one is selected). It runs on the server: the bar says "Searching 42 of
 104… · 12 found" with **Stop**, rows fill in as results arrive, and you can close the page or
-the app meanwhile. If Tonearm restarts, the search carries on where it was. **Fix all found**
+the app meanwhile. **Stop** gives up the album being searched at once, without waiting for the
+sources: the bar says "Stopping…" for a moment and that album stays not searched. If Tonearm restarts, the search carries on where it was. **Fix all found**
 writes every cover found in the list; nothing is written before you tap it or **Fix**.
 
 Below the table, **Find covers** looks for every missing album (tick **Also look for low-res
@@ -441,7 +442,8 @@ Fix the tags first, then rename: files with missing tags are not renamed.
     **Look up** an album not asked about yet, or **Review** what there is. Filter it by problem
     or search it. Albums whose only gap is a MusicBrainz id are folded at the bottom.
 
-  **Look up N** asks MusicBrainz about every album not asked about yet, one a second. Tap an
+  **Look up N** asks MusicBrainz about every album not asked about yet, one a second; **Stop**
+  gives up the album being asked about at once and leaves it not asked about. Tap an
   album to unfold it: choose where the values come from (the file and folder names, or a
   release), and read **Before** and **After** side by side. What every track shares (album,
   album artist, year, genre) is said once, then one line per track in number order; changed

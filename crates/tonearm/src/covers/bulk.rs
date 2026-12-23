@@ -2,7 +2,7 @@ use crate::util::lock;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use tonearm_proto::Severity;
 use tonearm_proto::covers::{BulkJob, BulkRequest, CoverState, SearchRequest, Suggestion};
 
 use super::{AlbumInfo, CoverError, CoverFlag, Covers, JOB_FILE, now_ms, valid_album_id};
+use crate::stop::Stop;
 
 const RECHECK_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 pub(super) const RECHECK_BATCH: usize = 50;
@@ -35,8 +36,10 @@ impl Covers {
                 Ok(())
             }
             BulkRequest::Cancel => {
-                if let Some(c) = &*lock(&self.bulk_cancel) {
-                    c.store(true, Ordering::Relaxed);
+                let running = lock(&self.bulk_cancel).clone();
+                if let Some(stop) = running {
+                    stop.ask();
+                    self.publish(|s| s.bulk.stopping = s.bulk.running);
                 }
                 Ok(())
             }
@@ -131,8 +134,8 @@ impl Covers {
         Ok(())
     }
 
-    pub(super) fn claim_bulk(&self) -> Result<Arc<AtomicBool>, CoverError> {
-        let cancel = Arc::new(AtomicBool::new(false));
+    pub(super) fn claim_bulk(&self) -> Result<Arc<Stop>, CoverError> {
+        let cancel = Arc::new(Stop::default());
         let mut slot = lock(&self.bulk_cancel);
         if slot.is_some() {
             return Err(CoverError::Busy("the bulk job is already running".into()));
@@ -205,7 +208,7 @@ impl Covers {
         self: Arc<Self>,
         queue: Vec<String>,
         resumed: bool,
-        cancel: Arc<AtomicBool>,
+        cancel: Arc<Stop>,
     ) {
         let mut queue = VecDeque::from(queue);
         let left = u32::try_from(queue.len()).unwrap_or(u32::MAX);
@@ -213,6 +216,7 @@ impl Covers {
         self.publish(|s| {
             if resumed {
                 s.bulk.running = true;
+                s.bulk.stopping = cancel.asked();
                 total = s.bulk.total;
             } else {
                 s.bulk = BulkJob {
@@ -232,7 +236,7 @@ impl Covers {
         };
         self.log(Severity::Info, "cover.bulk_started", &what).await;
         while let Some(id) = queue.front().cloned() {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.asked() {
                 break;
             }
             let Some(a) = self.library.album(&id).filter(|a| a.cover.needs_cover()) else {
@@ -250,7 +254,17 @@ impl Covers {
                 CoverFlag::Missing => 0,
             };
             let q = Self::query_of(&a, &SearchRequest::default());
-            let (cands, notes) = self.find(&a.id, &q, floor, |_, _| {}).await;
+            let found = cancel.unless(self.find(&a.id, &q, floor, |_, _| {})).await;
+            let Some((cands, notes)) = found else {
+                let suggested = self.status.borrow().bulk.suggestions.clone();
+                let suggested = suggested.into_iter().find(|s| s.album.id == a.id);
+                let (best, others) = match &suggested {
+                    Some(s) => (Some(&s.candidate), s.others.as_slice()),
+                    None => (None, &[][..]),
+                };
+                self.forget_others(&a.id, best, others).await;
+                break;
+            };
             if cands.is_empty() && notes.iter().any(|n| n.contains(crate::net::fetch::BUSY)) {
                 if self.status.borrow().bulk.busy.contains(&id) {
                     self.publish(|s| {
@@ -302,12 +316,13 @@ impl Covers {
             queue.pop_front();
             self.save_job(&queue);
         }
-        let cancelled = cancel.load(Ordering::Relaxed);
+        let cancelled = cancel.asked();
         queue.clear();
         *lock(&self.bulk_cancel) = None;
         let mut summary = (0, 0, 0);
         self.publish(|s| {
             s.bulk.running = false;
+            s.bulk.stopping = false;
             s.bulk.current = None;
             s.bulk.current_id = None;
             s.bulk.busy.clear();

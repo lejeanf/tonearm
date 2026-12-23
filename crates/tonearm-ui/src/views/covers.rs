@@ -16,6 +16,7 @@ use web_sys::{File, FileReader, HtmlInputElement};
 use crate::http;
 use crate::ui::CoverState;
 use crate::ui::{CoverArt, Ic, Sheet, Toggle, store};
+use crate::views::job_card::StopSearch;
 use crate::ws::Conn;
 
 fn look(s: State) -> CoverState {
@@ -220,6 +221,7 @@ fn AlbumCovers() -> impl IntoView {
     let selected: Ids = RwSignal::new(Default::default());
     let every = RwSignal::new(false);
     let writing = Signal::derive(move || bulk.with(|b| b.writing > 0));
+    let searching = Memo::new(move |_| bulk.with(|b| b.running));
     let fixable = move || {
         selected.with(|sel| {
             all.with(|l| {
@@ -260,15 +262,24 @@ fn AlbumCovers() -> impl IntoView {
             {chip(State::NoCover, "no cover")}
             <span class="grow"></span>
             {move || {
-                let (running, done, total, hits) = bulk.with(|b| (b.running, b.done, b.total, b.found));
-                if running {
+                if searching.get() {
                     view! {
                         <span class="muted" role="status">
-                            {format!("Searching {} of {total}… · {hits} found", (done + 1).min(total))}
+                            {move || {
+                                bulk.with(|b| {
+                                    if b.stopping {
+                                        "Stopping\u{2026}".to_owned()
+                                    } else {
+                                        let at = (b.done + 1).min(b.total);
+                                        format!("Searching {at} of {}… · {} found", b.total, b.found)
+                                    }
+                                })
+                            }}
                         </span>
-                        <button class="btn ghost" type="button" on:click=move |_| send_bulk(BulkRequest::Cancel)>
-                            "Stop"
-                        </button>
+                        <StopSearch
+                            stopping=Signal::derive(move || bulk.with(|b| b.stopping))
+                            on_stop=move || send_bulk(BulkRequest::Cancel)
+                        />
                     }
                     .into_any()
                 } else {
@@ -646,18 +657,29 @@ fn CovRow(
 #[component]
 fn FindCovers(bulk: Memo<BulkJob>, #[prop(into)] unsearched: Signal<usize>) -> impl IntoView {
     let low_res = RwSignal::new(false);
+    let searching = Memo::new(move |_| bulk.with(|b| b.running));
     move || {
-        let b = bulk.get();
-        if b.running {
-            let pct = (b.done * 100).checked_div(b.total).unwrap_or(0);
+        if searching.get() {
+            let pct = move || bulk.with(|b| (b.done * 100).checked_div(b.total).unwrap_or(0));
             view! {
                 <div class="job" role="status">
-                    <p class="rt">{format!("Looking for covers: {} of {}", (b.done + 1).min(b.total), b.total)}</p>
-                    <div class="bar"><i style:width=format!("{pct}%")></i></div>
-                    <p class="muted">{b.current.clone().unwrap_or_default()}</p>
-                    <button class="btn ghost" type="button" on:click=move |_| send_bulk(BulkRequest::Cancel)>
-                        "Stop"
-                    </button>
+                    <p class="rt">
+                        {move || {
+                            bulk.with(|b| {
+                                if b.stopping {
+                                    "Stopping\u{2026}".to_owned()
+                                } else {
+                                    format!("Looking for covers: {} of {}", (b.done + 1).min(b.total), b.total)
+                                }
+                            })
+                        }}
+                    </p>
+                    <div class="bar"><i style:width=move || format!("{}%", pct())></i></div>
+                    <p class="muted">{move || bulk.with(|b| b.current.clone().unwrap_or_default())}</p>
+                    <StopSearch
+                        stopping=Signal::derive(move || bulk.with(|b| b.stopping))
+                        on_stop=move || send_bulk(BulkRequest::Cancel)
+                    />
                 </div>
             }
             .into_any()

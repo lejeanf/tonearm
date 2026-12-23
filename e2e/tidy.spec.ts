@@ -727,6 +727,35 @@ test.describe("Fix all tags", () => {
   });
 });
 
+test("Stop on a lookup says Stopping at once and shows the server's state after a reload", async ({ page }) => {
+  const job = { running: true, stopping: false, done: 1, total: 5, current: "Nova · Tide" };
+  const sent: unknown[] = [];
+  await page.route("**/api/tidy**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/tidy/lookup") {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/api/tidy") {
+      return route.fulfill({ json: { tracks: 80, scanned: 6, counts: [], albums: [], spellings: [], job, online: true } });
+    }
+    return route.continue();
+  });
+  await open(page);
+  const progress = page.getByRole("status").filter({ hasText: "Nova · Tide" });
+  await expect(progress).toContainText("Looked up 1 of 5");
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  const stopping = page.getByRole("button", { name: "Stopping…" });
+  await expect(stopping).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  expect(sent).toEqual([{ action: "cancel" }]);
+
+  job.stopping = true;
+  await open(page);
+  await expect(progress).toContainText("Stopping…");
+  await expect(stopping).toBeDisabled();
+});
+
 test.describe("Fix all spellings", () => {
   const spellings = [
     { names: [{ name: "Salt & Cedar", tracks: 46 }, { name: "Salt and Cedar", tracks: 9 }] },

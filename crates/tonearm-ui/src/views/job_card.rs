@@ -166,3 +166,25 @@ fn current_and_failed(s: &WorkStatus) -> String {
 fn after_this_file(_: &WorkStatus) -> &'static str {
     "Stopping after this file\u{2026}"
 }
+
+#[component]
+pub fn StopSearch(
+    #[prop(into)] stopping: Signal<bool>,
+    on_stop: impl Fn() + 'static,
+) -> impl IntoView {
+    let asked = RwSignal::new(false);
+    let ending = move || asked.get() || stopping.get();
+    view! {
+        <button
+            class="btn ghost"
+            type="button"
+            disabled=ending
+            on:click=move |_| {
+                asked.set(true);
+                on_stop();
+            }
+        >
+            {move || if ending() { "Stopping\u{2026}" } else { "Stop" }}
+        </button>
+    }
+}

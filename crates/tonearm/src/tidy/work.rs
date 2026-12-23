@@ -2755,6 +2755,56 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn stop_gives_up_a_lookup_whose_source_does_not_answer() {
+            let rig = Rig::new(filed("Tide", 3));
+            let deaf = std::net::TcpListener::bind("127.0.0.1:0").expect("listens");
+            let tidy = Tidy::new(Config {
+                http: crate::net::Fetcher::new(Some(deaf.local_addr().expect("address"))),
+                musicbrainz: "http://musicbrainz.org".into(),
+                online: true,
+                ..Rig::config(&rig.dir)
+            });
+            let job = || lock(&tidy.job).clone();
+            tidy.start_all().await.expect("starts");
+            assert_eq!(job().total, 1, "the album has something to look up");
+            for _ in 0..500 {
+                if !job().current.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!job().current.is_empty(), "the lookup reaches its album");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            let asked = std::time::Instant::now();
+            tidy.cancel_all();
+            assert!(
+                job().stopping || !job().running,
+                "Stop is shown as soon as it is asked"
+            );
+            while job().running && asked.elapsed() < Duration::from_secs(1) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                !job().running,
+                "the lookup in progress is given up, not waited for"
+            );
+            assert!(!job().stopping, "a lookup that ended is not stopping");
+            assert_eq!(job().done, 0, "the album given up counts as not looked up");
+            assert!(
+                lock(&tidy.found).is_empty(),
+                "no half result is kept: {:?}",
+                lock(&tidy.found).keys().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                tidy.start_all().await,
+                Ok(()),
+                "a new lookup starts right after"
+            );
+            tidy.cancel_all();
+        }
+
+        #[tokio::test]
         async fn a_merge_that_joins_a_job_before_its_first_step_stays_in_the_restart_record() {
             let rig = Rig::new(spelled(&TWO_ARTISTS));
             let scan = rig.tidy.scan().await.expect("scan");
