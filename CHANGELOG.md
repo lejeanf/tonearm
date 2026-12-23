@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-23
+
+### Fixed
+
+- **Keep playing with shuffle.** Switching it off, or **Not this time**, also takes out a suggestion that
+  had moved to the top of the queue after you removed your own song.
+- **Keep playing: the music goes on** when a song ends, or you tap **Next**, at the very moment the
+  next ones are added. It stopped there before.
+
 ## [0.1.14] - 2026-12-23
 
 ### Added

@@ -1360,7 +1360,8 @@ random or repeat on removes them too. Play commands run inside `playing()`, whic
 from reading a half-made queue.
 
 **Adding** uses one connection: `status`, one `addid` per song, `status` again. The songs are
-taken out when the player stopped or the queue changed in between. A refused song is
+taken out when the player stopped or the queue changed in between; that the last song ended and
+one of them plays already is no such change. A refused song is
 skipped, one at a time because a failing command list hides the ids that were added before it.
 
 **Commands before the player's answer.** The mirror lags behind an edit, so nothing is judged
