@@ -311,6 +311,7 @@ struct Model {
     output: (String, bool),
     cuts_in: Option<(String, Vec<String>)>,
     ends_with: Option<usize>,
+    taken_over: Option<(usize, String)>,
 }
 
 impl Model {
@@ -647,6 +648,7 @@ impl FakeMpd {
                 output: ("null".to_owned(), true),
                 cuts_in: None,
                 ends_with: None,
+                taken_over: None,
             })),
             events,
         }
@@ -748,6 +750,10 @@ impl FakeMpd {
 
     pub fn end_song_with(&self, in_the_queue: usize) {
         self.lock().ends_with = Some(in_the_queue);
+    }
+
+    pub fn take_over_with(&self, in_the_queue: usize, uri: &str) {
+        self.lock().taken_over = Some((in_the_queue, uri.to_owned()));
     }
 
     pub fn end_song(&self) {
@@ -1098,6 +1104,15 @@ impl FakeMpd {
         let queued = m.queue.len();
         if m.ends_with.take_if(|n| *n == queued).is_some() {
             events.extend(m.advance(true));
+        }
+        if let Some((_, uri)) = m.taken_over.take_if(|(n, _)| *n == queued) {
+            m.remove_pos(0);
+            m.library.push(FakeSong::new(&uri, "", "", "", 0));
+            let theirs = m.library.len() - 1;
+            m.add(theirs, None);
+            let last = m.queue.len() - 1;
+            m.start_at(last);
+            events.extend(["playlist", "player"]);
         }
         if let Some((_, uris)) = m.cuts_in.take_if(|(at, _)| at == name) {
             for uri in &uris {

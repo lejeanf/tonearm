@@ -987,6 +987,20 @@ async fn a_song_that_ends_during_the_adding_is_followed() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_station_another_app_starts_during_the_adding_is_left_alone() -> TestResult {
+    let mut rig = Rig::start("taken-over").await?;
+    let theirs = "http://radio.example.com/stream";
+    rig.mpd.mpd.take_over_with(4, theirs);
+    rig.play(&path(0, 1)).await?;
+    rig.quiet(Some(Quiet::Stream)).await?;
+    assert_eq!(rig.queue_of(1).await?, [theirs]);
+    rig.stays(1).await?;
+    assert!(rig.mpd.mpd.is_playing());
+    assert!(rig.view().songs.is_empty(), "{:?}", rig.view());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_queue_that_changed_before_the_adding_gets_nothing() -> TestResult {
     let mut rig = Rig::start("changed").await?;
     let before = rig.tries();

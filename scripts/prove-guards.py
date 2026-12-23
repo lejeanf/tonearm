@@ -1662,6 +1662,14 @@ MUTATIONS = [
         "now.at.contains_key(&id) || ours(&id)",
         "now.at.contains_key(&id) || false && ours(&id)",
     ),
+    (
+        "Keep playing: suggestions stay when another app takes over during the adding",
+        "keep_playing|a_station_another_app_starts",
+        "1 songs wanted, 11 there",
+        "autofill/mod.rs",
+        "added.iter().any(|k| k.id == *id)",
+        "added.iter().any(|k| k.id != *id)",
+    ),
 ]
 
 
