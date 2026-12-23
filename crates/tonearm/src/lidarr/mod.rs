@@ -11,6 +11,7 @@ mod related;
 mod room;
 mod slskd;
 pub mod store;
+mod turn;
 mod unstick;
 mod unzip;
 
@@ -27,13 +28,14 @@ use tonearm_proto::library::fold;
 use tonearm_proto::lidarr::{
     AlbumHit, ArtistDetail, ArtistHit, LidarrState, Options, Presence, Problem, Profile,
     RequestBody, RequestItem, RootFolder as RootFolderMsg, SearchResults, Stage, TestResult,
-    WAITS_FOR_SPACE, valid_mbid,
+    WAITS_FOR_SPACE, WAITS_FOR_TURN, valid_mbid,
 };
 use tonearm_proto::setting;
 
 use self::client::{Client, object};
 use self::model::{Album, Artist, SearchItem};
 use self::store::{Entry, Store};
+use self::turn::{Turn, waits};
 use self::unstick::Unstick;
 use crate::net::fetch::encode;
 use crate::secrets::{KeyError, KeySlot, Secret, Secrets};
@@ -41,6 +43,7 @@ use crate::settings::Settings;
 use crate::tidy::journal::ArtistMove;
 
 pub const KEY_NAME: &str = "lidarr_api_key";
+pub use self::turn::TurnLimits;
 pub use self::unstick::SLSKD_KEY_NAME;
 const FAST: Duration = Duration::from_secs(5);
 const STALL_AFTER_MS: u64 = 3 * 24 * 3600 * 1000;
@@ -140,6 +143,8 @@ pub struct LidarrConfig {
     pub duplicates: Option<Arc<crate::duplicates::Duplicates>>,
     #[doc(hidden)]
     pub arrival_wait: Option<Duration>,
+    #[doc(hidden)]
+    pub turn_limits: Option<TurnLimits>,
 }
 
 #[derive(Debug, Clone)]
@@ -176,6 +181,7 @@ struct Inner {
     seen: Mutex<HashMap<String, Seen>>,
     error: Mutex<Option<Problem>>,
     room: room::Room,
+    turn: Turn,
     state: watch::Sender<LidarrState>,
     kick: Notify,
     searched_again_ms: AtomicU64,
@@ -208,6 +214,7 @@ impl Lidarr {
             )
             .unwrap_or(u64::MAX),
             room: room::Room::new(cfg.music_root.clone(), cfg.disk),
+            turn: Turn::new(cfg.turn_limits),
             music_root: cfg.music_root,
             searched_again_ms: AtomicU64::new(again::last_sent_ms(
                 store.entries.iter().map(|e| e.searched_ms),
@@ -616,6 +623,10 @@ impl Lidarr {
         self.inner.room.look().await.is_err()
     }
 
+    pub fn waits_in_line(&self) -> bool {
+        self.inner.first_in_line().is_some()
+    }
+
     pub fn retry(&self, id: &str) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.inner.store);
@@ -625,13 +636,16 @@ impl Lidarr {
             store
                 .edit(|s| {
                     if let Some(e) = s.get_mut(id) {
-                        e.error = None;
+                        if e.error.take().is_some() {
+                            e.turn_ms = None;
+                        }
                         e.setup = false;
                         e.added = false;
                     }
                 })
                 .map_err(LidarrError::Failed)?;
         }
+        self.inner.turn.forget(id);
         self.inner.publish();
         self.inner.kick.notify_one();
         Ok(())
@@ -654,12 +668,9 @@ impl Lidarr {
         lock(&self.inner.seen).remove(id);
         self.inner.unstick.forget(id);
         self.inner.publish();
+        self.inner.kick.notify_one();
         Ok(())
     }
-}
-
-fn waits(e: &Entry) -> bool {
-    !e.setup && e.error.is_none() && e.removed_ms.is_none()
 }
 
 fn check_mbid(s: &str) -> Result<(), LidarrError> {
@@ -688,6 +699,7 @@ fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) ->
         finished_ms: None,
         setup_ms: None,
         removed_ms: None,
+        turn_ms: None,
         soulseek: None,
         completes: None,
     }
@@ -867,6 +879,7 @@ impl Inner {
         let seen = lock(&self.seen).clone();
         let index = self.library.as_ref().map(crate::library::Handle::index);
         let paused = self.room.paused();
+        let first = self.first_in_line();
         let requests: Vec<RequestItem> = lock(&self.store)
             .entries
             .iter()
@@ -880,7 +893,8 @@ impl Inner {
                         if e.setup { "" } else { "Adding to Lidarr" },
                     ),
                 };
-                let next_search_ms = again_due(e, &s).filter(|_| paused.is_empty());
+                let next_search_ms =
+                    again_due(e, &s).filter(|_| paused.is_empty() && first.is_none());
                 let in_library = s.stage == Stage::Imported
                     && match (&index, &e.library_dir) {
                         (Some(i), Some(dir)) => i.albums.iter().any(|a| &a.dir == dir),
@@ -890,6 +904,12 @@ impl Inner {
                     Some(done) if s.stage == Stage::Imported && !done.is_empty() => done.clone(),
                     _ if waits(e) && s.stage == Stage::Requested && !paused.is_empty() => {
                         WAITS_FOR_SPACE.to_owned()
+                    }
+                    _ if waits(e)
+                        && s.stage == Stage::Requested
+                        && first.as_ref().is_some_and(|id| *id != e.id) =>
+                    {
+                        WAITS_FOR_TURN.to_owned()
                     }
                     _ => s.note,
                 };
@@ -1038,23 +1058,75 @@ impl Inner {
         }
     }
 
-    async fn reconcile(self: &Arc<Self>, client: &Client) -> Result<Option<Duration>, LidarrError> {
-        if lock(&self.store).entries.is_empty() {
-            lock(&self.seen).clear();
-            return Ok(None);
+    fn first_in_line(&self) -> Option<String> {
+        turn::first(&lock(&self.store).entries).map(|e| e.id.clone())
+    }
+
+    fn line_up(&self) -> Option<String> {
+        let held = !self.room.paused().is_empty();
+        let first = {
+            let mut store = lock(&self.store);
+            let before = store.entries.clone();
+            turn::line_up(&mut store.entries, held, now_ms());
+            if store.entries != before {
+                let _ = store.save();
+            }
+            turn::first(&store.entries).map(|e| e.id.clone())
+        };
+        if let Some(id) = first.as_ref().filter(|_| !held) {
+            self.turn.begin(id, now_ms());
         }
+        first
+    }
+
+    async fn start_waiting(&self, client: &Client, first: Option<&str>) -> Result<(), LidarrError> {
         let pending: Vec<Entry> = lock(&self.store)
             .entries
             .iter()
-            .filter(|e| waits(e))
+            .filter(|e| waits(e) && first.is_none_or(|id| id == e.id))
             .cloned()
             .collect();
         for e in pending {
             if self.room.look().await.is_err() {
                 break;
             }
-            self.set_up(client, e).await?;
+            let Err(err) = self.set_up(client, e.clone()).await else {
+                continue;
+            };
+            let at = (now_ms(), self.room.held_ms());
+            if first.is_some() && self.turn.over(&e, Stage::Requested, 0, at) {
+                self.turn.forget(&e.id);
+                let mut store = lock(&self.store);
+                turn::to_the_end(&mut store.entries, &e.id, now_ms());
+                let _ = store.save();
+            }
+            return Err(err);
         }
+        Ok(())
+    }
+
+    fn end_turn(&self, id: &str, seen: &HashMap<String, Seen>) -> bool {
+        let Some(s) = seen.get(id) else { return false };
+        let Some(e) = lock(&self.store).get(id).cloned() else {
+            return false;
+        };
+        let at = (now_ms(), self.room.held_ms());
+        let started = e.setup || s.stage == Stage::Imported;
+        if !started || !self.turn.over(&e, s.stage, s.pct, at) {
+            return false;
+        }
+        self.turn.forget(id);
+        self.update_entry(id, |x| x.turn_ms = None);
+        true
+    }
+
+    async fn reconcile(self: &Arc<Self>, client: &Client) -> Result<Option<Duration>, LidarrError> {
+        if lock(&self.store).entries.is_empty() {
+            lock(&self.seen).clear();
+            return Ok(None);
+        }
+        let first = self.line_up();
+        self.start_waiting(client, first.as_deref()).await?;
         let entries: Vec<Entry> = lock(&self.store)
             .entries
             .iter()
@@ -1078,6 +1150,7 @@ impl Inner {
             seen.insert(e.id.clone(), s);
         }
         *lock(&self.seen) = seen.clone();
+        let ended = first.as_deref().is_some_and(|id| self.end_turn(id, &seen));
         self.publish();
         let stages: HashMap<String, Stage> =
             seen.iter().map(|(k, s)| (k.clone(), s.stage)).collect();
@@ -1094,7 +1167,9 @@ impl Inner {
             self.set_aside_earlier(client, e).await;
         }
         let now = now_ms();
-        let mut next = None;
+        let mut next = ended.then_some(self.fast);
+        let first = self.first_in_line();
+        let behind = |e: &Entry| first.as_ref().is_some_and(|id| *id != e.id);
         for e in lock(&self.store)
             .entries
             .iter()
@@ -1102,6 +1177,7 @@ impl Inner {
         {
             let want = match (e.error.is_some(), seen.get(&e.id)) {
                 (true, _) | (_, None) => None,
+                (false, Some(_)) if !e.setup && behind(e) => Some(self.slow),
                 (false, Some(s)) if !e.setup => (s.stage != Stage::Failed).then_some(self.fast),
                 (false, Some(_)) if e.soulseek.is_some() => Some(self.slow),
                 (false, Some(s)) => match s.stage {
@@ -1115,10 +1191,12 @@ impl Inner {
                 },
             };
             let due = seen.get(&e.id).and_then(|s| again_due(e, s));
-            let again = due.filter(|_| self.room.paused().is_empty()).map(|due| {
-                let at = due.max(self.again_allowed_ms());
-                Duration::from_millis(at.saturating_sub(now)).max(self.fast)
-            });
+            let again = due
+                .filter(|_| first.is_none() && self.room.paused().is_empty())
+                .map(|due| {
+                    let at = due.max(self.again_allowed_ms());
+                    Duration::from_millis(at.saturating_sub(now)).max(self.fast)
+                });
             let want = match (want, again) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
@@ -1201,7 +1279,7 @@ impl Inner {
         seen: &HashMap<String, Seen>,
     ) -> Result<(), LidarrError> {
         let now = now_ms();
-        if now < self.again_allowed_ms() {
+        if now < self.again_allowed_ms() || self.first_in_line().is_some() {
             return Ok(());
         }
         let overdue = entries
@@ -1225,7 +1303,8 @@ impl Inner {
     }
 
     async fn add_unlisted(&self, client: &Client, e: &Entry) -> Result<Option<i64>, LidarrError> {
-        let age = now_ms().saturating_sub(e.at_ms.max(self.room.held_ms()));
+        let since = self.room.held_ms().max(self.turn.began_ms(&e.id));
+        let age = now_ms().saturating_sub(e.at_ms.max(since));
         if e.added {
             if listing_stalled(age) {
                 self.give_up(client, e, "").await;
@@ -1557,6 +1636,7 @@ mod tests {
             setup_ms: None,
             searched_ms: None,
             removed_ms: None,
+            turn_ms: None,
             soulseek: None,
             completes: None,
         }
@@ -1690,6 +1770,7 @@ mod tests {
             import: None,
             duplicates: None,
             arrival_wait: None,
+            turn_limits: None,
         });
         lidarr.set_key(KEY).expect("key");
         lidarr

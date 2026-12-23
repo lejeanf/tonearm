@@ -452,7 +452,9 @@ impl Lidarr {
         let e = self.entry(id)?;
         self.inner.room.look().await?;
         self.retry(id)?;
-        self.inner.unstick.search_wanted(id);
+        if self.inner.first_in_line().is_none_or(|first| first == id) {
+            self.inner.unstick.search_wanted(id);
+        }
         self.inner.bump();
         self.inner
             .log(

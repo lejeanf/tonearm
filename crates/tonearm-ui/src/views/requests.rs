@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{
     AlbumHit, ArtistDetail, LidarrState, Presence, ReleaseKind, RequestBody, RequestItem,
-    SearchResults, Stage, WAITS_FOR_SPACE,
+    SearchResults, Stage, not_started,
 };
 use tonearm_proto::setting;
 
@@ -66,7 +66,7 @@ fn within(ms: u64) -> String {
 
 fn stage_words(item: &RequestItem) -> String {
     match item.stage {
-        Stage::Requested if item.note == WAITS_FOR_SPACE => WAITS_FOR_SPACE.to_owned(),
+        Stage::Requested if not_started(&item.note) => item.note.clone(),
         Stage::Requested => match item.last_search_ms {
             Some(t) => format!(
                 "No source found yet \u{b7} Lidarr keeps looking \u{b7} last search {}",
@@ -124,6 +124,9 @@ pub(super) async fn send_request(st: Store, body: &RequestBody) -> bool {
         Ok(t) if t.contains("\"requested\":0") => st.flash("Already in Lidarr"),
         Ok(t) if t.contains("\"waiting\":true") => {
             st.flash("Request saved: it starts once the disk has room");
+        }
+        Ok(t) if t.contains("\"in_line\":true") => {
+            st.flash("Request saved: it starts when its turn comes");
         }
         r => say_done(st, r, "Request sent to Lidarr"),
     }
@@ -467,7 +470,7 @@ fn Progress(id: String) -> impl IntoView {
             {move || {
                 let note = item.get().map(|r| r.note).unwrap_or_default();
                 let said = stuck.with(|s| !s.queue.is_empty());
-                (!note.is_empty() && note != WAITS_FOR_SPACE && !said).then(|| view! { <p class="muted">{note}</p> })
+                (!note.is_empty() && !not_started(&note) && !said).then(|| view! { <p class="muted">{note}</p> })
             }}
             {move || {
                 shown
@@ -1060,9 +1063,11 @@ fn Picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tonearm_proto::lidarr::{WAITS_FOR_SPACE, WAITS_FOR_TURN};
+    use tonearm_proto::unstick::Stuck;
 
     #[test]
-    fn a_request_waiting_for_space_does_not_claim_a_search() {
+    fn a_request_that_has_not_started_does_not_claim_a_search() {
         let mut item = RequestItem {
             id: "a".into(),
             artist: "A".into(),
@@ -1070,7 +1075,7 @@ mod tests {
             year: None,
             stage: Stage::Requested,
             pct: 0,
-            note: WAITS_FOR_SPACE.into(),
+            note: String::new(),
             in_library: false,
             last_search_ms: None,
             next_search_ms: None,
@@ -1078,7 +1083,15 @@ mod tests {
             finished_ms: None,
             removed_ms: None,
         };
-        assert_eq!(stage_words(&item), WAITS_FOR_SPACE);
+        for waits in [WAITS_FOR_SPACE, WAITS_FOR_TURN] {
+            item.note = waits.into();
+            assert_eq!(stage_words(&item), waits);
+            let asked = Stuck {
+                checked_ms: Some(1),
+                ..Stuck::default()
+            };
+            assert_eq!(unstick::summary(&item, &asked, stage_words(&item)), waits);
+        }
         item.note.clear();
         assert_eq!(stage_words(&item), "Looking for a source");
     }

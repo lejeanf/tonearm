@@ -63,6 +63,8 @@ pub struct WebConfig {
     pub lidarr_disk: Option<tokio::sync::watch::Receiver<crate::space::Disk>>,
     #[doc(hidden)]
     pub lidarr_arrival_wait: Option<Duration>,
+    #[doc(hidden)]
+    pub lidarr_turn_limits: Option<crate::lidarr::TurnLimits>,
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
     #[doc(hidden)]
     pub discover_connect_to: Option<SocketAddr>,
@@ -110,6 +112,7 @@ impl Default for WebConfig {
             lidarr_poll: None,
             lidarr_disk: None,
             lidarr_arrival_wait: None,
+            lidarr_turn_limits: None,
             lidarr_import: None,
             discover_connect_to: None,
             listenbrainz_url: None,
@@ -296,6 +299,7 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         import: cfg.lidarr_import.clone(),
         duplicates: Some(duplicates.clone()),
         arrival_wait: cfg.lidarr_arrival_wait,
+        turn_limits: cfg.lidarr_turn_limits,
     });
     let waveforms =
         crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());

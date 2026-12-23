@@ -36,6 +36,8 @@ pub struct Entry {
     pub searched_ms: Option<u64>,
     #[serde(default)]
     pub removed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_ms: Option<u64>,
     #[serde(default)]
     pub soulseek: Option<SoulseekFetch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,11 +147,11 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::testing::TempDir;
 
-    fn entry(id: &str) -> Entry {
+    pub(in crate::lidarr) fn entry(id: &str) -> Entry {
         Entry {
             id: id.to_owned(),
             artist: "A".into(),
@@ -167,6 +169,7 @@ mod tests {
             setup_ms: None,
             searched_ms: None,
             removed_ms: None,
+            turn_ms: None,
             soulseek: None,
             completes: None,
         }
