@@ -10,6 +10,9 @@ means nothing has been released yet.
 
 ### Changed
 
+- **Room dials follow a fade.** The dial and its number sweep with the level and turn grey only
+  once the channel is off, as in CueDesk; an off channel reads **Off** and the level it returns
+  to. Turning a dial during a fade sets the level and ends the fade.
 - **A removed album stays removed.** Lidarr stops monitoring it even when it does not answer at
   that moment: the files move at once and Tonearm tells Lidarr later, also after a restart. The
   album is matched by its files or release id instead of its name, an open request for it is
@@ -30,9 +33,6 @@ means nothing has been released yet.
 
 ### Changed
 
-- **Room dials follow a fade.** The dial and its number sweep with the level and turn grey only
-  once the channel is off, as in CueDesk; an off channel reads **Off** and the level it returns
-  to. Turning a dial during a fade sets the level and ends the fade.
 - **Library search finds more.** Words in any order across artist, album and title, including a
   track's own artist on a compilation; punctuation, `&`, `þ` and separately typed accents no
   longer get in the way; the best matches come first, and **Show all** lists every artist and
