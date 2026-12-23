@@ -160,7 +160,6 @@ fn a_numbered_genre_keeps_its_meaning() {
 }
 
 #[test]
-#[ignore = "defect: a year like 2007/2008 makes an MP3, WAV or AIFF unwritable (Unreadable)"]
 fn a_year_that_is_not_one_year_does_not_stop_a_write() {
     let mut failures = Vec::new();
     for value in ["2007/2008", "unknown"] {
@@ -171,7 +170,125 @@ fn a_year_that_is_not_one_year_does_not_stop_a_write() {
 }
 
 #[test]
-#[ignore = "defect: a vinyl side as track number makes an MP3, WAV or AIFF unwritable"]
+fn a_year_that_is_not_one_year_stays_as_it_is_until_the_year_is_edited() {
+    let odd = audio::frame(3, "TYER", &audio::latin("2007/2008"));
+    let tag = audio::id3v2(3, &with_frame("TYER", &audio::latin("2007/2008")));
+    let mut failures = Vec::new();
+    for (kind, bytes) in [
+        (Kind::Mp3V23, [tag.clone(), audio::mpeg(1500)].concat()),
+        (Kind::Wav, audio::wav(Some(&tag), 1500)),
+        (Kind::Aiff, audio::aiff(Some(&tag), 1500)),
+    ] {
+        let (_folder, path) = folder_with("quirk", kind, &bytes);
+        assert_eq!(found(&bytes, &odd).len(), 1, "{kind:?}: fixture");
+        if let Err(e) = tags::write(&path, &title("A new title")) {
+            failures.push(format!("{kind:?}: {e:?}"));
+            continue;
+        }
+        let after = std::fs::read(&path).expect("read");
+        if found(&after, &odd).len() != 1 || !found(&after, b"XYER").is_empty() {
+            failures.push(format!("{kind:?}: the year frame is not as it was"));
+        }
+        let year = vec![(Field::Year, vec!["2009".to_owned()])];
+        if let Err(e) = tags::write(&path, &year) {
+            failures.push(format!("{kind:?}: a new year: {e:?}"));
+            continue;
+        }
+        let after = std::fs::read(&path).expect("read");
+        if !found(&after, b"2007/2008").is_empty() || !found(&after, b"XYER").is_empty() {
+            failures.push(format!("{kind:?}: the old year is still there"));
+        }
+        if tags::read(&path, &[Field::Year, Field::Title])
+            != Ok(vec![
+                (Field::Year, vec!["2009".to_owned()]),
+                (Field::Title, vec!["A new title".to_owned()]),
+            ])
+        {
+            failures.push(format!("{kind:?}: the new year is not read back"));
+        }
+    }
+    all_pass(&failures);
+}
+
+#[test]
+fn an_m4a_number_lofty_would_write_differently_is_never_changed_without_a_word() {
+    for (name, extra) in [
+        ("a name nobody knows", atom(b"cpIx", &data(21, &[1]))),
+        ("a flag that is not 0 or 1", atom(b"pgap", &data(21, &[2]))),
+        ("a wide number", atom(b"xnum", &data(21, &[0, 0, 0, 7]))),
+    ] {
+        let bytes = m4a_with(extra.clone());
+        let (_folder, path) = folder_with("quirk", Kind::M4a, &bytes);
+        let done = tags::write(&path, &title("A new title"));
+        let after = std::fs::read(&path).expect("read");
+        match done {
+            Ok(()) => assert_eq!(found(&after, &extra).len(), 1, "{name}"),
+            Err(e) => {
+                assert!(matches!(e, FileError::OthersLost(_)), "{name}: {e:?}");
+                assert_eq!(after, bytes, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ape_flag_bits_that_mean_nothing_are_never_dropped_without_a_word() {
+    let mut odd = audio::ape_item("Mood", b"calm", false);
+    odd[4] |= 0x10;
+    let mut items = audio::ape_items();
+    items.push(odd.clone());
+    for (kind, magic) in [(Kind::Ape, b"MAC "), (Kind::WavPack, b"wvpk")] {
+        let bytes = [
+            magic.to_vec(),
+            audio::noise(7, 1500),
+            audio::ape_tag(&items),
+        ]
+        .concat();
+        let (_folder, path) = folder_with("quirk", kind, &bytes);
+        let done = tags::write(&path, &title("A new title"));
+        let after = std::fs::read(&path).expect("read");
+        match done {
+            Ok(()) => assert_eq!(found(&after, &odd).len(), 1, "{kind:?}"),
+            Err(e) => {
+                assert!(matches!(e, FileError::OthersLost(_)), "{kind:?}: {e:?}");
+                assert_eq!(after, bytes, "{kind:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_repaired_wav_or_aiff_says_its_true_size() {
+    let unmarked: Vec<u8> = std::iter::once(1)
+        .chain("Old title".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let tag = audio::id3v2(3, &audio::frame(3, "TIT2", &unmarked));
+    for (kind, bytes) in [
+        (Kind::Wav, audio::wav(Some(&tag), 1501)),
+        (Kind::Aiff, audio::aiff(Some(&tag), 1501)),
+    ] {
+        let (_folder, path) = folder_with("quirk", kind, &bytes);
+        let album = vec![(Field::Album, vec!["An album".to_owned()])];
+        assert_eq!(tags::write(&path, &album), Ok(()), "{kind:?}");
+        let after = std::fs::read(&path).expect("read");
+        let size = [after[4], after[5], after[6], after[7]];
+        let said = match kind {
+            Kind::Wav => u32::from_le_bytes(size),
+            _ => u32::from_be_bytes(size),
+        };
+        assert_eq!(said as usize + 8, after.len(), "{kind:?}");
+        assert_eq!(
+            tags::read(&path, &[Field::Title, Field::Album]),
+            Ok(vec![
+                (Field::Title, vec!["Old title".to_owned()]),
+                (Field::Album, vec!["An album".to_owned()]),
+            ]),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn a_track_number_that_is_not_a_number_does_not_stop_a_write() {
     let mut failures = Vec::new();
     let frames = with_frame("TRCK", &audio::latin("A1"));
@@ -387,7 +504,6 @@ fn legal_id3_layouts_are_written() {
 }
 
 #[test]
-#[ignore = "defect: an ID3 tag with an extended header cannot be written (SoundChanged)"]
 fn an_id3_extended_header_does_not_stop_a_write() {
     let mut failures = Vec::new();
     for (major, header) in [
@@ -406,6 +522,9 @@ fn an_id3_extended_header_does_not_stop_a_write() {
         let (_folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
         if let Err(e) = tags::write(&path, &title("A new title")) {
             failures.push(format!("v2.{major}: {e:?}"));
+        }
+        if tags::read(&path, &[Field::Title]) != Ok(title("A new title")) {
+            failures.push(format!("v2.{major}: the title is not read back"));
         }
     }
     all_pass(&failures);
@@ -471,7 +590,6 @@ fn a_file_without_read_permission_is_said_to_be_so() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "defect: a folder that may not be entered is reported as a read-only library on write"]
 fn a_folder_that_may_not_be_entered_is_not_called_read_only() {
     use std::os::unix::fs::PermissionsExt as _;
     // SAFETY: geteuid has no preconditions and cannot fail.
@@ -521,7 +639,6 @@ fn an_m4a_without_udta_never_gains_a_second_tag_list() {
 }
 
 #[test]
-#[ignore = "defect: tags under moov/meta beside a udta are not read; a write is refused"]
 fn an_m4a_with_its_tags_under_moov_beside_udta_shows_them() {
     let bytes = audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst()));
     let (_folder, path) = folder_with("quirk", Kind::M4a, &bytes);
@@ -549,6 +666,28 @@ fn a_flac_that_cannot_be_written_is_still_read() {
     bytes.splice(after_stream_info..after_stream_info, tiny_picture);
     let (_folder, path) = folder_with("quirk", Kind::Flac, &bytes);
     assert!(tags::write(&path, &title("A new title")).is_err());
+    assert_eq!(
+        tags::read(&path, &[Field::Title]),
+        Ok(vec![(Field::Title, vec!["Old title".to_owned()])])
+    );
+}
+
+#[test]
+fn an_id3v22_file_with_an_unknown_year_is_still_read() {
+    let frames: Vec<u8> = [
+        ("TT2", audio::latin("Old title")),
+        ("TYE", audio::latin("unknown")),
+    ]
+    .iter()
+    .flat_map(|(id, body)| {
+        let mut f = id.as_bytes().to_vec();
+        f.extend(&(body.len() as u32).to_be_bytes()[1..]);
+        f.extend(body);
+        f
+    })
+    .collect();
+    let bytes = [audio::id3v2(2, &frames), audio::mpeg(1500)].concat();
+    let (_folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
     assert_eq!(
         tags::read(&path, &[Field::Title]),
         Ok(vec![(Field::Title, vec!["Old title".to_owned()])])

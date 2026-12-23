@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Cursor, Seek as _, SeekFrom, Write as _};
 
-use lofty::config::{ParseOptions, WriteOptions};
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile as _, FileType};
 use lofty::id3::v2::Id3v2Tag;
 use lofty::mpeg::MpegFile;
@@ -24,6 +24,7 @@ struct Raw {
     flags: u8,
     frames: Vec<Frame>,
     complete: bool,
+    clean: bool,
 }
 
 fn synchsafe(b: &[u8]) -> usize {
@@ -103,11 +104,13 @@ fn walk(tag: &[u8]) -> Raw {
         });
         at += head + len;
     }
+    let clean = complete && body[at.min(body.len())..].iter().all(|&b| b == 0);
     Raw {
         major,
         flags,
         frames,
         complete,
+        clean,
     }
 }
 
@@ -264,7 +267,7 @@ fn order<'a>(strings: impl Iterator<Item = &'a [u8]>) -> Option<[u8; 2]> {
     }
 }
 fn name_languages(raw: &mut Raw) -> bool {
-    if raw.major == 2 || !raw.complete {
+    if raw.major == 2 || !raw.clean {
         return false;
     }
     let mut changed = false;
@@ -281,7 +284,7 @@ fn name_languages(raw: &mut Raw) -> bool {
     changed
 }
 fn add_boms(raw: &mut Raw) -> bool {
-    if raw.major == 2 || !raw.complete {
+    if raw.major == 2 || !raw.clean {
         return false;
     }
     let whole = order(
@@ -327,7 +330,7 @@ fn add_boms(raw: &mut Raw) -> bool {
 }
 
 fn one_date(raw: &mut Raw) -> bool {
-    if !raw.complete {
+    if !raw.clean {
         return false;
     }
     let mut changed = false;
@@ -366,6 +369,10 @@ fn one_date(raw: &mut Raw) -> bool {
     changed
 }
 
+fn extended(raw: &Raw) -> bool {
+    raw.clean && raw.major > 2 && raw.flags & 0x40 != 0
+}
+
 fn build(raw: &Raw) -> Vec<u8> {
     let mut frames = Vec::new();
     for f in &raw.frames {
@@ -385,25 +392,110 @@ fn build(raw: &Raw) -> Vec<u8> {
     out.extend(frames);
     out
 }
-fn parse(tag: &[u8]) -> Option<Id3v2Tag> {
+pub fn before_sound(tag: &[u8]) -> Vec<u8> {
     let mut sound = vec![0xFF, 0xFB, 0x90, 0x64];
     sound.resize(417, 0);
     let mut file = tag.to_vec();
     file.extend(sound.repeat(2));
-    let options = ParseOptions::new().read_properties(false);
-    MpegFile::read_from(&mut Cursor::new(file), options)
+    file
+}
+
+fn parse_in(tag: &[u8], mode: ParsingMode) -> Option<Id3v2Tag> {
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .parsing_mode(mode);
+    MpegFile::read_from(&mut Cursor::new(before_sound(tag)), options)
         .ok()?
         .id3v2()
         .cloned()
 }
 
-pub fn repaired(head: &Head) -> Option<Vec<u8>> {
+fn parse(tag: &[u8]) -> Option<Id3v2Tag> {
+    parse_in(tag, ParsingMode::BestAttempt)
+}
+
+const ASIDE: u8 = b'X';
+
+fn dated(id: &[u8]) -> bool {
+    matches!(
+        id,
+        b"TYER" | b"TORY" | b"TDRC" | b"TDOR" | b"TDEN" | b"TDRL" | b"TDTG"
+    )
+}
+
+fn set_aside(raw: &mut Raw, strict: bool) -> bool {
+    if raw.major == 2 || !raw.clean {
+        return false;
+    }
+    let mode = if strict {
+        ParsingMode::Strict
+    } else {
+        ParsingMode::BestAttempt
+    };
+    let mut changed = false;
+    for at in 0..raw.frames.len() {
+        let frame = &raw.frames[at];
+        let year = frame.body.len() == 5
+            && frame.body[0] == 0
+            && frame.body[1..].iter().all(u8::is_ascii_digit);
+        if !dated(&frame.id) || frame.flags[1] != 0 || blank(frame) || year {
+            continue;
+        }
+        let alone = build(&Raw {
+            major: raw.major,
+            flags: 0,
+            frames: vec![frame.clone()],
+            complete: true,
+            clean: true,
+        });
+        if parse_in(&alone, mode).is_some_and(|t| !t.is_empty()) {
+            continue;
+        }
+        let mut aside = frame.id.clone();
+        aside[0] = ASIDE;
+        if raw.frames.iter().any(|f| f.id == aside) {
+            continue;
+        }
+        raw.frames[at].id = aside;
+        changed = true;
+    }
+    changed
+}
+
+fn mended(tag: &[u8], strict: bool) -> Option<Raw> {
+    let mut raw = walk(tag);
+    let changed = add_boms(&mut raw)
+        | name_languages(&mut raw)
+        | one_date(&mut raw)
+        | extended(&raw)
+        | set_aside(&mut raw, strict);
+    changed.then_some(raw)
+}
+
+fn aside(head: &Head, strict: bool) -> Vec<Vec<u8>> {
+    let [(at, len)] = head.tags.as_slice() else {
+        return Vec::new();
+    };
+    let tag = &head.bytes[*at..at + len];
+    let was = walk(tag);
+    mended(tag, strict)
+        .map(|now| {
+            now.frames
+                .into_iter()
+                .zip(was.frames)
+                .filter(|(now, was)| now.id != was.id)
+                .map(|(now, _)| now.id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn repaired(head: &Head, strict: bool) -> Option<Vec<u8>> {
     let mut changed = head.tags.len() > 1;
     let mut fixed = Vec::new();
     for &(at, len) in &head.tags {
         let tag = &head.bytes[at..at + len];
-        let mut raw = walk(tag);
-        if add_boms(&mut raw) | name_languages(&mut raw) | one_date(&mut raw) {
+        if let Some(raw) = mended(tag, strict) {
             changed = true;
             fixed.push(build(&raw));
         } else {
@@ -592,10 +684,80 @@ pub fn held(f: &mut File, kind: FileType) -> std::io::Result<Option<(u64, Head)>
     Ok(None)
 }
 
+fn named(aside: &[u8]) -> Vec<u8> {
+    let mut id = aside.to_vec();
+    if let Some(first) = id.first_mut() {
+        *first = b'T';
+    }
+    id
+}
+
+pub fn replaced(aside: &[u8], fields: &[Field]) -> bool {
+    let id = named(aside);
+    aside.first() == Some(&ASIDE)
+        && dated(&id)
+        && fields
+            .iter()
+            .any(|field| edited(*field).contains(&kin(&id)))
+}
+
+fn back_in_place(frames: &mut Vec<Frame>, aside: &[Vec<u8>], fields: &[Field]) -> bool {
+    let ours = |f: &Frame| aside.contains(&f.id);
+    let before = frames.len();
+    frames.retain(|f| !ours(f) || !replaced(&f.id, fields));
+    let mut changed = frames.len() != before;
+    for f in frames.iter_mut().filter(|f| ours(f)) {
+        f.id = named(&f.id);
+        changed = true;
+    }
+    changed
+}
+
+pub fn rechunked(
+    from: &mut File,
+    to: &mut File,
+    tag_at: u64,
+    tag: &[u8],
+    big: bool,
+) -> std::io::Result<()> {
+    use std::io::Read as _;
+    let size = |n: u64| {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        if big {
+            n.to_be_bytes()
+        } else {
+            n.to_le_bytes()
+        }
+    };
+    let end = from.metadata()?.len();
+    let mut old = [0; 4];
+    read_at(from, tag_at - 4, &mut old)?;
+    let old = u64::from(if big {
+        u32::from_be_bytes(old)
+    } else {
+        u32::from_le_bytes(old)
+    });
+    let after = (tag_at + old + (old & 1)).min(end);
+    from.seek(SeekFrom::Start(0))?;
+    std::io::copy(&mut from.take(tag_at - 4), to)?;
+    to.write_all(&size(tag.len() as u64))?;
+    to.write_all(tag)?;
+    if tag.len() % 2 == 1 {
+        to.write_all(&[0])?;
+    }
+    from.seek(SeekFrom::Start(after))?;
+    std::io::copy(from, to)?;
+    let whole = to.stream_position()?;
+    to.seek(SeekFrom::Start(4))?;
+    to.write_all(&size(whole - 8))
+}
+
 pub fn put_back(
     file: &mut File,
     kind: FileType,
     before: Option<&(u64, Head)>,
+    source: Option<&Head>,
+    strict: bool,
     fields: &[Field],
 ) -> std::io::Result<()> {
     let (Some((_, before)), Some((at, after))) = (before, held(file, kind)?) else {
@@ -609,14 +771,18 @@ pub fn put_back(
     if old.major != new.major || old.major < 3 || !old.complete || !new.complete {
         return Ok(());
     }
-    let Some(frames) = restored(old, new, fields) else {
+    let found = restored(old, new, fields);
+    let mut frames = found.clone().unwrap_or_else(|| new.frames.clone());
+    let aside = source.map(|h| aside(h, strict)).unwrap_or_default();
+    if !back_in_place(&mut frames, &aside, fields) && found.is_none() {
         return Ok(());
-    };
+    }
     let mut tag = build(&Raw {
         major: new.major,
         flags: new.flags,
         frames,
         complete: true,
+        clean: true,
     });
     if tag.len() > *room {
         return Ok(());

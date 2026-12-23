@@ -148,7 +148,9 @@ artist per track, with the album, album artist, year and genre above (a field ma
 is left alone unless you type in it). **Save** lists what will change before **Write tags**
 writes it into the files. A file that left the library or whose tags changed since you opened
 the editor is left alone and named; the others are written. The change is listed in **Tags & names > Changes** with **Undo**, and
-in the Activity log. A read-only library cannot be edited.
+in the Activity log. A read-only library cannot be edited. In MP3, WAV, AIFF, APE and WavPack
+files a track or disc number written with its total ("3/12") is one value: clearing the number
+clears the total too. Two genres in an ID3v2.3 tag are written "One/Two".
 
 With Lidarr set up (see **Requests** below), an album with gaps in its track numbers (only 3
 and 7, say), or with one track whose tags say there is more (a track number above 1, or an

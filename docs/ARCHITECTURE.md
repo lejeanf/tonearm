@@ -1168,22 +1168,39 @@ server"), which leaves every preview working.
   or are fewer after the write (`id3::lost_frame`), and an MP4 whose
   list of atoms (walked by `sound::keeps_atoms`, not by `lofty`) is not all there after the
   write, or that holds a `meta` directly under `moov` beside a `udta` (`lofty` would add a
-  second tag list there), are `OthersLost`. A read-only file and a symbolic link (`Link`) are refused before
-  anything is copied, and a file whose size, time or inode changed while the copy was made is
+  second tag list there), are `OthersLost`. An atom that holds a whole number must come back
+  in the same bytes (`lofty` writes a name it does not know in another width and any flag as
+  0 or 1); the tempo alone is held to its value. An APE or WavPack file must hold every item
+  the edit does not name with the same key, flags and value (`sound::keeps_ape`; `lofty`
+  drops flag bits that mean nothing). Tags in a `meta` under `moov` beside a `udta` are shown
+  all the same: `sound::mp4_tags_beside` hands `lofty` the type atom and that `meta` under a
+  `udta` of its own, for reading only. In ID3 and APE tags a number and its total are one
+  value (`3/12`), so clearing the number clears the total with it; two genres written to an
+  ID3v2.3 tag are one frame, `A/B`. A read-only file and a symbolic link (`Link`) are refused before
+  anything is copied, a file in a folder the server may not enter is `NoAccess`, and a file whose size, time or inode changed while the copy was made is
   left alone (`Changed`, which wins over any other failure of that write). A real I/O error
   while `lofty` saves is passed on as such, so the file is offered for retry. MP3 and FLAC are spliced in 64 KiB pieces and allowed up to 4 GiB; the other
   types are held once in memory by `lofty` and allowed up to 64 MiB (`TooLarge`). Before
   anything is read, a file whose content `lofty` takes for MPEG only by finding a frame after
-  other bytes, under a name of another type (a damaged AIFF or WAV), is `Unreadable`. A tag
-  `lofty` refuses to read (a year that is not a year) is read a second time in its relaxed
+  other bytes, under a name of another type (a damaged AIFF or WAV), is `Unreadable`, and
+  a file whose type only its name tells is `Unsupported`, unless that name says MP3 and it
+  starts as one. A tag
+  `lofty` refuses to read is read a second time in its relaxed
   mode, so the file is listed with its other tags; a write still parses as before. Before
-  `lofty` reads an MP3, `tidy/id3.rs` mends the tag at its head (never the sound) of what it
+  `lofty` reads an MP3, a WAV or an AIFF, `tidy/id3.rs` mends the ID3 tag (at the head of the
+  MP3, or in the chunk of the WAV or AIFF, whose size and the size of the whole form
+  `id3::rechunked` writes anew in the copy; never the sound) of what it
   would refuse: UTF-16 text without a byte order mark (the order is judged by where the zero
   bytes fall; with nothing to judge by, the file is skipped), a comment language that is not
   three letters (written as `XXX`), a date frame (`TYER`, `TDRC`, `TORY`, `TDOR`, `TDAT`,
-  `TIME`) that holds the same value more than once (made one; different values are left, and
-  the file refused), and ID3v2 tags stacked one after the other (made one, the
-  first winning where they disagree, as it does for MPD). A long gap between tag and sound is
+  `TIME`) that holds the same value more than once (made one), an extended header (left out,
+  as `lofty` misplaces the sound behind one), and ID3v2 tags stacked one after the other (made one, the
+  first winning where they disagree, as it does for MPD). A date frame `lofty` cannot read (a
+  year `2007/2008`, `unknown`, two different years) is set aside for the write under a name
+  that starts with `X`, which `lofty` carries as bytes; `id3::put_back` gives it its name
+  back, so it stays byte for byte, or leaves it out when the edit names the year. The check
+  reads the written file through the same mending. A tag is mended only when its frames can
+  be walked to padding that is all zeros. A long gap between tag and sound is
   allowed for up to 1 MiB. The new file has a new inode: the mode and, where the system allows
   it, owner and group are copied, but **hard links keep the old content and extended
   attributes and ACLs are lost**. At startup the server deletes the copies an interrupted write
