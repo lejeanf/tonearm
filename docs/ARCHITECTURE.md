@@ -751,7 +751,14 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   of this job no source knows, until the next job). The queue and those counts are saved to
   `<state>/cover-search-job.json` after every album; at start a queue that is not empty is
   resumed once the library is read, so a restart costs at most the album being searched.
-  Stop empties the queue. The bulk job and the weekly
+  Stop empties the queue and gives up the album being searched: `Stop` (`stop.rs`, a watch
+  channel) is asked, `BulkJob.stopping` is published at once, and `Stop::unless` drops the
+  search in progress, so no request is waited for. The album given up is not counted and its
+  candidates are forgotten. A host's next slot is reserved before each request, so a search
+  started right after still keeps the pace. The tag lookup (`Tidy::start_all`, `cancel_all`,
+  `Job.stopping`) stops the same way and drops the album's "searching" entry. Jobs that write
+  files (`jobs.rs`) finish the file or album they are on and publish `stopping` when asked.
+  The bulk job and the weekly
   re-check suggest, for each album, the best suitable candidate (larger than the album's
   current picture and at least 500 px) and up to three others that *look different*: each
   picture gets a difference hash (dHash, 64 bits of a 9 x 8 greyscale copy) and two pictures

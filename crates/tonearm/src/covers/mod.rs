@@ -34,6 +34,7 @@ use sources::{Keys, SourceUrls, Sources};
 use crate::engine::activity::NewEntry;
 use crate::net::Fetcher;
 use crate::secrets::{Secret, Secrets};
+use crate::stop::Stop;
 
 const MAX_RUNNING_SEARCHES: usize = 4;
 pub(super) const URL_TIMEOUT: Duration = Duration::from_secs(12);
@@ -151,7 +152,7 @@ pub struct Covers {
     search_seq: AtomicU32,
     running_searches: Arc<Semaphore>,
     decoding: Semaphore,
-    bulk_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    bulk_cancel: Mutex<Option<Arc<Stop>>>,
     approving: AtomicBool,
     writing: tokio::sync::Mutex<()>,
 }

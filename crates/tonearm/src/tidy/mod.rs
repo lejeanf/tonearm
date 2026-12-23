@@ -17,7 +17,8 @@ use crate::fsutil::{WHOLE_FILE, off_within};
 use crate::util::{count, lock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ use crate::library::model::{DbSong, fnv};
 use crate::library::scan;
 use crate::mpd::Client;
 use crate::net::Fetcher;
+use crate::stop::Stop;
 
 const LOOKUPS_FILE: &str = "tidy-lookups.json";
 const SAVE_EVERY: u32 = 10;
@@ -67,7 +69,7 @@ pub struct Tidy {
     last: Mutex<Option<Arc<Scan>>>,
     found: Mutex<HashMap<String, Found>>,
     job: Mutex<Job>,
-    cancel: AtomicBool,
+    cancel: Stop,
     work: Arc<work::TidyJob>,
     late: Arc<crate::fsutil::Late>,
     #[cfg(test)]
@@ -144,7 +146,7 @@ impl Tidy {
             found: Mutex::new(found),
             run_log: Mutex::default(),
             job: Mutex::new(Job::default()),
-            cancel: AtomicBool::new(false),
+            cancel: Stop::default(),
             listed: journal::Listed::default(),
             bell: crate::fixes::Bell::default(),
         })
@@ -493,23 +495,27 @@ impl Tidy {
             if job.running {
                 return Err(TidyError::Busy("the lookup is already running"));
             }
+            self.cancel.reset();
             *job = Job {
                 running: true,
+                stopping: false,
                 done: 0,
                 total: count(todo.len()),
                 current: String::new(),
             };
         }
-        self.cancel.store(false, Ordering::SeqCst);
         let this = self.clone();
         tokio::spawn(async move {
             for (n, i) in todo.into_iter().enumerate() {
-                if this.cancel.load(Ordering::SeqCst) {
+                if this.cancel.asked() {
                     break;
                 }
                 let g = &s.groups[i];
                 lock(&this.job).current = format!("{} · {}", g.filing_artist(), g.album);
-                this.look_up(g).await;
+                if this.cancel.unless(this.look_up(g)).await.is_none() {
+                    lock(&this.found).remove(&g.id);
+                    break;
+                }
                 let done = count(n + 1);
                 lock(&this.job).done = done;
                 if done.is_multiple_of(SAVE_EVERY) {
@@ -520,6 +526,7 @@ impl Tidy {
             {
                 let mut job = lock(&this.job);
                 job.running = false;
+                job.stopping = false;
                 job.current.clear();
             }
             this.bell.ring();
@@ -528,7 +535,12 @@ impl Tidy {
     }
 
     pub fn cancel_all(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        {
+            let mut job = lock(&self.job);
+            self.cancel.ask();
+            job.stopping = job.running;
+        }
+        self.bell.ring();
     }
 
     pub async fn names(&self) -> Result<NamePlan, TidyError> {

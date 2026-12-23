@@ -10,6 +10,7 @@ use tonearm_proto::tidy::{
     Pick, SpellingGroup, Sure, TagRow, Tags, TagsOf, TidyAlbum, grouped,
 };
 
+use super::job_card::StopSearch;
 use super::tidy::{Ask, POLL, Writes, plural};
 use super::tidy_diff::{detail, mixed, mixed_changes};
 use super::tidy_spell::FixSpellings;
@@ -613,12 +614,21 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             view! {
                 <div class="sect-h">
                     <p role="status">
-                        {move || s.read(|o| format!("Looked up {} of {}", o.job.done, o.job.total))}
+                        {move || {
+                            s.read(|o| {
+                                if o.job.stopping {
+                                    "Stopping\u{2026}".to_owned()
+                                } else {
+                                    format!("Looked up {} of {}", o.job.done, o.job.total)
+                                }
+                            })
+                        }}
                         <small>{move || s.read(|o| o.job.current.clone())}</small>
                     </p>
-                    <button class="btn ghost" type="button" on:click=move |_| s.lookup(st, BulkAction::Cancel)>
-                        "Stop"
-                    </button>
+                    <StopSearch
+                        stopping=Signal::derive(move || s.read(|o| o.job.stopping))
+                        on_stop=move || s.lookup(st, BulkAction::Cancel)
+                    />
                 </div>
             }
         })

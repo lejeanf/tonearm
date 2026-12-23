@@ -49,6 +49,10 @@ means nothing has been released yet.
 
 ### Fixed
 
+- **Stop stops a search at once.** On Covers (**Search all**, **Find covers**) and on Tags &
+  names (**Look up N**), Stop gives up the album being searched instead of waiting for the
+  sources to answer, and says "Stopping…" on every device. The album given up counts as not
+  searched.
 - A volume dial turned quickly sends its last value; before, it could be lost and the dial
   jumped back. The dial also stays put while a finger rests on it or the room is slow to
   answer.

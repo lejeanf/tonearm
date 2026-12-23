@@ -36,6 +36,7 @@ pub mod room_meters;
 pub mod secrets;
 pub mod settings;
 pub mod space;
+mod stop;
 #[cfg(test)]
 mod testing;
 pub mod tidy;

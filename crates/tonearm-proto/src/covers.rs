@@ -140,6 +140,8 @@ pub struct MarkRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BulkJob {
     pub running: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopping: bool,
     pub done: u32,
     pub total: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
