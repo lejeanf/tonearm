@@ -203,6 +203,17 @@ fn same_file(_: &Metadata, _: &Metadata) -> bool {
     false
 }
 
+pub fn drop_second_name(name: &Path, kept: &Path) {
+    if let (Ok(one), Ok(other)) = (
+        std::fs::symlink_metadata(name),
+        std::fs::symlink_metadata(kept),
+    ) && same_file(&one, &other)
+        && let Err(e) = std::fs::remove_file(name)
+    {
+        tracing::warn!(path = %name.display(), error = %e, "cannot remove a second name");
+    }
+}
+
 pub fn taken(root: &Path, from: &str, to: &str) -> bool {
     let Ok(there) = std::fs::symlink_metadata(root.join(to)) else {
         return false;

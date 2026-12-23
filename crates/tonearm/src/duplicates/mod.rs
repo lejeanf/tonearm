@@ -1281,6 +1281,55 @@ mod tests {
         assert!(d.trash.list().items.is_empty());
     }
 
+    fn three_copies(tag: &str) -> (TempDir, Arc<Duplicates>, Detected) {
+        let root = TempDir::new(tag);
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let names = ["a/1.flac", "a/2.flac", "a/3.flac"];
+        for name in names {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let d = Duplicates::new(Config {
+            library: None,
+            music_root: root.to_path_buf(),
+            state_dir: Some(root.join("state")),
+            mpd: None,
+            trash: Bin::open(root.to_path_buf(), None),
+            activity: None,
+        });
+        let det = Detected {
+            index: Arc::default(),
+            groups: Arc::new(vec![RawGroup {
+                paths: paths(&names),
+                confidence: Confidence::High,
+                reasons: Vec::new(),
+            }]),
+        };
+        (root, d, det)
+    }
+
+    #[test]
+    fn a_look_at_what_is_left_to_compare_says_how_far_it_is() {
+        let (root, d, det) = three_copies("dup-left");
+        let at = audio::stamp(&root.join("a/1.flac")).unwrap();
+        lock(&d.audio).put("a/1.flac".to_owned(), at, "known".to_owned());
+        let at = audio::stamp(&root.join("a/2.flac")).unwrap();
+        lock(&d.audio).put("a/2.flac".to_owned(), at, "known".to_owned());
+        assert_eq!(d.uncompared(&det).len(), 1);
+        let c = lock(&d.check);
+        assert_eq!((c.done, c.total, c.running), (2, 3, true));
+    }
+
+    #[tokio::test]
+    async fn a_pass_counts_every_copy_once_and_saves_what_it_compared() {
+        let (root, d, det) = three_copies("dup-pass");
+        *lock(&d.detected) = Some(det);
+        d.compare_audio().await;
+        let o = d.overview().await;
+        assert_eq!((o.done, o.total, o.checking), (3, 3, false));
+        assert!(root.join("state").join(audio::CACHE_FILE).exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn earlier_renames_are_followed_once_and_not_onto_a_copy_put_there_by_hand() {

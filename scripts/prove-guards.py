@@ -417,6 +417,23 @@ MUTATIONS = [
         "",
     ),
     (
+        "a rename that goes on after a file with no answer",
+        "lib|tidy::work::tests::jobs::a_move_that_does_not_answer",
+        "nothing after it moves",
+        "tidy/work.rs",
+        "done.push(m);\n                            self.work.ask_stop();\n"
+        "                            break;\n",
+        "done.push(m);\n",
+    ),
+    (
+        "a temporary name left by renaming onto a second name of the file",
+        "lib|a_second_name_of_the_same_file",
+        "no temporary name stays",
+        "trash/mover.rs",
+        "    files::drop_second_name(&aside, target);\n",
+        "",
+    ),
+    (
         "a full disk taken for a read-only one",
         "full::a_full_music_disk",
         "a full disk is not read-only",

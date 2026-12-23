@@ -1614,6 +1614,8 @@ impl Tidy {
                         failed.push(format!("{}: {e}", m.from));
                         if unanswered {
                             done.push(m);
+                            self.work.ask_stop();
+                            break;
                         }
                     }
                 }
@@ -2260,6 +2262,66 @@ mod tests {
             assert_eq!(rig.title("Band/Record/002.flac"), "Newer");
         }
 
+        struct LetGo(Arc<std::sync::atomic::AtomicBool>);
+
+        impl Drop for LetGo {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_tag_job_stops_at_the_first_write_with_no_answer_and_does_not_count_it() {
+            let rig = Rig::new(songs(2));
+            let second = &retitle(2)[1].file;
+            let was = rig.title(second);
+            let _let_go = LetGo(rig.tidy.hold.clone());
+            rig.tidy.stall.store(true, Ordering::SeqCst);
+            rig.tidy.hold.store(true, Ordering::SeqCst);
+            rig.tidy.edit(retitle(2)).await.expect("starts");
+            let end = rig.ended().await;
+            rig.tidy.stall.store(false, Ordering::SeqCst);
+            rig.tidy.hold.store(false, Ordering::SeqCst);
+            assert_eq!(
+                end.summary,
+                "0 of 2 tracks fixed, 1 failed, stopped before the other 1"
+            );
+            assert_eq!(rig.title(second), was);
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_file_that_cannot_be_read_says_it_changed_only_when_it_did() {
+            let rig = Rig::new(songs(2));
+            let path = rig.path("Band/Record/002.flac");
+            std::fs::write(rig.path("Band/Record/001.flac"), b"not audio").expect("garbage");
+            mode(&path, 0o444);
+            rig.tidy.edit(retitle(2)).await.expect("starts");
+            let first = rig.ended().await;
+            let unread = first
+                .failed
+                .iter()
+                .find(|f| f.ends_with("Band/Record/001.flac"))
+                .expect("the unreadable file is named");
+            assert!(!unread.starts_with("It was changed"), "{unread}");
+
+            mode(&path, 0o644);
+            std::fs::write(&path, b"no longer audio").expect("another tool writes the file");
+            let tidy = rig.restarted();
+            tidy.retry().await.expect("retries");
+            let mut state = tidy.work_status();
+            let ended = state.wait_for(|s| !s.running);
+            let end = tokio::time::timeout(Duration::from_secs(120), ended)
+                .await
+                .expect("ends")
+                .expect("status")
+                .clone();
+            assert_eq!(
+                end.failed,
+                ["It was changed since this was planned: Band/Record/002.flac"]
+            );
+        }
+
         #[tokio::test]
         async fn an_edit_goes_on_without_a_file_that_left_the_library_or_changed() {
             let rig = Rig::new(songs(3));
@@ -2509,6 +2571,160 @@ mod tests {
             let to = told.clone();
             tidy.work.on_publish(move |s| lock(&to).push(s.clone()));
             told
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_rename_onto_a_second_name_of_the_file_leaves_no_temporary_name_and_is_undone() {
+            let rig = Rig::new(filed("Tide", 1));
+            let (old, new) = (rig.path("Band/Tide/001.flac"), rig.path(&named("Tide", 1)));
+            std::fs::create_dir_all(new.parent().expect("parent")).expect("dirs");
+            std::fs::hard_link(&old, &new).expect("second name");
+            let was = std::fs::read(&old).expect("song");
+            let names = |path: &Path| {
+                std::fs::read_dir(path.parent().expect("parent")).map_or(0, Iterator::count)
+            };
+            rig.tidy.rename(None).await.expect("starts");
+            rig.ended().await;
+            assert_eq!(std::fs::read(&new).expect("renamed"), was);
+            assert_eq!(names(&old), 0, "no temporary name stays");
+            assert_eq!(names(&new), 1);
+            let batch = apart(|| rig.tidy.work()).batches.remove(0).id;
+            rig.tidy.undo(batch).await.expect("undoes");
+            rig.ended().await;
+            assert_eq!(std::fs::read(&old).expect("back"), was);
+            assert_eq!(names(&old), 1);
+            assert!(!new.exists());
+        }
+
+        #[tokio::test]
+        async fn a_rename_takes_the_cover_along() {
+            let rig = Rig::new(filed("Tide", 2));
+            std::fs::write(rig.path("Band/Tide/cover.jpg"), b"cover").expect("cover");
+            rig.tidy.rename(None).await.expect("starts");
+            rig.ended().await;
+            let cover = std::fs::read(rig.path("Band/2014 - Tide/cover.jpg"));
+            assert_eq!(cover.expect("moved"), b"cover");
+            assert!(!rig.path("Band/Tide").exists());
+        }
+
+        fn stall_the_first_move(
+            tidy: &Tidy,
+        ) -> tokio::sync::mpsc::UnboundedReceiver<std::sync::mpsc::Sender<()>> {
+            let (to, stalled) = tokio::sync::mpsc::unbounded_channel();
+            let once = std::sync::atomic::AtomicBool::new(false);
+            tidy.work.on_publish(move |s| {
+                if !s.current_to.is_empty() && !once.swap(true, Ordering::SeqCst) {
+                    let (release, held) = std::sync::mpsc::channel::<()>();
+                    drop(tokio::task::spawn_blocking(move || held.recv()));
+                    let _ = to.send(release);
+                }
+            });
+            stalled
+        }
+
+        async fn rename_with_a_stalled_first_move(library: Vec<FakeSong>) -> Rig {
+            let rig = Rig::new(library);
+            let mut stalled = stall_the_first_move(&rig.tidy);
+            rig.tidy.rename(None).await.expect("starts");
+            let release = tokio::time::timeout(Duration::from_secs(120), stalled.recv())
+                .await
+                .expect("a file being renamed")
+                .expect("the hook");
+            tokio::time::pause();
+            tokio::time::advance(DEADLINE + Duration::from_secs(1)).await;
+            while rig.tidy.work_status().borrow().errors == 0 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::resume();
+            drop(release);
+            rig.ended().await;
+            rig
+        }
+
+        fn with_one_blocking_thread(work: impl Future<Output = ()>) {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(1)
+                .build()
+                .expect("runtime")
+                .block_on(work);
+        }
+
+        fn unmoved(rig: &Rig, album: &str, i: usize) {
+            let old = format!("Band/{album}/{i:03}.flac");
+            assert!(
+                rig.path(&old).exists() && !rig.path(&named(album, i)).exists(),
+                "nothing after it moves: {old}"
+            );
+        }
+
+        #[test]
+        fn a_move_that_does_not_answer_ends_the_rename_and_can_still_be_undone() {
+            with_one_blocking_thread(async {
+                let rig = rename_with_a_stalled_first_move(filed("Tide", 2)).await;
+                assert!(rig.path(&named("Tide", 1)).exists(), "it landed late");
+                unmoved(&rig, "Tide", 2);
+                assert_eq!(
+                    rig.tidy.work_status().borrow().summary,
+                    "Rename stopped: 0 of 2 files moved (Band \u{b7} Tide) \u{b7} 1 failed"
+                );
+                let batch = apart(|| rig.tidy.work()).batches.remove(0);
+                assert_eq!(
+                    (batch.label.as_str(), batch.albums, batch.files),
+                    ("Rename: Band \u{b7} Tide", 1, 1)
+                );
+                rig.tidy.undo(batch.id).await.expect("undoes");
+                rig.ended().await;
+                assert!(rig.path("Band/Tide/001.flac").exists());
+                assert!(!rig.path(&named("Tide", 1)).exists());
+            });
+        }
+
+        #[test]
+        fn a_move_that_does_not_answer_leaves_the_next_album_alone() {
+            with_one_blocking_thread(async {
+                let mut library = filed("Aa", 2);
+                library.extend(filed("Bb", 2));
+                let rig = rename_with_a_stalled_first_move(library).await;
+                unmoved(&rig, "Aa", 2);
+                unmoved(&rig, "Bb", 1);
+                unmoved(&rig, "Bb", 2);
+                let batches = apart(|| rig.tidy.work()).batches;
+                assert_eq!(batches.len(), 1);
+                assert_eq!(
+                    (batches[0].label.as_str(), batches[0].albums),
+                    ("Rename: Band \u{b7} Aa", 1)
+                );
+            });
+        }
+
+        #[test]
+        fn a_move_that_does_not_answer_starts_no_later_batch() {
+            with_one_blocking_thread(async {
+                let mut library = filed("Aa", FILES_PER_BATCH);
+                library.extend(filed("Bb", 2));
+                let rig = rename_with_a_stalled_first_move(library).await;
+                unmoved(&rig, "Aa", 2);
+                unmoved(&rig, "Bb", 1);
+                unmoved(&rig, "Bb", 2);
+                assert_eq!(apart(|| rig.tidy.work()).batches.len(), 1);
+            });
+        }
+
+        #[tokio::test]
+        async fn a_move_that_fails_with_an_answer_does_not_stop_the_rename() {
+            let rig = Rig::new(filed("Tide", 2));
+            let path = rig.path("Band/Tide/001.flac");
+            rig.tidy.work.on_publish(move |s| {
+                if !s.current_to.is_empty() && s.current.ends_with("001.flac") {
+                    let _ = std::fs::remove_file(&path);
+                }
+            });
+            rig.tidy.rename(None).await.expect("starts");
+            let end = rig.ended().await;
+            assert_eq!((end.moved, end.errors), (1, 1), "{:?}", end.failed);
+            assert!(rig.path(&named("Tide", 2)).exists());
         }
 
         #[tokio::test]

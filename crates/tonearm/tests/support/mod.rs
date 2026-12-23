@@ -433,3 +433,40 @@ pub fn set_mode(path: &Path, mode: u32) {
 
 #[cfg(not(unix))]
 pub fn set_mode(_: &Path, _: u32) {}
+
+pub fn with_one_blocking_thread<T>(work: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime")
+        .block_on(work)
+}
+
+pub async fn hold_the_blocking_thread() -> std::sync::mpsc::Sender<()> {
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    drop(tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        held.recv()
+    }));
+    running.await.expect("the blocking thread is held");
+    release
+}
+
+pub async fn blocking_work_done() {
+    tokio::task::spawn_blocking(|| ())
+        .await
+        .expect("the blocking thread is free");
+}
+
+pub async fn give_up_waiting_until(ended: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !ended() {
+        assert!(started.elapsed() < Duration::from_secs(60), "never ended");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
