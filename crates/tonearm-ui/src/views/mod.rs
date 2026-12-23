@@ -4,6 +4,7 @@ pub mod artist_pictures;
 pub mod automations;
 mod bin_table;
 pub mod complete;
+mod confirm;
 pub mod covers;
 pub mod discover;
 pub mod duplicates;

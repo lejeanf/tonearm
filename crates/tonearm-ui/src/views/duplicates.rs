@@ -15,12 +15,13 @@ use tonearm_proto::duplicates::{
 use tonearm_proto::library::LibItem;
 use tonearm_proto::tidy::{WorkStatus, plural};
 
-use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send, wait_for};
+use super::bin_table::{Columns, Job, Picked, Row, Table, confirmed, send, wait_for};
+use super::confirm::{Ask, ConfirmSheet};
 use super::seek::{Wave, WaveSeek};
 use crate::http;
 use crate::live::{Live, fmt_ms};
 use crate::route::Route;
-use crate::ui::Ic;
+use crate::ui::{Ic, bump};
 use crate::ws::Conn;
 
 const PAGE: usize = 100;
@@ -234,7 +235,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
             0 => view! { <Review data=data ask=ask rev=rev writable=writable stands=stands sort=sort picked=picked keeps=keeps/> }.into_any(),
             _ => view! { <Flagged rev=rev writable=writable/> }.into_any(),
         }}
-        <Confirm ask=ask rev=rev/>
+        <ConfirmSheet ask=ask go=confirmed(rev)/>
     }
 }
 
@@ -388,7 +389,7 @@ fn Review(
                 },
             ),
             button: "Fix",
-            url: "/api/duplicates/fix",
+            url: "/api/duplicates/fix".into(),
             body: Some(json!({ "flag": flag, "aside": spare })),
         }));
     };
@@ -472,7 +473,7 @@ fn Review(
                     spare_size.clone(),
                 ),
                 button: "Move to trash",
-                url: "/api/duplicates/set-aside",
+                url: "/api/duplicates/set-aside".into(),
                 body: None,
             };
             view! {

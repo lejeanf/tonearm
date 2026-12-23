@@ -15,7 +15,7 @@ use web_sys::{File, FileReader, HtmlInputElement};
 
 use crate::http;
 use crate::ui::CoverState;
-use crate::ui::{CoverArt, Ic, Sheet, Toggle, store};
+use crate::ui::{Counter, CoverArt, Ic, Sheet, Toggle, store};
 use crate::views::job_card::StopSearch;
 use crate::ws::Conn;
 
@@ -187,14 +187,13 @@ fn AlbumCovers() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let overview = RwSignal::new(None::<Result<CoverOverview, String>>);
     let changed = Memo::new(move |_| conn.covers.with(|c| (c.counts, c.revision)));
-    let latest = StoredValue::new(0u32);
+    let latest = Counter::new();
     Effect::new(move |_| {
         changed.get();
-        let id = latest.try_get_value().unwrap_or_default().wrapping_add(1);
-        latest.try_set_value(id);
+        let id = latest.take();
         spawn_local(async move {
             let r = http::get::<CoverOverview>("/api/covers").await;
-            if latest.try_get_value() == Some(id) {
+            if latest.is_latest(id) {
                 overview.try_set(Some(r.map_err(String::from)));
             }
         });

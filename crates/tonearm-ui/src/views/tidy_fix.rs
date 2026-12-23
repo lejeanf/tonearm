@@ -10,10 +10,11 @@ use tonearm_proto::tidy::{
 };
 use wasm_bindgen_futures::JsFuture;
 
-use super::tidy::{Writes, bump, plural};
+use super::tidy::{Writes, plural};
 use super::tidy_diff::{mixed, mixed_changes};
 use super::walk::{self, Steps, WalkKey, walk_keys};
 use crate::http;
+use crate::ui::bump;
 
 const FIELDS: [&str; 4] = ["Album", "Album artist", "Year", "Genre"];
 const PER_FILE: [(&str, &str); 4] = [

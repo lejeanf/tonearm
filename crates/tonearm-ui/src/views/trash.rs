@@ -11,10 +11,11 @@ use tonearm_proto::ratings::{
 };
 use tonearm_proto::tidy::{WorkStatus, plural};
 
-use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send, wait_for};
+use super::bin_table::{Columns, Job, Picked, Row, Table, confirmed, send, wait_for};
+use super::confirm::{Ask, ConfirmSheet};
 use crate::http;
 use crate::route::{Route, Section};
-use crate::ui::store;
+use crate::ui::{bump, store};
 use crate::ws::Conn;
 
 fn row(i: &TrashItem) -> Row {
@@ -162,7 +163,7 @@ pub fn Trash() -> impl IntoView {
         ask.set(Some(Ask {
             text,
             button: "Delete for good",
-            url: "/api/trash/empty",
+            url: "/api/trash/empty".into(),
             body: None,
         }));
     };
@@ -224,7 +225,7 @@ pub fn Trash() -> impl IntoView {
             Some(Err(e)) => failed(e),
             Some(Ok(())) => page().into_any(),
         }}
-        <Confirm ask=ask rev=rev/>
+        <ConfirmSheet ask=ask go=confirmed(rev)/>
     }
 }
 
@@ -248,7 +249,7 @@ fn Unlisted(
                         let gone = Ask {
                             text: format!("Delete {} ({}) for good? This cannot be undone.", g.name, fmt_bytes(g.bytes)),
                             button: "Delete for good",
-                            url: "/api/trash/ghost/delete",
+                            url: "/api/trash/ghost/delete".into(),
                             body: Some(json!({ "name": g.name })),
                         };
                         view! {

@@ -10,12 +10,13 @@ use tonearm_proto::tidy::{
     Pick, SpellingGroup, Sure, TagRow, Tags, TagsOf, TidyAlbum, grouped,
 };
 
+use super::confirm::Ask;
 use super::job_card::StopSearch;
-use super::tidy::{Ask, POLL, Writes, plural};
+use super::tidy::{POLL, Writes, plural};
 use super::tidy_diff::{detail, mixed, mixed_changes};
 use super::tidy_spell::FixSpellings;
 use crate::http;
-use crate::ui::{Ic, Store, store};
+use crate::ui::{Ic, Store, bump, store};
 
 const PAGE: usize = 100;
 const FIRST_SURE: usize = 3;
@@ -141,7 +142,7 @@ impl Scanned {
     }
 
     fn again(self) {
-        self.tick.try_update(|t| *t = t.wrapping_add(1));
+        bump(self.tick);
     }
 
     fn read<T: Default>(self, f: impl FnOnce(&Overview) -> T) -> T {
@@ -314,7 +315,7 @@ impl Row {
                 if matches!(&r, Ok(f) if f.album.lookup == Lookup::Searching) {
                     set_timeout(
                         move || {
-                            tick.try_update(|t| *t = t.wrapping_add(1));
+                            bump(tick);
                         },
                         POLL,
                     );
@@ -340,7 +341,7 @@ impl Row {
                 if let Err(e) = http::post_empty(&url).await {
                     st.flash(&e.text);
                 }
-                tick.try_update(|t| *t = t.wrapping_add(1));
+                bump(tick);
             });
         };
         let title = title_of(&a);

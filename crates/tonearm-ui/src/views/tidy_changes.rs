@@ -5,8 +5,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::tidy::{BatchDetail as Detail, BatchInfo, Change, FieldSummary};
 
+use super::confirm::Ask;
 use super::settings::day_name;
-use super::tidy::{Ask, Writes, plural, state, state_of};
+use super::tidy::{Writes, plural, state, state_of};
 use super::tidy_diff::value;
 use super::tidy_names::files_table;
 use crate::http;

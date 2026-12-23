@@ -8,7 +8,7 @@ use tonearm_proto::{Command, setting};
 
 use crate::http;
 use crate::library::lib;
-use crate::ui::{Avatar, Ic, Sheet, store};
+use crate::ui::{Avatar, Ic, Sheet, bump, store};
 use crate::ws::Conn;
 
 const SENT: &str = "Photos come from your Lidarr and, with a key, fanart.tv (by MusicBrainz id); they are kept on this server and nothing is written to your music folder. Settings › Cover sources switches it off.";
@@ -37,7 +37,7 @@ pub fn ArtistPictures() -> impl IntoView {
             move |r| match r {
                 Ok(()) => {
                     st.flash(done);
-                    again.update(|n| *n += 1);
+                    bump(again);
                 }
                 Err(e) => st.tell(&e),
             },
@@ -75,7 +75,7 @@ pub fn ArtistPictures() -> impl IntoView {
                                     conn.send(cmd, move |r| match r {
                                         Ok(()) => {
                                             st.flash("Looking for artist photos");
-                                            again.update(|n| *n += 1);
+                                            bump(again);
                                         }
                                         Err(e) => st.tell(&e),
                                     });
