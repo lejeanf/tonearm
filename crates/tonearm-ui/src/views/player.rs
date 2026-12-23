@@ -4,10 +4,11 @@ use crate::live::plural;
 use leptos::prelude::*;
 use tonearm_proto::library::{LibItem, THUMB_LARGE, THUMB_SMALL};
 use tonearm_proto::playlist::AddSource;
-use tonearm_proto::{Command, Rating, Track};
+use tonearm_proto::{Command, KeepPlaying, Rating, Track};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};
 
+use super::keep_playing::KeepHead;
 use super::rate::{IN_MUSIC, rate_button};
 use crate::library::fmt_total;
 use crate::library::{Lib, lib, track_cover};
@@ -195,6 +196,11 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                         </div>
                         <p class="p-sub">{line}</p>
                         {fmt.map(|f| view! { <p class="p-sub muted">{f}</p> })}
+                        {move || {
+                            conn.keep
+                                .with(|k| k.why(t.id).map(|w| format!("Added for you \u{b7} {w}")))
+                                .map(|w| view! { <p class="p-sub muted p-why">{w}</p> })
+                        }}
                     }
                         .into_any()
                 }
@@ -320,15 +326,98 @@ fn library_links(lib: Lib, artist: &str) -> Option<(String, String, String)> {
 
 use crate::station::artist_album as subtitle;
 
-fn row(t: Track, on_tap: impl Fn() + 'static) -> impl IntoView {
+fn row(t: Track, why: Option<String>, on_tap: impl Fn() + 'static) -> impl IntoView {
     let dur = t.duration_ms.map(fmt_ms).unwrap_or_default();
     let sub = subtitle(&t);
     view! {
         <button class="row" type="button" on:click=move |_| on_tap()>
             <span class="rt">{t.title}<small>{sub}</small></span>
+            {why.map(|w| view! { <span class="why">{w}</span> })}
             <span class="val">{dur}</span>
         </button>
     }
+}
+
+struct Entry {
+    at: usize,
+    track: Track,
+    why: Option<String>,
+    can_up: bool,
+    can_down: bool,
+}
+
+fn entry(conn: Conn, e: Entry) -> impl IntoView {
+    let Entry {
+        at,
+        track: t,
+        why,
+        can_up,
+        can_down,
+    } = e;
+    let (id, title) = (t.id, t.title.clone());
+    let to = move |at: usize| {
+        let to = u32::try_from(at).unwrap_or(u32::MAX);
+        conn.command(Command::QueueMove { id, to }, None);
+    };
+    view! {
+        <li class="split">
+            {row(t, why, move || conn.command(Command::PlayFrom { id }, None))}
+            <div class="tact">
+                <button
+                    class="ib"
+                    type="button"
+                    aria-label=format!("Move {title} up")
+                    title="Move up"
+                    disabled=!can_up
+                    on:click=move |_| to(at.saturating_sub(1))
+                >
+                    <Ic n="up"/>
+                </button>
+                <button
+                    class="ib"
+                    type="button"
+                    aria-label=format!("Move {title} down")
+                    title="Move down"
+                    disabled=!can_down
+                    on:click=move |_| to(at + 1)
+                >
+                    <Ic n="down"/>
+                </button>
+                <button
+                    class="ib"
+                    type="button"
+                    aria-label=format!("Remove {title} from the queue")
+                    title="Remove"
+                    on:click=move |_| conn.command(Command::QueueRemove { id }, None)
+                >
+                    <Ic n="x"/>
+                </button>
+            </div>
+        </li>
+    }
+}
+
+fn entries(ahead: Vec<(usize, Track)>, first: usize, keep: &KeepPlaying) -> [Vec<Entry>; 2] {
+    let last_of = |ours: bool| {
+        let mut of = ahead.iter().rev();
+        of.find(|(_, t)| keep.why(t.id).is_some() == ours)
+            .map(|(at, _)| *at)
+    };
+    let last = [last_of(false), last_of(true)];
+    let (yours, ours) = ahead
+        .into_iter()
+        .map(|(at, track)| {
+            let why = keep.why(track.id).map(str::to_owned);
+            Entry {
+                at,
+                can_up: at > first,
+                can_down: last[usize::from(why.is_some())] != Some(at),
+                track,
+                why,
+            }
+        })
+        .partition(|e| e.why.is_none());
+    [yours, ours]
 }
 
 #[component]
@@ -350,8 +439,12 @@ pub fn Queue() -> impl IntoView {
                 .unwrap_or_default();
             let after: Vec<(usize, Track)> =
                 q.tracks.iter().cloned().enumerate().skip(first).collect();
-            (cur, first, before, after)
+            (first, before, after)
         })
+    };
+    let ahead = move || {
+        let (first, _, after) = split();
+        conn.keep.with(|k| entries(after, first, k))
     };
     view! {
         <section class="qhead">
@@ -427,61 +520,24 @@ pub fn Queue() -> impl IntoView {
         <h2 class="gh">"Up next"</h2>
         <ul class="list">
             {move || {
-                let (_, first, _, after) = split();
-                if after.is_empty() {
+                let [yours, _] = ahead();
+                if yours.is_empty() {
                     return view! { <li class="row muted">"Nothing up next."</li> }.into_any();
                 }
-                let n = after.len();
-                let more = n.saturating_sub(MAX_ROWS);
-                let rows = after
-                    .into_iter()
-                    .take(MAX_ROWS)
-                    .map(|(abs, t)| {
-                        let (id, title) = (t.id, t.title.clone());
-                        let (up, down, rm) = (title.clone(), title.clone(), title.clone());
-                        view! {
-                            <li class="split">
-                                {row(t, move || play_from(id))}
-                                <div class="tact">
-                                    <button
-                                        class="ib"
-                                        type="button"
-                                        aria-label=format!("Move {up} up")
-                                        title="Move up"
-                                        disabled={abs <= first}
-                                        on:click=move |_| conn.command(Command::QueueMove { id, to: u32::try_from(abs.saturating_sub(1)).unwrap_or(0) }, None)
-                                    >
-                                        <Ic n="up"/>
-                                    </button>
-                                    <button
-                                        class="ib"
-                                        type="button"
-                                        aria-label=format!("Move {down} down")
-                                        title="Move down"
-                                        disabled={abs + 1 >= first + n}
-                                        on:click=move |_| conn.command(Command::QueueMove { id, to: u32::try_from(abs + 1).unwrap_or(u32::MAX) }, None)
-                                    >
-                                        <Ic n="down"/>
-                                    </button>
-                                    <button
-                                        class="ib"
-                                        type="button"
-                                        aria-label=format!("Remove {rm} from the queue")
-                                        title="Remove"
-                                        on:click=move |_| conn.command(Command::QueueRemove { id }, None)
-                                    >
-                                        <Ic n="x"/>
-                                    </button>
-                                </div>
-                            </li>
-                        }
-                    })
-                    .collect_view();
+                let more = yours.len().saturating_sub(MAX_ROWS);
+                let rows = yours.into_iter().take(MAX_ROWS).map(|e| entry(conn, e)).collect_view();
                 view! {
                     {rows}
                     {(more > 0).then(|| view! { <li class="row muted">{format!("and {more} more")}</li> })}
                 }
                     .into_any()
+            }}
+        </ul>
+        <KeepHead listed=Signal::derive(move || !ahead()[1].is_empty())/>
+        <ul class="list kp-list" aria-label="Added for you">
+            {move || {
+                let [_, ours] = ahead();
+                ours.into_iter().map(|e| entry(conn, e)).collect_view()
             }}
         </ul>
         <button
@@ -491,21 +547,58 @@ pub fn Queue() -> impl IntoView {
             aria-controls="hist-list"
             on:click=move |_| hist_open.update(|v| *v = !*v)
         >
-            <span class="grow">{move || format!("History · {}", split().2.len())}</span>
+            <span class="grow">{move || format!("History · {}", split().1.len())}</span>
             <span class="chev"><Ic n="chevron-right"/></span>
         </button>
         <ul class="list" id="hist-list" hidden=move || !hist_open.get()>
             {move || {
                 split()
-                    .2
+                    .1
                     .into_iter()
                     .take(MAX_ROWS)
                     .map(|(_, t)| {
                         let id = t.id;
-                        view! { <li>{row(t, move || play_from(id))}</li> }
+                        view! { <li>{row(t, None, move || play_from(id))}</li> }
                     })
                     .collect_view()
             }}
         </ul>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonearm_proto::keep_playing::Suggested;
+
+    #[test]
+    fn your_last_song_does_not_move_down_past_the_suggestions() {
+        let track = |id: u32| Track {
+            id,
+            uri: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            name: String::new(),
+            duration_ms: None,
+        };
+        let ahead = (3..7).map(|at| (at, track(at as u32))).collect();
+        let why = "Random pick".to_owned();
+        let keep = KeepPlaying {
+            songs: [5, 6]
+                .map(|id| Suggested {
+                    id,
+                    why: why.clone(),
+                })
+                .to_vec(),
+            ..KeepPlaying::default()
+        };
+        let [yours, ours] = entries(ahead, 3, &keep);
+        let shape = |list: &[Entry]| -> Vec<(usize, bool, bool)> {
+            list.iter().map(|e| (e.at, e.can_up, e.can_down)).collect()
+        };
+        assert_eq!(shape(&yours), [(3, false, true), (4, true, false)]);
+        assert_eq!(shape(&ours), [(5, true, true), (6, true, false)]);
+        assert_eq!(ours[0].why, Some(why));
     }
 }

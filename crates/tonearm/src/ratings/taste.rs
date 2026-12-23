@@ -81,6 +81,19 @@ impl Taste {
         me
     }
 
+    #[cfg(test)]
+    pub fn rated(
+        likes: impl IntoIterator<Item = String>,
+        dislikes: impl IntoIterator<Item = String>,
+    ) -> Self {
+        let likes = likes.into_iter().map(|u| (u, Rating::Like));
+        let dislikes = dislikes.into_iter().map(|u| (u, Rating::Dislike));
+        Self {
+            tracks: likes.chain(dislikes).collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn rating(&self, uri: &str) -> Option<Rating> {
         self.tracks.get(uri).copied()
     }
@@ -97,7 +110,7 @@ impl Taste {
         self.disliked_albums.contains(&(fold(artist), fold(title)))
     }
 
-    fn weight(&self, uri: &str) -> f64 {
+    pub fn weight(&self, uri: &str) -> f64 {
         match self.tracks.get(uri) {
             Some(Rating::Like) => LIKED,
             _ => self.boosted.get(uri).copied().unwrap_or(1.0),

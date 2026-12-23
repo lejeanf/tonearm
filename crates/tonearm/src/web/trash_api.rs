@@ -1,29 +1,28 @@
-use std::net::SocketAddr;
-
-use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Path, Request, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::ratings::{RemoveRequest, TrashIds, TrashName, TrashRequest};
 
-use super::guard::{Gate, no_store, reply};
+use super::guard::{self, Gate, no_store, reply};
 use super::server::AppState;
 
 const GATE: Gate = Gate::new("trash changes need");
 const MAX_IDS_JSON: usize = 4 * 1024 * 1024;
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn routes(app: &AppState) -> Router<AppState> {
+    let gated = |route| GATE.layer(app, route);
     Router::new()
         .route("/api/trash", get(trash))
         .route("/api/trash/preview/{album}", get(preview))
-        .route("/api/trash/remove", post(remove))
-        .route("/api/trash/restore", post(restore))
-        .route("/api/trash/restore-many", post(restore_many))
-        .route("/api/trash/empty", post(empty))
-        .route("/api/trash/stop", post(stop))
-        .route("/api/trash/retry", post(retry))
-        .route("/api/trash/ghost/delete", post(ghost_delete))
+        .route("/api/trash/remove", gated(post(remove)))
+        .route("/api/trash/restore", gated(post(restore)))
+        .route("/api/trash/restore-many", gated(post(restore_many)))
+        .route("/api/trash/empty", gated(post(empty)))
+        .route("/api/trash/stop", gated(post(stop)))
+        .route("/api/trash/retry", gated(post(retry)))
+        .route("/api/trash/ghost/delete", gated(post(ghost_delete)))
 }
 
 async fn trash(State(app): State<AppState>) -> Response {
@@ -34,12 +33,8 @@ async fn preview(State(app): State<AppState>, Path(album): Path<u32>) -> Respons
     no_store(Json(app.trash.preview(album).await).into_response())
 }
 
-async fn remove(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: RemoveRequest = match GATE.json(&app, peer, req, None).await {
+async fn remove(State(app): State<AppState>, req: Request) -> Response {
+    let body: RemoveRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -51,12 +46,8 @@ async fn remove(
     )
 }
 
-async fn restore(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: TrashRequest = match GATE.json(&app, peer, req, None).await {
+async fn restore(State(app): State<AppState>, req: Request) -> Response {
+    let body: TrashRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -68,12 +59,8 @@ async fn restore(
     )
 }
 
-async fn restore_many(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: TrashIds = match GATE.json_up_to(&app, peer, req, MAX_IDS_JSON).await {
+async fn restore_many(State(app): State<AppState>, req: Request) -> Response {
+    let body: TrashIds = match guard::json_up_to(req, MAX_IDS_JSON).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -87,49 +74,24 @@ async fn restore_many(
     reply(app.trash.restore_many(body.ids).await, StatusCode::ACCEPTED)
 }
 
-async fn empty(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE
-        .json::<Option<TrashRequest>>(&app, peer, req, Some(None))
-        .await
-    {
+async fn empty(State(app): State<AppState>, req: Request) -> Response {
+    if let Err(r) = guard::json::<Option<TrashRequest>>(req, Some(None)).await {
         return r;
     }
     reply(app.trash.start_empty().await, StatusCode::ACCEPTED)
 }
 
-async fn stop(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, &headers) {
-        return r;
-    }
+async fn stop(State(app): State<AppState>) -> Response {
     app.trash.stop();
     no_store(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn retry(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, &headers) {
-        return r;
-    }
+async fn retry(State(app): State<AppState>) -> Response {
     reply(app.trash.retry().await, StatusCode::ACCEPTED)
 }
 
-async fn ghost_delete(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: TrashName = match GATE.json(&app, peer, req, None).await {
+async fn ghost_delete(State(app): State<AppState>, req: Request) -> Response {
+    let body: TrashName = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };

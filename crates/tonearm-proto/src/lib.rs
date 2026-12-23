@@ -1,5 +1,6 @@
 pub mod album_check;
 pub mod host;
+pub mod keep_playing;
 pub mod library;
 pub mod playlist;
 pub mod ratings;
@@ -8,6 +9,8 @@ pub mod validate;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+pub use keep_playing::{KeepAct, KeepPlaying};
 
 pub mod radio;
 pub use radio::{
@@ -53,6 +56,7 @@ pub enum ServerMsg {
     Lidarr(LidarrState),
     Fixes(library::FixCounts),
     Ratings { list: String },
+    KeepPlaying(KeepPlaying),
     Job { of: JobOf, status: tidy::WorkStatus },
 }
 
@@ -180,6 +184,9 @@ pub enum Command {
         next: bool,
     },
     LibraryRescan,
+    KeepPlaying {
+        act: KeepAct,
+    },
     Rate {
         item: library::LibItem,
         #[serde(default)]
@@ -276,6 +283,7 @@ pub mod setting {
     pub const PLAYBACK_REPLAYGAIN: &str = "playback.replaygain";
     pub const REPLAYGAINS: [&str; 3] = ["off", "track", "album"];
     pub const PLAYBACK_GAPLESS: &str = "playback.gapless_albums";
+    pub const PLAYBACK_KEEP_PLAYING: &str = "playback.keep_playing";
     pub const SLSKD_URL: &str = "slskd.url";
     pub const SLSKD_DOWNLOADS: &str = "slskd.downloads_folder";
     pub const LIDARR_URL: &str = "lidarr.url";

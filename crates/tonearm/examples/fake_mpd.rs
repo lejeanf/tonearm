@@ -42,6 +42,7 @@ async fn main() -> Result<()> {
         "titles" => titles_library(),
         "garbled" => garbled_library(),
         "contact" => contact_library(),
+        "genres" => genres_library(),
         "scale" => generated_library(3000, 40_000),
         size if size.starts_with("copies:") => copies_library(size[7..].parse()?),
         size => {
@@ -136,6 +137,50 @@ fn copies_library(songs: u16) -> Vec<FakeSong> {
             })
         })
         .collect()
+}
+
+fn genres_library() -> Vec<FakeSong> {
+    let titles = ["Opening", "Harbour", "Paper Moon", "Siding", "Terminus"];
+    let artists = [
+        ("Glass Wave", "Krautrock", 1973),
+        ("Lumen Park", "Krautrock", 1975),
+        ("Orla Keene", "Krautrock", 1977),
+        ("Sample Quartet", "Jazz", 1961),
+        ("Ada Mono", "Free Jazz", 1968),
+        ("The Example Band", "Deep House", 1996),
+        ("Night Desk", "House", 1994),
+        ("Paper Harbour", "House", 1998),
+        ("Kestrel Fields", "Folk", 1971),
+        ("Cedar Trio", "Folk", 1974),
+        ("Hollow Signals", "Ambient", 1978),
+        ("Marlowe Rooms", "Ambient", 1982),
+    ];
+    let mut out = Vec::new();
+    for (artist, genre, year) in artists {
+        for (n, album) in ["First Light", "Night Trains"].iter().enumerate() {
+            for (t, title) in titles.iter().enumerate() {
+                let title = if n == 0 {
+                    (*title).to_owned()
+                } else {
+                    format!("{title} II")
+                };
+                out.push(
+                    FakeSong::new(
+                        &format!("{artist}/{album}/{:02} {title}.flac", t + 1),
+                        &title,
+                        artist,
+                        album,
+                        200 + (t as u32) * 17,
+                    )
+                    .track(t as u16 + 1)
+                    .date(&(year + n).to_string())
+                    .genre(genre)
+                    .art(300, false),
+                );
+            }
+        }
+    }
+    out
 }
 
 fn untagged_library() -> Vec<FakeSong> {

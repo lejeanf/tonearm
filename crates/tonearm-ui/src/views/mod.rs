@@ -10,6 +10,7 @@ pub mod duplicates;
 pub mod explore;
 pub mod host;
 pub mod job_card;
+mod keep_playing;
 pub mod lidarr;
 pub mod music;
 pub mod player;

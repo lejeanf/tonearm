@@ -139,8 +139,10 @@ a.btn{text-decoration:none}
 .dial.off{opacity:.4;cursor:default}
 .dbv{grid-area:dbv;margin-top:4px;font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .lbl{grid-area:lbl;font-size:.875rem;color:var(--dim)}
+.lvl.room{grid-template-areas:". dial mtr" "dbv dbv dbv" "lbl lbl lbl" "ret ret ret" "onoff onoff onoff"}
+.ret{grid-area:ret;min-height:1.3em;font-size:.8125rem;line-height:1.3;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
 .onoff{grid-area:onoff;justify-self:stretch;display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;margin-top:6px;border:1.5px solid var(--accent);border-radius:var(--r2);background:var(--accent-bg);color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
-.lvl.off .onoff{border-color:var(--line2);background:none;color:var(--dim)}
+.lvl.off .onoff,.onoff.quiet{border-color:var(--line2);background:none;color:var(--dim)}
 .lvl.off .dbv{color:var(--dim)}
 .onoff:disabled{opacity:.5;cursor:default}
 @media (max-width:359px){.dial{width:92px;height:92px}}
@@ -821,3 +823,10 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 @media (max-width:600px){.sp-head h2{flex:1 1 100%}.sp-head .btn{flex:1 1 40%;padding:0 8px}}
 .fx-keys kbd{padding:0 5px;border:1px solid var(--line);border-radius:4px;font:inherit}
 @media (max-width:600px){.fx-keys{display:none}.fx-tags tr>:first-child{width:5.5em}.btns.fx-acts .btn{flex:1 1 40%}.btns.fx-acts .fx-back{margin-left:0}}
+.kp-hd{display:flex;align-items:center;gap:12px;margin-top:20px}
+.kp-hd .gh{flex:1;margin:0;white-space:nowrap}
+.kp-say{margin:4px 0 6px;font-size:.9375rem}
+.kp-list .rt{color:var(--dim)}
+.why{flex:0 1 34%;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--dim);font-size:.875rem}
+@media (max-width:599px){.kp-hd{gap:8px}.kp-hd .btn{padding:0 8px}.kp-list>li.split>.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;height:auto;padding-top:8px;padding-bottom:8px}.kp-list .val{grid-area:1/2/3/3}.why{font-size:.8125rem}}
+@media (max-width:379px){.kp-hd .gh{font-size:1.0625rem}}

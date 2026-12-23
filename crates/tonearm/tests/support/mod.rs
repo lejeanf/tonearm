@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod fake_room;
+
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::ops::Deref;

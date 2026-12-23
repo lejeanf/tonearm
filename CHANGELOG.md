@@ -8,6 +8,26 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Keep playing.** When your queue is about to end, songs from your own library follow: close in
+  genre, artist or year, never one you dislike, each with the reason it was picked. Your own songs
+  always play first. **Not this time** lets the music stop after this queue, and Settings >
+  Playback turns it off. It is on by default, so an automation that waits for the music to stop
+  runs later than before.
+
+### Changed
+
+- **Room dials follow a fade.** The dial and its number sweep with the level and turn grey only
+  once the channel is off, as in CueDesk; an off channel reads **Off** and the level it returns
+  to. Turning a dial during a fade sets the level and ends the fade.
+- **A removed album stays removed.** Lidarr stops monitoring it even when it does not answer at
+  that moment: the files move at once and Tonearm tells Lidarr later, also after a restart. The
+  album is matched by its files or release id instead of its name, an open request for it is
+  closed, and Lidarr keeps monitoring it when another copy stays. Setting aside Lidarr's whole
+  copy in Duplicates stops it too. Restore turns monitoring on again only if Tonearm turned it
+  off.
+
 ## [0.1.13] - 2026-12-23
 
 ### Added

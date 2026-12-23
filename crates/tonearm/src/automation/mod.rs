@@ -139,6 +139,7 @@ pub struct Config {
     pub radios: Arc<RadioStore>,
     pub secrets: Option<Arc<Mutex<Secrets>>>,
     pub clock: Arc<dyn Clock>,
+    pub keep_playing: crate::autofill::KeepPlaying,
     pub timing: Timing,
     pub policy: shelly::Policy,
 }
@@ -588,7 +589,8 @@ impl Automations {
                     .playlists
                     .as_ref()
                     .ok_or("the player isn't available")?;
-                pl.play(name, *shuffle, None).await
+                let start = pl.play(name, *shuffle, None);
+                self.0.cfg.keep_playing.playing(true, start).await
             }
             Action::PlayRadio { station } => {
                 let s = self
@@ -602,7 +604,8 @@ impl Automations {
                     .streams
                     .first()
                     .ok_or("the station has no stream address")?;
-                player()?.play_stream(url).await
+                let start = player()?.play_stream(url);
+                self.0.cfg.keep_playing.playing(true, start).await
             }
             Action::Pause => player()?.command(&Command::Pause).await,
             Action::Stop => player()?.run_list(&["stop".to_owned()]).await.map_err(mpd),

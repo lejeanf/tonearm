@@ -110,14 +110,11 @@ async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestRes
     assert_eq!(status.artists, 3);
 
     let mut ws = connect(&rig.web).await?;
-    let mut seen = None;
-    for _ in 0..10 {
-        if let ServerMsg::Library(l) = next_msg(&mut ws).await? {
-            seen = Some(l);
-            break;
-        }
-    }
-    let seen = seen.ok_or("no library message")?;
+    let seen = until(&mut ws, |m| match m {
+        ServerMsg::Library(l) => Some(l.clone()),
+        _ => None,
+    })
+    .await?;
     assert!(!seen.hash.is_empty());
 
     let index = rig.index(&rig.library.status().hash).await?;

@@ -90,7 +90,6 @@ pub(super) struct Album<'a> {
     pub files: u32,
     pub bytes: u64,
     pub units: Vec<String>,
-    pub lidarr: Option<i64>,
     pub rating: Option<Rating>,
 }
 
@@ -662,7 +661,7 @@ impl Bin {
             files: album.files,
             bytes: album.bytes,
             units: album.units,
-            lidarr: album.lidarr,
+            lidarr: None,
             rating: album.rating,
         };
         let entry = self.take_in(entry, str::to_owned, None)?;
@@ -679,6 +678,18 @@ impl Bin {
 
     pub(super) fn entry(&self, id: u64) -> Option<Entry> {
         self.lock().entries.iter().find(|e| e.id == id).cloned()
+    }
+
+    pub fn held(&self) -> HashSet<String> {
+        let store = self.lock();
+        let units = store.entries.iter().flat_map(|e| &e.units);
+        units.cloned().collect()
+    }
+
+    pub(super) fn holding(&self, paths: &HashSet<String>) -> HashSet<u64> {
+        let store = self.lock();
+        let one = |e: &&Entry| e.units.iter().any(|u| paths.contains(u));
+        store.entries.iter().filter(one).map(|e| e.id).collect()
     }
 
     fn forget(&self, id: u64) {
@@ -783,6 +794,7 @@ impl Bin {
                     Kind::Song => TrashKind::Song,
                 },
                 album: e.album.clone(),
+                lidarr_waits: false,
                 path: if e.kind == Kind::Song {
                     e.units.first().cloned().unwrap_or_default()
                 } else {
@@ -997,7 +1009,6 @@ mod tests {
             files: u32::try_from(units.len()).unwrap(),
             bytes: 1,
             units: units.iter().map(|u| (*u).to_owned()).collect(),
-            lidarr: None,
             rating: None,
         }
     }
