@@ -349,7 +349,6 @@ fn what_is_not_audio_is_called_that() {
 }
 
 #[test]
-#[ignore = "defect: a FLAC that starts with an ID3v2 tag cannot be written (Unsaved)"]
 fn a_flac_that_starts_with_an_id3_tag_is_written() {
     let lead = audio::id3v2(4, &audio::frame(4, "TIT2", &audio::latin("before fLaC")));
     let bytes = [lead, Kind::Flac.bytes()].concat();
@@ -1017,6 +1016,7 @@ fn every_way_of_failing_has_its_own_words() {
         FileError::ReadOnlyFolder,
         FileError::DeniedFolder,
         FileError::LowSpace,
+        FileError::NoRoom,
         FileError::Changed,
         FileError::Replanned,
         FileError::TooLarge,
@@ -1053,6 +1053,7 @@ fn every_way_of_failing_has_its_own_words() {
             &FileError::ReadOnlyFolder,
             &FileError::DeniedFolder,
             &FileError::LowSpace,
+            &FileError::NoRoom,
             &FileError::Full,
             &FileError::NoAnswer,
             &FileError::Unconfirmed,
