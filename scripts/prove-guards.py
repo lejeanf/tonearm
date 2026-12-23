@@ -1084,6 +1084,14 @@ MUTATIONS = [
         "if fold(&a.title) == fold(&what.title) {",
     ),
     (
+        "a removal that matches two Lidarr albums and stops both",
+        "monitoring|a_removal_that_matches_two",
+        "it is not known which one left",
+        "lidarr/monitoring.rs",
+        "if g.whole_album && found.len() != 1 {",
+        "if g.whole_album && found.is_empty() {",
+    ),
+    (
         "an album that was off turned on by a restore",
         "monitoring|restore_leaves",
         "an album that was off is changed",

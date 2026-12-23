@@ -542,6 +542,34 @@ async fn of_two_albums_with_one_name_only_the_removed_one_is_stopped() -> TestRe
 }
 
 #[tokio::test]
+async fn a_removal_that_matches_two_lidarr_albums_stops_neither() -> TestResult {
+    let pair = |files: [Vec<&'static str>; 2], releases: [&'static str; 2]| {
+        let mut albums = vec![own(), namesake()];
+        for ((album, files), release) in albums.iter_mut().zip(files).zip(releases) {
+            album.files = files;
+            album.releases = vec![release];
+        }
+        albums
+    };
+    let same_release = pair([Vec::new(), Vec::new()], [RELEASE, RELEASE]);
+    let shared_files = pair([vec![FIRST], vec![SECOND]], [REMASTER, OTHER_RELEASE]);
+    for (how, albums) in [("release id", same_release), ("files", shared_files)] {
+        let rig = Rig::start("two-match", ALBUM, albums).await?;
+        let app = rig.open()?;
+        let id = rig.album_in("Ada/");
+        let sheet = app.preview(id).await?;
+        assert_eq!(sheet["lidarr"], false, "{how}: {sheet}");
+        let said = sheet["warning"].as_str().unwrap_or_default();
+        assert!(said.contains("cannot tell which album"), "{how}: {sheet}");
+        app.trash.remove(id, true).await?;
+        rig.settled().await?;
+        assert_eq!(rig.told(), [], "{how}: it is not known which one left");
+        assert!(rig.monitored(21) && rig.monitored(22), "{how}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_album_known_by_name_only_is_left_alone_and_the_page_says_so() -> TestResult {
     let songs: &Songs = &[(FIRST, "Own", ""), (SECOND, "Own", "")];
     let rig = Rig::start("unsure", songs, vec![namesake()]).await?;
