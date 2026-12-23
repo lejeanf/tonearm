@@ -11,10 +11,8 @@ pub enum Stage {
 }
 
 pub const WAITS_FOR_SPACE: &str = "Waiting for free space on the disk";
-/// The note of a request behind another one, after a full disk.
 pub const WAITS_FOR_TURN: &str = "Waiting for its turn";
 
-/// Whether a note says that the request has not started yet.
 pub fn not_started(note: &str) -> bool {
     note == WAITS_FOR_SPACE || note == WAITS_FOR_TURN
 }
