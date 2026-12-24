@@ -1,7 +1,6 @@
 # Contributing
 
-Issues and pull requests are welcome while the project is small; please open an issue
-before a large change.
+Issues and pull requests are welcome. Open an issue before a large change.
 
 - Rust 1.89 or newer. `make lint test` must pass: `cargo fmt`, `clippy -D warnings`, no
   `unwrap`/`expect` in server code outside tests, tests for anything with logic.

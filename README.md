@@ -3,8 +3,6 @@
 A fast, self-hosted web interface for an [MPD](https://www.musicpd.org/)-based home music
 setup, written in Rust.
 
-What is still to come: [docs/ROADMAP.md](docs/ROADMAP.md).
-
 <p>
   <img src="docs/images/radios-favourites.png" alt="Radio favourites" width="240">
   <img src="docs/images/music-album.png" alt="An album with its tracks" width="240">
@@ -25,8 +23,7 @@ room volume through [cuemix-web](https://github.com/lejeanf/cuemix-web), automat
 signed updates, all in one static binary. Every screen is in the
 [user guide](docs/USER-GUIDE.md).
 
-It is built, tested, released and updated the way cuemix-web is. Home network only:
-Tonearm is not meant to face the internet (see [SECURITY.md](SECURITY.md)).
+Home network only: Tonearm is not meant to face the internet (see [SECURITY.md](SECURITY.md)).
 
 Tonearm is not affiliated with myMPD and copies no code from it. MPD itself is a separate
 program that Tonearm talks to over a local socket; Tonearm neither links nor ships it.
@@ -59,7 +56,7 @@ Rust 1.89 or newer; `make help` lists the targets. Requirements and commands:
 ## Releases
 
 Releases are signed with [minisign](https://jedisct1.github.io/minisign/); the public key
-is `deploy/minisign.pub`. How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
+is `deploy/minisign.pub`.
 
 ## Contributing and security
 
@@ -97,7 +94,6 @@ What the server sends to these services, and how to switch it off:
 
 ## Licence
 
-[MIT](LICENSE). Unless you state otherwise, any contribution you submit for inclusion is
-licensed the same way, without additional terms. The binary also contains third-party
+[MIT](LICENSE). Contributions are licensed the same way. The binary also contains third-party
 software under its own licences: [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), also
 attached to each release and served by the app (**Settings > Advanced > About**).
