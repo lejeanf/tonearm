@@ -514,7 +514,9 @@ by you or another program, is left alone and named instead of being written over
 whose tags changed since the list was shown is left alone and named. A file whose other tags
 could not all be kept is not written, and the reason names the tag ("rewriting it would lose
 a tag it holds (TSOP)"): this happens with MP3 tags in the old ID3v2.2 form, and with a tag
-that has no spare room left. A file that failed is exactly as before: each file is
+that has no spare room left. What a file holds beside its tags is kept as it is: the
+Lyrics3 block of an MP3, an ID3 tag in front of a FLAC. A cover stored among the comments of
+a FLAC is moved to a picture block of its own when the file is written. A file that failed is exactly as before: each file is
 rewritten as a copy, the copy is read back and compared (the new values, every other tag, the
 cover, the sound), and only then takes the place of the original. A written file is a new file
 on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames

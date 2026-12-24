@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tags & names writes four kinds of file it used to refuse.** An MP3 with a Lyrics3 block
+  ("rewriting it would change the sound"): the block is kept as it is. An MP3 whose year is
+  written twice in one tag ("its tags have a field that cannot be read"). A FLAC that starts
+  with an ID3 tag ("its layout cannot be rewritten"): that tag is kept as it is. A FLAC whose
+  cover sits among its comments ("rewriting it would lose a tag it holds (a picture)"): the
+  cover moves to a picture block of its own.
+
 ## [1.0.0] - 2026-12-23
 
 ### Changed
