@@ -1903,6 +1903,22 @@ MUTATIONS = [
         "    if tagged.kind == FileType::Wav\n        && forgiving\n",
     ),
     (
+        "a kept FLAC block hashed from the wrong start",
+        "lib|tidy::sound::tests::a_flac_block_that_is_kept_is_held_to_all_its_bytes",
+        "the first byte of",
+        "tidy/sound.rs",
+        "            _ => kept.push((kind, hashed(f, at + 4..at + 4 + len)?)),",
+        "            _ => kept.push((kind, hashed(f, at * 4..at + 4 + len)?)),",
+    ),
+    (
+        "a kept FLAC block hashed short of its end",
+        "lib|tidy::sound::tests::a_flac_block_that_is_kept_is_held_to_all_its_bytes",
+        "the last byte of",
+        "tidy/sound.rs",
+        "            _ => kept.push((kind, hashed(f, at + 4..at + 4 + len)?)),",
+        "            _ => kept.push((kind, hashed(f, at + 4..at - 4 + len)?)),",
+    ),
+    (
         "half a Lyrics3 block taken for a whole one",
         "lib|tidy::sound::tests::half_a_lyrics3_block_is_sound",
         "no beginning",
