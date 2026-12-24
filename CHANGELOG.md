@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-24
+
 ### Changed
 
 - **Tags can be fixed on a disk that is almost full.** A tag change may use the 2 GB that are
