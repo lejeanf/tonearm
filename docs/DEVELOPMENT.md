@@ -524,7 +524,10 @@ requires the failure it names and restores the file. A guard is a test of `tests
 another test file when written `file|test` (the tag writer's: `tag_merge|…`, `tag_paths|…`),
 or of the library when its name starts with `tidy::`. A mutation whose anchor is gone is a
 failure, not a pass. A bug that two checks prevent takes a tuple of anchors and one of
-replacements, so that both go at once. Add one for every new guard.
+replacements, so that both go at once. Add one for every new guard. Before any mutation the
+tests of the chosen mutations run on the clean tree: one that fails, or a name no test
+answers to, stops the run (`baseline is RED`); `scripts/test-prove-guards.sh` holds that
+with a stand-in for `cargo`.
 
 ```sh
 python3 scripts/prove-ui.py                # every interface mutation, on a clean tree
