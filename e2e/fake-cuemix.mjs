@@ -51,7 +51,7 @@ export async function startFakeCuemix(port = 0, { delay = 0 } = {}) {
     for (const s of sockets) s.write(data);
   };
   const power = () => {
-    const one = (c) => ({ on: c.db > -100, fading: null, plug: null, return_db: c.return_db });
+    const one = (c) => ({ on: c.db > -100, fading: c.fading ?? null, plug: null, return_db: c.return_db });
     return { event: "power", main: one(room.main), phones: one(room.phones) };
   };
   const setDb = (name, db) => {
@@ -59,9 +59,15 @@ export async function startFakeCuemix(port = 0, { delay = 0 } = {}) {
     send({ event: "changed", params: [{ param: name === "main" ? "main_vol" : "phones_vol", db }] });
     send(power());
   };
+  const fade = (name, db, fading) => {
+    room[name].fading = fading;
+    setDb(name, db);
+  };
   const command = (c) => {
     if (c.cmd === "set") {
-      setDb(c.param === "main_vol" ? "main" : "phones", c.db);
+      const name = c.param === "main_vol" ? "main" : "phones";
+      room[name].fading = null;
+      setDb(name, c.db);
     } else if (c.cmd === "power") {
       const ch = room[c.channel];
       if (c.on) {
@@ -160,6 +166,7 @@ export async function startFakeCuemix(port = 0, { delay = 0 } = {}) {
     url: `http://127.0.0.1:${server.address().port}`,
     room,
     command,
+    fade,
     received,
     refreshes,
     set refusal(message) {

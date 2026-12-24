@@ -32,6 +32,10 @@ pub struct RemovePreview {
     pub blocked: String,
     #[serde(default)]
     pub warning: String,
+    #[serde(default)]
+    pub other_copy: bool,
+    #[serde(default)]
+    pub request: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +80,8 @@ pub struct TrashItem {
     pub kind: TrashKind,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub album: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lidarr_waits: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
 }

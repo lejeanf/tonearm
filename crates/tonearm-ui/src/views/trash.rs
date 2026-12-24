@@ -11,10 +11,11 @@ use tonearm_proto::ratings::{
 };
 use tonearm_proto::tidy::{WorkStatus, plural};
 
-use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send, wait_for};
+use super::bin_table::{Columns, Job, Picked, Row, Table, confirmed, send, wait_for};
+use super::confirm::{Ask, ConfirmSheet};
 use crate::http;
 use crate::route::{Route, Section};
-use crate::ui::store;
+use crate::ui::{bump, store};
 use crate::ws::Conn;
 
 fn row(i: &TrashItem) -> Row {
@@ -32,6 +33,11 @@ fn row(i: &TrashItem) -> Row {
             (by, i.path.clone())
         }
     };
+    let under = if i.lidarr_waits {
+        format!("{under} \u{b7} Lidarr not told yet, trying again")
+    } else {
+        under
+    };
     Row {
         key: i.id.to_string(),
         title: i.title.clone(),
@@ -43,10 +49,9 @@ fn row(i: &TrashItem) -> Row {
 }
 
 fn what(items: &[TrashItem]) -> String {
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let albums = items.iter().filter(|i| i.kind == TrashKind::Album).count();
     let songs = items.len() - albums;
-    match (count(albums), count(songs)) {
+    match (albums, songs) {
         (0, s) => plural(s, "song"),
         (a, 0) => plural(a, "album"),
         (a, s) => format!("{} and {}", plural(a, "album"), plural(s, "song")),
@@ -56,12 +61,7 @@ fn what(items: &[TrashItem]) -> String {
 fn empty_text(l: &TrashList) -> String {
     let mut what = [
         (!l.items.is_empty()).then(|| what(&l.items)),
-        (!l.ghosts.is_empty()).then(|| {
-            plural(
-                u32::try_from(l.ghosts.len()).unwrap_or(u32::MAX),
-                "unlisted folder",
-            )
-        }),
+        (!l.ghosts.is_empty()).then(|| plural(l.ghosts.len(), "unlisted folder")),
     ]
     .into_iter()
     .flatten()
@@ -163,7 +163,7 @@ pub fn Trash() -> impl IntoView {
         ask.set(Some(Ask {
             text,
             button: "Delete for good",
-            url: "/api/trash/empty",
+            url: "/api/trash/empty".into(),
             body: None,
         }));
     };
@@ -225,7 +225,7 @@ pub fn Trash() -> impl IntoView {
             Some(Err(e)) => failed(e),
             Some(Ok(())) => page().into_any(),
         }}
-        <Confirm ask=ask rev=rev/>
+        <ConfirmSheet ask=ask go=confirmed(rev)/>
     }
 }
 
@@ -249,7 +249,7 @@ fn Unlisted(
                         let gone = Ask {
                             text: format!("Delete {} ({}) for good? This cannot be undone.", g.name, fmt_bytes(g.bytes)),
                             button: "Delete for good",
-                            url: "/api/trash/ghost/delete",
+                            url: "/api/trash/ghost/delete".into(),
                             body: Some(json!({ "name": g.name })),
                         };
                         view! {
@@ -289,6 +289,7 @@ mod tests {
             since_ms: 0,
             kind,
             album: "Al".into(),
+            lidarr_waits: false,
             path: format!("A/Al/0{id}.flac"),
         }
     }
@@ -342,6 +343,14 @@ mod tests {
         assert_eq!(
             (a.key.as_str(), a.under.as_str()),
             ("1", "Album \u{b7} 2 files")
+        );
+        let waits = row(&TrashItem {
+            lidarr_waits: true,
+            ..item(TrashKind::Album, 1)
+        });
+        assert_eq!(
+            waits.under,
+            "Album \u{b7} 2 files \u{b7} Lidarr not told yet, trying again"
         );
         let s = row(&item(TrashKind::Song, 2));
         assert_eq!(

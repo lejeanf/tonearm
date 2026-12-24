@@ -16,7 +16,7 @@ classify() {
 	docs/* | licenses/* | README.md | */README.md | CHANGELOG.md | CONTRIBUTING.md | SECURITY.md | LICENSE) ;;
 	crates/tonearm-ui/* | e2e/* | THIRD-PARTY-LICENSES.txt) web=true ;;
 	crates/tonearm/* | crates/tonearm-proto/* | Cargo.lock) server=true web=true ;;
-	Cargo.toml | deploy/minisign.pub | deploy/minisign-next.pub) server=true web=true release=true ;;
+	Cargo.toml | deploy/minisign.pub) server=true web=true release=true ;;
 	config.example.toml) server=true ;;
 	scripts/*release* | scripts/check-version.sh) release=true ;;
 	scripts/* | deploy/* | fuzz/* | Makefile | deny.toml | .gitleaks.toml | .private-ip-allowlist | .gitignore) ;;

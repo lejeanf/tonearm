@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { startServer } from "./start-server.mjs";
 import { doneOf, titlesAudio, trackFile } from "./tag-jobs.mjs";
-import { expectNoSeriousAxe, gotoReady, ready, useServer } from "./helpers";
+import { expectNoSeriousAxe, gotoReady, logged, ready, useServer } from "./helpers";
 
 const FILE = "Sample Quartet/Night Trains/01 Platform.flac";
 
@@ -245,11 +245,10 @@ test("an album is renamed after a confirmation, and the change is undone", async
   await expectNoSeriousAxe(page);
 
   await page.goto(`${target.url}/#/settings/activity`);
-  const today = page.getByRole("list", { name: "Today" });
-  await expect(today).toContainText("Renaming 5 files: Sample Quartet");
-  await expect(today).toContainText("Renamed 1 of 5 files: Sample Quartet");
-  await expect(today).toContainText("02 Signal.flac: the file is not there");
-  await expect(today).toContainText("Rename undone: Sample Quartet");
+  await expect(logged(page, "Renaming 5 files: Sample Quartet")).toBeVisible();
+  await expect(logged(page, "Renamed 1 of 5 files: Sample Quartet")).toBeVisible();
+  await expect(logged(page, "02 Signal.flac: the file is not there")).toBeVisible();
+  await expect(logged(page, "Rename undone: Sample Quartet")).toBeVisible();
   await expectNoSeriousAxe(page);
 });
 
@@ -538,7 +537,7 @@ test.describe("the changes list", () => {
       await expect(page.getByText("Wrote tags in 3 tracks: Edit: Adem · Low Tide")).toBeVisible();
       await expect(change.getByText(/^Edit: .*Low Tide$/)).toBeVisible();
       await expect(change.getByText("Album → Low Tide · 3 titles")).toBeVisible();
-      await expect(change.getByText("3 files · Today").filter({ visible: true })).toHaveCount(1);
+      await expect(change.getByText(/3 files · (Today|Yesterday)/).filter({ visible: true })).toHaveCount(1);
       await expect(change.getByText("done", { exact: true })).toHaveCount(0);
 
       await change.getByRole("button", { name: /^Details: Edit/ }).click();

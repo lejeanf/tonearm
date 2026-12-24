@@ -148,7 +148,9 @@ artist per track, with the album, album artist, year and genre above (a field ma
 is left alone unless you type in it). **Save** lists what will change before **Write tags**
 writes it into the files. A file that left the library or whose tags changed since you opened
 the editor is left alone and named; the others are written. The change is listed in **Tags & names > Changes** with **Undo**, and
-in the Activity log. A read-only library cannot be edited.
+in the Activity log. A read-only library cannot be edited. In MP3, WAV, AIFF, APE and WavPack
+files a track or disc number written with its total ("3/12") is one value: clearing the number
+clears the total too. Two genres in an ID3v2.3 tag are written "One/Two".
 
 With Lidarr set up (see **Requests** below), an album with gaps in its track numbers (only 3
 and 7, say), or with one track whose tags say there is more (a track number above 1, or an
@@ -514,7 +516,9 @@ by you or another program, is left alone and named instead of being written over
 whose tags changed since the list was shown is left alone and named. A file whose other tags
 could not all be kept is not written, and the reason names the tag ("rewriting it would lose
 a tag it holds (TSOP)"): this happens with MP3 tags in the old ID3v2.2 form, and with a tag
-that has no spare room left. A file that failed is exactly as before: each file is
+that has no spare room left. What a file holds beside its tags is kept as it is: the
+Lyrics3 block of an MP3, an ID3 tag in front of a FLAC. A cover stored among the comments of
+a FLAC is moved to a picture block of its own when the file is written. A file that failed is exactly as before: each file is
 rewritten as a copy, the copy is read back and compared (the new values, every other tag, the
 cover, the sound), and only then takes the place of the original. A written file is a new file
 on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames
@@ -621,8 +625,14 @@ folder. **Close** puts the list away.
 On an album page, tap **⋯**, then **Remove album from disk…**. Tonearm shows the number of
 files and their size before anything happens. **Move to trash** takes the album out of the
 library and marks it disliked; if Lidarr monitors it, a box (ticked) stops Lidarr from
-downloading it again. **Undo** in the message that follows, or **Restore** in [the
-trash](#the-trash), puts it all back.
+downloading it again, and an open request for it is closed. **Undo** in the message that
+follows, or **Restore** in [the trash](#the-trash), puts the album back.
+
+Lidarr keeps monitoring the album when another copy of it stays in your library, or when
+Tonearm cannot tell for sure which album it is in Lidarr; the page says so. If Lidarr does not
+answer, the album is removed anyway and Tonearm tells Lidarr later: until then its row in the
+trash says **Lidarr not told yet, trying again**. Setting aside every song of Lidarr's own copy
+in Duplicates stops it the same way.
 
 ### The trash
 
@@ -634,15 +644,17 @@ sees the share. The page says where it is. It is listed under **Music > Trash**.
 with where it goes back, its size and when it was trashed.
 
 - **Restore** puts one back where it was. An album comes back whole, with the rating it had
-  and Lidarr monitoring it again; a song comes back in Duplicates' **To review**. Tick several (Shift
+  and, if Tonearm had stopped it, Lidarr monitoring it again; a song comes back in Duplicates' **To review**. Tick several (Shift
   ticks a run) for **Restore N**: it runs on the server with the same progress card and
   **Stop** as Duplicates.
 - **Empty trash** deletes everything in it after a confirmation that says how many albums,
   songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
   undone. It works on a full disk. If the space does not come back, Tonearm says so: a snapshot
   on your storage, or another link to the same files, still holds it.
-- **Free space is kept.** Tonearm refuses tag changes and covers that would leave less than 2 GB
-  free on the music disk (a twentieth of a disk under 40 GB), and says so. New requests wait too:
+- **Free space is kept.** Tonearm refuses covers that would leave less than 2 GB free on the
+  music disk (a twentieth of a disk under 40 GB), and says so. A tag change takes no room once
+  it is done, so it still works on a disk that is almost full: it only needs room for a copy of
+  the file while it writes, and 64 MB more. New requests wait too:
   they stay in the list and start by themselves once 3 GB are free (7.5 % of a small disk). Lidarr can still download
   on its own what it already monitors.
 - **Not in the list** shows what the trash folder holds but does not list: put there by
@@ -668,6 +680,20 @@ The music folder must be writable by Tonearm.
 The **queue** shows what is playing, what comes next and a short history. Reorder with the
 arrows, remove a track with the cross, switch shuffle and repeat on or off, **Add to
 playlist** to keep it in a new or existing playlist, or **Clear** to empty it.
+
+**Keep playing.** When your queue is about to end, Tonearm adds songs from your own library that
+go with it: the same genre, the same artist or the same years, never something you dislike. They
+are listed in grey under **Keep playing**, each with the reason it was picked, and the full player
+shows the reason too. Songs you add always play before them. Move one up among your own songs to
+keep it, or remove it with the cross and it is not offered again for this queue. **Not this
+time** takes them away and lets the music stop at the end of this queue; the switch turns the
+feature off for good (it is in Settings > Playback as well). Both can be undone for a few
+seconds.
+
+Nothing is added while repeat is on, after a radio station, to a queue an automation started,
+while the monitors and headphones are off, or when nobody has used Tonearm for 3 hours. The
+line under the heading says which one applies. With shuffle on, songs are added once your whole
+queue has been played. The songs come from your library alone and nothing is sent anywhere.
 
 ![The player](images/player.png)
 
@@ -734,8 +760,10 @@ a level meter, a dial and an on/off button. Volume and power go through
 [cuemix-web](https://github.com/lejeanf/cuemix-web), so the dials also follow changes made
 on its own screen (and the other way round). Turn a dial to set the level; **On** and **Off**
 fade, and the monitors go through their speaker-plug sequence. When a channel is off, turning
-its dial chooses the level its next **On** fades back to. An off channel is grey and keeps
-showing that level; it does not fall with the fade. Changes apply immediately; there are no
+its dial chooses the level its next **On** fades back to. The dial and its number follow a
+fade as it runs; once the channel is off the dial turns grey at the level it comes back to, and the box reads
+**Off** and "returns to" that level.
+Turning a dial during a fade sets the level and ends the fade. Changes apply immediately; there are no
 Save buttons.
 A speaker plug switched at the wall shows on the **On** button within about 30 seconds, or at
 once when you come back to the page (with a cuemix-web newer than 0.10.0).
@@ -773,7 +801,8 @@ cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Acti
 and About. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
-  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
+  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums**,
+  **Keep playing** (on by default, see [Queue and player](#queue-and-player)) and
   **Show headphones** (with cuemix-web or a second sound card). The server keeps your choices
   and puts them back on MPD after a restart of either one. With **Gapless albums** on (the default) there is no fade between
   two tracks of the same album played in order, so a live record or a continuous mix runs on

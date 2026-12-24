@@ -526,6 +526,10 @@ impl Index {
         Some((al, &al.tracks[j]))
     }
 
+    pub fn place(&self, uri: &str) -> Option<(usize, usize)> {
+        self.lookup.track.get(uri).copied()
+    }
+
     pub fn without(&self, hidden: &std::collections::HashSet<String>) -> Index {
         let albums: Vec<Album> = self
             .albums

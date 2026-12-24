@@ -8,7 +8,7 @@ before a large change.
 - Changes to the MPD protocol parser (`crates/tonearm/src/mpd/`) are fuzzed by CI for a
   minute per target; run the targets locally for longer when you change parsing
   (`fuzz/README.md`). A crash found by fuzzing gets a unit test with its input.
-- Keep it small and clear. Comments explain why, not what.
+- Keep it small and clear. No code comments: how code works is written in `docs/`.
 - Interface changes follow [docs/DESIGN-GUIDELINES.md](docs/DESIGN-GUIDELINES.md); how the
   code fits together is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Examples, docs and tests use only documentation addresses (`192.0.2.x`) and placeholder

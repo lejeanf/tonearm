@@ -132,6 +132,7 @@ pub struct Duplicates {
     trash: Arc<Bin>,
     bell: crate::fixes::Bell,
     activity: Option<crate::engine::Handle>,
+    lidarr: std::sync::OnceLock<crate::lidarr::Lidarr>,
 }
 
 fn id_of(paths: &[String]) -> String {
@@ -193,6 +194,7 @@ impl Duplicates {
             state_dir: cfg.state_dir,
             mpd: cfg.mpd,
             activity: cfg.activity,
+            lidarr: std::sync::OnceLock::new(),
             detected: Mutex::new(None),
             check: Mutex::new(Check::default()),
             hidden: Mutex::new(None),
@@ -816,6 +818,7 @@ impl Duplicates {
             self.trash.stepped(p, p, r);
         }
         let keepers = spares(&groups);
+        let mut moved = Vec::new();
         for p in aside {
             if self.trash.stop_asked(p) {
                 break;
@@ -833,12 +836,22 @@ impl Duplicates {
                 }
             };
             let gave_up = r == Err(FileError::NoAnswer);
+            if r.is_ok() {
+                moved.push(p.clone());
+            }
             self.trash.stepped(p, p, r.map(|()| true));
             if gave_up {
                 break;
             }
         }
+        if let Some(lidarr) = self.lidarr.get() {
+            lidarr.copies_left(moved);
+        }
         Ok(())
+    }
+
+    pub fn use_lidarr(&self, lidarr: crate::lidarr::Lidarr) {
+        let _ = self.lidarr.set(lidarr);
     }
 
     fn move_spare(&self, path: &str, keeper: &str) -> Result<(), FileError> {
@@ -1784,6 +1797,8 @@ mod tests {
             let me = d.clone();
             let mut run =
                 Box::pin(async move { me.run(&[], &paths(&["b/1.mp3", "c/1.mp3"])).await });
+            let (open, gate) = std::sync::mpsc::channel::<()>();
+            drop(tokio::task::spawn_blocking(move || gate.recv()));
             let first =
                 std::future::poll_fn(|cx| std::task::Poll::Ready(run.as_mut().poll(cx))).await;
             assert!(first.is_pending(), "looking at the groups first");
@@ -1793,6 +1808,7 @@ mod tests {
                 let _ = started.send(());
                 held.recv()
             }));
+            drop(open);
             running.await.unwrap();
             let run = tokio::spawn(run);
             tokio::time::pause();

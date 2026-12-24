@@ -10,6 +10,7 @@ pub struct Plan {
     pub units: Vec<String>,
     pub files: u32,
     pub bytes: u64,
+    pub own: Vec<String>,
 }
 
 fn file_of(root: &Path, uri: &str) -> Result<String, String> {
@@ -66,6 +67,7 @@ fn whole_folder(root: &Path, index: &Index, album: &Album, own: &BTreeSet<String
         units: vec![dir.to_owned()],
         files: u32::try_from(all.len()).unwrap_or(u32::MAX),
         bytes: all.iter().map(|f| f.1).sum(),
+        own: own.iter().cloned().collect(),
     })
 }
 
@@ -87,6 +89,7 @@ pub fn plan(root: &Path, index: &Index, album: &Album) -> Result<Plan, String> {
     Ok(Plan {
         files: u32::try_from(own.len()).unwrap_or(u32::MAX),
         bytes: own.iter().map(|f| size(root, f)).sum(),
+        own: own.iter().cloned().collect(),
         units: own.into_iter().collect(),
     })
 }

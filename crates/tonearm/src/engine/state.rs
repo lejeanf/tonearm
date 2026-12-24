@@ -24,6 +24,7 @@ pub struct Mirror {
     pub queue: Queue,
     pub mpd: MpdState,
     pub audio: Audio,
+    pub has_next: bool,
     elapsed_at: Instant,
 }
 
@@ -34,6 +35,7 @@ impl Mirror {
             queue: Queue::default(),
             mpd: MpdState::default(),
             audio: Audio::default(),
+            has_next: false,
             elapsed_at: now,
         }
     }
@@ -129,6 +131,7 @@ impl Mirror {
         now: Instant,
     ) -> Option<Player> {
         let playing_or_paused = status.state != PlayState::Stop;
+        self.has_next = status.next_song.is_some();
         let new = Player {
             state: status.state,
             current,
@@ -216,6 +219,7 @@ mod tests {
             playlist_length: len,
             song: None,
             song_id: None,
+            next_song: None,
             elapsed_ms: None,
             duration_ms: None,
             audio: None,

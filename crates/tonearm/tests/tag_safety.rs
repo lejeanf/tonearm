@@ -335,7 +335,6 @@ fn wrong_bytes(kinds: &[Kind], holds: Verdict) {
 }
 
 #[test]
-#[ignore = "defect: text named .mp3 or .wv is refused as a layout that cannot be rewritten"]
 fn what_is_not_audio_is_called_that() {
     for name in ["a.mp3", "a.wv"] {
         let folder = Folder::new("junk");
@@ -349,7 +348,6 @@ fn what_is_not_audio_is_called_that() {
 }
 
 #[test]
-#[ignore = "defect: a FLAC that starts with an ID3v2 tag cannot be written (Unsaved)"]
 fn a_flac_that_starts_with_an_id3_tag_is_written() {
     let lead = audio::id3v2(4, &audio::frame(4, "TIT2", &audio::latin("before fLaC")));
     let bytes = [lead, Kind::Flac.bytes()].concat();
@@ -409,7 +407,6 @@ fn a_file_with_wrong_bytes_is_never_made_worse() {
 }
 
 #[test]
-#[ignore = "defect: an M4A atom with an unknown name or a flag that is not 0 or 1 is written back in another width or as 1, and an APE item loses flag bits that mean nothing, in a write reported as done: 5 of 2400 seeded cases"]
 fn an_m4a_or_ape_file_with_wrong_bytes_is_never_made_worse() {
     let kinds: Vec<Kind> = EVERY.into_iter().filter(|k| holds_odd_items(*k)).collect();
     wrong_bytes(&kinds, kept_but_the_title);
@@ -627,7 +624,6 @@ fn broken_id3_tags_on_an_mp3_are_read_and_written() {
 }
 
 #[test]
-#[ignore = "defect: ID3 repairs exist for MP3 only, WAV and AIFF are refused or misread"]
 fn broken_id3_tags_in_wav_and_aiff_are_read_and_written() {
     let mut failures = Vec::new();
     for (name, tag) in defects() {
@@ -1017,6 +1013,7 @@ fn every_way_of_failing_has_its_own_words() {
         FileError::ReadOnlyFolder,
         FileError::DeniedFolder,
         FileError::LowSpace,
+        FileError::NoRoom,
         FileError::Changed,
         FileError::Replanned,
         FileError::TooLarge,
@@ -1053,6 +1050,7 @@ fn every_way_of_failing_has_its_own_words() {
             &FileError::ReadOnlyFolder,
             &FileError::DeniedFolder,
             &FileError::LowSpace,
+            &FileError::NoRoom,
             &FileError::Full,
             &FileError::NoAnswer,
             &FileError::Unconfirmed,

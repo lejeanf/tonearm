@@ -1,6 +1,3 @@
-//! Space toggles playback even when a button has focus (see `ours` for what is left alone),
-//! and a mouse or finger leaves no focus ring behind (docs/ARCHITECTURE.md).
-
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use leptos::ev;
@@ -16,13 +13,10 @@ const OWN_SPACE: &str = "input,textarea,select,dialog,[contenteditable]:not([con
 
 static KEYBOARD: AtomicBool = AtomicBool::new(false);
 
-/// Whether a key, not a pointer, was used last.
 pub fn keyboard() -> bool {
     KEYBOARD.load(Ordering::Relaxed)
 }
 
-/// Takes the focus off a button or link a pointer pressed: the next key press would draw a
-/// ring around it. Inside a dialog the focus stays on the dialog, so Escape still reaches it.
 pub fn release_focus(within: &Element) {
     let Some(active) = document().active_element() else {
         return;
@@ -61,12 +55,10 @@ fn ours(e: &KeyboardEvent) -> bool {
 }
 
 pub fn install(conn: Conn) {
-    // Handles dropped on purpose: the listeners live as long as the page.
     let _ = window_event_listener(ev::pointerdown, |_| {
         KEYBOARD.store(false, Ordering::Relaxed)
     });
     let _ = window_event_listener(ev::click, |e: MouseEvent| {
-        // A click made with the keyboard has no detail.
         if e.detail() > 0
             && let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok())
             && let Ok(Some(pressed)) = el.closest("button,a,summary")
@@ -79,13 +71,11 @@ pub fn install(conn: Conn) {
         if !ours(&e) {
             return;
         }
-        // Otherwise the focused button is pressed and the page scrolls.
         e.prevent_default();
         if !e.repeat() {
             conn.command(Command::Toggle, None);
         }
     });
-    // Firefox presses a focused button on Space release, whatever keydown did.
     let _ = window_event_listener(ev::keyup, move |e: KeyboardEvent| {
         if ours(&e) {
             e.prevent_default();

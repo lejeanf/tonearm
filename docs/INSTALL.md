@@ -18,7 +18,9 @@ sudo bash install.sh
 The installer downloads the latest release and checks its minisign signature against the
 release key it carries, then asks its questions. To check the installer itself first, also
 download `install.sh.minisig` and run
-`minisign -V -P RWSR+fqD+64ZmpAjIYJYMONY/5OlxtCdL6uAU9JF4d+96H9R1QERvJIK -m install.sh`.
+`minisign -V -P RWTmSb9uIv7Vg6GoIvj9T44agNzDqOwfG2Z5H35zZgQGRDGb/y+KcTyG -m install.sh`.
+
+From a checkout, with your own build: `sudo deploy/linux-setup.sh --binary ./tonearm`.
 
 ## The questions
 
@@ -65,6 +67,23 @@ with no questions and no change to your settings:
 sudo tonearm-install --upgrade
 ```
 
+**Settings > Updates** checks the releases of `lejeanf/tonearm` on GitHub (daily by default;
+6 h, 12 h, daily or weekly), lists them with their notes, and installs or rolls back.
+Automatic installs are off by default and only take the newest stable release; pre-releases
+are shown only when asked for and installed by hand. With the admin token on, only a paired
+device can check, install or roll back. A release that does not come up healthy is rolled
+back, and the page says why. When the page says the helper units are missing, run the
+installer again. To check them:
+
+```sh
+systemctl status tonearm-update.path     # active (waiting)
+journalctl -u tonearm-update -n 50       # the last install or rollback
+cat /var/lib/tonearm/update-status.json
+```
+
+If the interface does not come up, as root: `cp /var/lib/tonearm-update/tonearm.previous
+/usr/local/bin/tonearm && systemctl restart tonearm`.
+
 ## Without questions
 
 `--yes` takes everything from environment variables, or from a file given with `--env`.
@@ -83,12 +102,18 @@ read, and delete it afterwards. `--dry-run` shows what would happen.
 
 | Path | What |
 |---|---|
+| `/usr/local/bin/tonearm` | The binary (root, 0755) |
 | `/etc/tonearm/config.toml` | Server settings (root:tonearm, 0640) |
-| `/var/lib/tonearm/` | Settings changed in the app, keys (`secrets.json`, 0600), caches |
-| `/etc/mpd.conf` | MPD's settings when the installer set it up (the original is kept as `mpd.conf.dpkg-orig-tonearm`) |
-| `/etc/tonearm/mpd_password` | The generated MPD password (root, 0600) |
-| `/usr/local/sbin/tonearm-install` | The installer, for later runs |
-| `/etc/systemd/system/tonearm*` | The service, its drop-ins and the two root helpers |
+| `/etc/tonearm/cover-sources/` | Optional, made by you: [custom cover sources](ARCHITECTURE.md#custom-cover-sources), read at start (root:tonearm, 0750; files 0640) |
+| `/var/lib/tonearm/` | Settings changed in the app, keys (`secrets.json`, 0600), the Activity log, favourites, caches (tonearm, 0700) |
+| `/var/lib/tonearm-update/` | The kept binary `tonearm.previous` and its version (root, 0700) |
+| `/etc/mpd.conf` | MPD's settings when the installer set it up (root:tonearm, 0640; the original is kept as `mpd.conf.dpkg-orig-tonearm`) |
+| `/etc/tonearm/mpd_password` | The generated MPD password (root, 0600), given to the service as the credential `mpd_password` |
+| `/var/lib/mpd/` | MPD's database, playlists, state and sticker file (mpd:audio, 0750) |
+| `/run/tonearm-mpd/socket` | MPD's control socket (directory `mpd:tonearm`, 0750) |
+| `/usr/local/sbin/tonearm-install`, `/usr/local/lib/tonearm/` | The installer, for later runs |
+| `/etc/systemd/system/tonearm*` | The service, its drop-ins and the root helpers |
+| `/etc/systemd/system/mpd.service.d/` | MPD's hardening, socket directory and music folder; Settings rewrites the folder's |
 
 How Settings changes root-owned files:
 [ARCHITECTURE.md](ARCHITECTURE.md#host-helper).

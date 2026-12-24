@@ -2,14 +2,14 @@ use leptos::prelude::*;
 use tonearm_proto::{METER_SILENCE, RoomFade, RoomLevel, RoomMeters, RoomState, setting};
 
 use crate::perf;
+use crate::ui::fmt_db;
 use crate::ws::Conn;
 
-pub fn shown_db(level: &RoomLevel, prev: i32) -> i32 {
-    match (level.fading, level.on) {
-        (Some(RoomFade::Out), _) => level.return_db.unwrap_or(prev),
-        (None, false) => level.return_db.unwrap_or(level.db),
-        (Some(RoomFade::In), _) => level.return_db.unwrap_or_else(|| prev.max(level.db)),
-        (None, true) => level.db,
+pub fn shown_db(level: &RoomLevel) -> i32 {
+    if greyed(level) {
+        level.return_db.unwrap_or(level.db)
+    } else {
+        level.db
     }
 }
 
@@ -22,11 +22,15 @@ pub fn intent(level: &RoomLevel) -> bool {
 }
 
 pub fn greyed(level: &RoomLevel) -> bool {
-    !intent(level)
+    level.fading.is_none() && !level.on
+}
+
+pub fn returns_to(greyed: bool, db: i32) -> Option<String> {
+    (greyed && db > FLOOR_DB).then(|| format!("returns to {}", fmt_db(db)))
 }
 
 pub fn drag_sets_return_level(level: &RoomLevel) -> bool {
-    !intent(level)
+    greyed(level)
 }
 
 pub fn status(room: &RoomState) -> String {
@@ -51,6 +55,8 @@ pub fn status_short(room: &RoomState) -> &'static str {
         "Not reachable"
     }
 }
+
+const FLOOR_DB: i32 = -100;
 
 const EVERY_MS: f64 = 60.0;
 
@@ -346,47 +352,48 @@ mod tests {
     #[test]
     fn an_off_channel_shows_and_drags_its_return_level() {
         let off = level(-100, false, None, Some(-24));
-        assert_eq!(shown_db(&off, -100), -24);
+        assert_eq!(shown_db(&off), -24);
         assert!(drag_sets_return_level(&off));
         assert!(!intent(&off));
         assert!(greyed(&off));
-        assert_eq!(shown_db(&level(-100, false, None, None), -18), -100);
+        assert_eq!(shown_db(&level(-100, false, None, None)), -100);
         let on = level(-18, true, None, None);
-        assert_eq!(shown_db(&on, -100), -18);
+        assert_eq!(shown_db(&on), -18);
         assert!(!drag_sets_return_level(&on));
         assert!(intent(&on));
         assert!(!greyed(&on));
     }
 
     #[test]
-    fn a_fade_out_shows_the_return_level_and_is_already_grey() {
-        for live in [-18, -40, -90] {
-            let out = level(live, true, Some(RoomFade::Out), Some(-18));
-            assert_eq!(shown_db(&out, -18), -18, "{live}");
-            assert!(!intent(&out));
-            assert!(greyed(&out));
-            assert!(drag_sets_return_level(&out));
-        }
-        let out = level(-40, true, Some(RoomFade::Out), None);
-        assert_eq!(shown_db(&out, -18), -18);
+    fn only_an_off_channel_with_a_level_says_what_it_returns_to() {
+        assert_eq!(
+            returns_to(true, -18),
+            Some("returns to \u{2212}18 dB".to_owned())
+        );
+        assert_eq!(returns_to(false, -18), None);
+        assert_eq!(returns_to(true, -100), None);
     }
 
     #[test]
-    fn a_fade_in_rises_to_the_level_it_returns_to_without_a_dip() {
-        let into = level(-60, false, Some(RoomFade::In), None);
-        assert!(intent(&into));
-        assert!(!greyed(&into));
-        assert!(!drag_sets_return_level(&into));
-        assert_eq!(shown_db(&into, -18), -18);
-        assert_eq!(
-            shown_db(&level(-12, true, Some(RoomFade::In), None), -18),
-            -12
-        );
-        assert_eq!(shown_db(&into, -100), -60);
-        assert_eq!(
-            shown_db(&level(-60, false, Some(RoomFade::In), Some(-24)), -100),
-            -24
-        );
+    fn a_fade_out_shows_the_live_level_and_greys_only_once_off() {
+        for (live, on) in [(-18, true), (-40, true), (-99, true), (-100, false)] {
+            let out = level(live, on, Some(RoomFade::Out), Some(-18));
+            assert_eq!(shown_db(&out), live);
+            assert!(!intent(&out), "{live}");
+            assert!(!greyed(&out), "grey during a fade at {live}");
+            assert!(!drag_sets_return_level(&out), "{live}");
+        }
+    }
+
+    #[test]
+    fn a_fade_in_shows_the_live_level_from_the_bottom() {
+        for (live, on) in [(-100, false), (-60, true), (-18, true)] {
+            let into = level(live, on, Some(RoomFade::In), Some(-18));
+            assert_eq!(shown_db(&into), live);
+            assert!(intent(&into), "{live}");
+            assert!(!greyed(&into), "{live}");
+            assert!(!drag_sets_return_level(&into), "{live}");
+        }
     }
 
     #[test]

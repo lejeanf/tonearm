@@ -93,7 +93,7 @@ impl Mock {
             "artist": self.artist(),
             "statistics": {"trackFileCount": a.files, "trackCount": a.total,
                            "totalTrackCount": a.total, "sizeOnDisk": 1, "percentOfTracks": 0.0},
-            "images": [], "releases": [{"id": 1, "title": a.title}]
+            "images": [], "releases": [{"id": 1, "foreignReleaseId": format!("5{}", &a.mbid[1..]), "title": a.title}]
         })
     }
 

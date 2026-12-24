@@ -38,12 +38,12 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
         })
     });
     let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
-    let value = RwSignal::new(room::shown_db(&level.get_untracked(), -100));
+    let value = RwSignal::new(room::shown_db(&level.get_untracked()));
     let hold = room::Hold::new();
     Effect::new(move |_| {
         let l = level.get();
         if !hold.held() {
-            value.set(room::shown_db(&l, value.get_untracked()));
+            value.set(room::shown_db(&l));
         }
     });
     let send = move |db: i32| {
@@ -64,7 +64,7 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
     let grey = Memo::new(move |_| room::greyed(&level.get()));
     let first = if channel == RoomChannel::Main { 0 } else { 2 };
     view! {
-        <div class="lvl" class:off=move || grey.get()>
+        <div class="lvl room" class:off=move || grey.get()>
             <Knob
                 value=value
                 label=name
@@ -79,10 +79,16 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
                 })
             />
             <Meter first=first/>
-            <div class="dbv">{move || fmt_db(value.get())}</div>
+            <div class="dbv">
+                {move || if grey.get() { "Off".to_owned() } else { fmt_db(value.get()) }}
+            </div>
             <div class="lbl">{name}</div>
+            <div class="ret" aria-live="polite">
+                {move || room::returns_to(grey.get(), value.get())}
+            </div>
             <button
                 class="onoff"
+                class:quiet=move || !on.get()
                 type="button"
                 disabled=move || !connected.get()
                 aria-label=move || format!("{}: {name} power", if on.get() { "On" } else { "Off" })

@@ -8,6 +8,89 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+
+- **Tags can be fixed on a disk that is almost full.** A tag change may use the 2 GB that are
+  kept free: it needs room for a copy of the file while it writes, and 64 MB more. Covers and
+  downloads keep the 2 GB as before.
+- **Characters nobody can see are left out of tags and names.** Zero-width spaces and marks
+  that change the direction of text are taken out of what you type in the tag editor, of what
+  MusicBrainz suggests and of the file and folder names Tonearm makes. Joiners that Persian,
+  Indic scripts or emoji need stay.
+
+### Fixed
+
+- **Tags & names writes more files it used to refuse.** An MP3, WAV or AIFF whose year is not
+  one year ("2007/2008", "unknown"): that year stays as it is until you change it. An MP3
+  whose tag has an extended header. A WAV or AIFF whose tag has text without a byte order
+  mark or a comment without a language, as an MP3 already was. A track or disc number written
+  with its total ("3/12") can be cleared, and the total goes with it. Two genres in an
+  ID3v2.3 tag are written "One/Two", not "(One)Two".
+- **Tags that sit beside the usual place in an M4A are shown.** Such a file is still not
+  written.
+- **An M4A, APE or WavPack file is no longer changed in a way nobody asked for.** A number
+  under a name Tonearm does not know, a flag that is neither 0 nor 1 and APE flag bits were
+  written back differently in a change reported as done; such a file is now refused and left
+  as it is.
+- **Clearer reasons.** A file in a folder Tonearm may not enter is reported as "no
+  permission to read", not as a read-only library; text named `.mp3` or `.wv` is reported as
+  a file type that cannot be tagged, not as a layout that cannot be rewritten.
+- **A MusicBrainz value follows the rules of a typed one.** A suggested value with a line
+  break, another control character or more than 300 characters is not offered, and its album
+  is not fixed without you looking.
+
+- **Tags & names writes four kinds of file it used to refuse.** An MP3 with a Lyrics3 block
+  ("rewriting it would change the sound"): the block is kept as it is. An MP3 whose year is
+  written twice in one tag ("its tags have a field that cannot be read"). A FLAC that starts
+  with an ID3 tag ("its layout cannot be rewritten"): that tag is kept as it is. A FLAC whose
+  cover sits among its comments ("rewriting it would lose a tag it holds (a picture)"): the
+  cover moves to a picture block of its own.
+- **Keep playing: a suggested song you queue yourself plays once.** It takes its place among your
+  songs and leaves the suggestions. It stayed in both before.
+
+## [1.0.0] - 2026-12-23
+
+### Changed
+
+- **Updates: signed with the new release key only.** Releases from `1.0.0` on are signed with the
+  new Tonearm release key, and the old key is no longer trusted, for any version. A server on
+  `0.1.13` or later updates as usual; one still on `0.1.12` or older installs `1.0.0` with
+  `sudo deploy/linux-setup.sh --version v1.0.0` from a checkout. The updater reads only the key
+  built into it; the installer removes the old copy in `/etc/tonearm/minisign.pub`.
+
+## [0.1.15] - 2026-12-23
+
+### Fixed
+
+- **Keep playing with shuffle.** Switching it off, or **Not this time**, also takes out a suggestion that
+  had moved to the top of the queue after you removed your own song.
+- **Keep playing: the music goes on** when a song ends, or you tap **Next**, at the very moment the
+  next ones are added. It stopped there before.
+
+## [0.1.14] - 2026-12-23
+
+### Added
+
+- **Keep playing.** When your queue is about to end, songs from your own library follow: close in
+  genre, artist or year, never one you dislike, each with the reason it was picked. Your own songs
+  always play first. **Not this time** lets the music stop after this queue, and Settings >
+  Playback turns it off. It is on by default, so an automation that waits for the music to stop
+  runs later than before.
+
+### Changed
+
+- **Counts of a thousand or more are grouped** everywhere they are said with a word, for example
+  "1,500 stations" in the import preview and "1,500 songs" in the trash.
+- **Room dials follow a fade.** The dial and its number sweep with the level and turn grey only
+  once the channel is off, as in CueDesk; an off channel reads **Off** and the level it returns
+  to. Turning a dial during a fade sets the level and ends the fade.
+- **A removed album stays removed.** Lidarr stops monitoring it even when it does not answer at
+  that moment: the files move at once and Tonearm tells Lidarr later, also after a restart. The
+  album is matched by its files or release id instead of its name, an open request for it is
+  closed, and Lidarr keeps monitoring it when another copy stays. Setting aside Lidarr's whole
+  copy in Duplicates stops it too. Restore turns monitoring on again only if Tonearm turned it
+  off.
+
 ## [0.1.13] - 2026-12-23
 
 ### Added

@@ -56,6 +56,23 @@ impl Client {
         model::parse(&body).map_err(|_| LidarrError::NotLidarr)
     }
 
+    pub async fn get_if_there<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<Option<T>, LidarrError> {
+        let (status, body) =
+            tokio::time::timeout(self.timeout, self.ask("GET", path, None, MAX_RESPONSE))
+                .await
+                .map_err(|_| LidarrError::Slow)??;
+        if status == 404 && model::error_message(&body).is_some() {
+            return Ok(None);
+        }
+        let body = answered(status, body)?;
+        model::parse(&body)
+            .map(Some)
+            .map_err(|_| LidarrError::NotLidarr)
+    }
+
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, LidarrError> {
         self.call("GET", path, None, MAX_RESPONSE).await
     }
@@ -131,13 +148,33 @@ impl Client {
         body: Option<&[u8]>,
         max: usize,
     ) -> Result<Vec<u8>, LidarrError> {
+        let (status, bytes) = self.ask(method, path, body, max).await?;
+        answered(status, bytes)
+    }
+
+    async fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        max: usize,
+    ) -> Result<(u16, Vec<u8>), LidarrError> {
         let answer = self.api.send(method, path, body).await;
         let (status, response) = answer.map_err(|fault| self.fault(fault))?;
         let bytes = response
             .read(max, |_| {})
             .await
             .map_err(|e| LidarrError::Failed(format!("Lidarr: {e}")))?;
-        match status {
+        Ok((status, bytes))
+    }
+
+    fn unreachable(&self) -> LidarrError {
+        LidarrError::Unreachable(self.address.clone())
+    }
+}
+
+fn answered(status: u16, bytes: Vec<u8>) -> Result<Vec<u8>, LidarrError> {
+    match status {
             200..=299 => Ok(bytes),
             401 => Err(LidarrError::Unauthorized),
             403 => Err(LidarrError::Refused(403)),
@@ -161,11 +198,6 @@ impl Client {
                 )))
             }
         }
-    }
-
-    fn unreachable(&self) -> LidarrError {
-        LidarrError::Unreachable(self.address.clone())
-    }
 }
 
 pub fn object(v: &mut Value) -> Result<&mut Map<String, Value>, LidarrError> {

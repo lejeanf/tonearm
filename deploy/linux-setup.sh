@@ -2,8 +2,7 @@
 set -euo pipefail
 
 REPOSITORY="https://github.com/lejeanf/tonearm"
-RELEASE_KEY="RWSR+fqD+64ZmpAjIYJYMONY/5OlxtCdL6uAU9JF4d+96H9R1QERvJIK"
-RELEASE_KEY_NEXT="RWTmSb9uIv7Vg6GoIvj9T44agNzDqOwfG2Z5H35zZgQGRDGb/y+KcTyG"
+RELEASE_KEY="RWTmSb9uIv7Vg6GoIvj9T44agNzDqOwfG2Z5H35zZgQGRDGb/y+KcTyG"
 ARCH_TARGET="x86_64-unknown-linux-musl"
 
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
@@ -11,8 +10,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${SCRIPT_PATH:-.}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 UNIT_SRC="${SCRIPT_DIR}/tonearm.service"
 HELPER_UNITS=(tonearm-update.service tonearm-update.path tonearm-host.service tonearm-host.path tonearm-mixer.socket "tonearm-mixer@.service")
-PUBKEY_SRC="${SCRIPT_DIR}/minisign.pub"
-PUBKEY_DST="/etc/tonearm/minisign.pub"
+OLD_PUBKEY_FILE="/etc/tonearm/minisign.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
 
 SERVICE_USER="tonearm"
@@ -139,10 +137,6 @@ install_packages() {
   fi
 }
 
-major_zero() {
-  [[ "$1" =~ ^v?0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]
-}
-
 unprivileged() {
   local tool
   if tool="$(command -v setpriv)"; then
@@ -159,17 +153,8 @@ installed_version() {
   unprivileged timeout 10 "${BIN}" --version </dev/null 2>/dev/null | awk 'NR == 1 {print $2}'
 }
 
-installed_major_zero() {
-  [[ -e "${BIN}" ]] || return 0
-  local v
-  v="$(installed_version)" || return 1
-  major_zero "${v}"
-}
-
 release_keys_for() {
-  [[ -n "${RELEASE_KEY_NEXT}" ]] && printf '%s\n' "${RELEASE_KEY_NEXT}"
-  major_zero "$1" && installed_major_zero && printf '%s\n' "${RELEASE_KEY}"
-  return 0
+  printf '%s\n' "${RELEASE_KEY}"
 }
 
 verify_download() {
@@ -1138,9 +1123,7 @@ install_helpers() {
     if install_if_changed "${SCRIPT_DIR}/${unit}" "/etc/systemd/system/${unit}" 0644; then changed=1; fi
   done
   run install -d -m 0750 -o root -g "${SERVICE_USER}" "${CONF_DIR}"
-  if [[ -f "${PUBKEY_SRC}" ]]; then
-    install_if_changed "${PUBKEY_SRC}" "${PUBKEY_DST}" 0644 || true
-  fi
+  [[ ! -e "${OLD_PUBKEY_FILE}" ]] || run rm -f -- "${OLD_PUBKEY_FILE}"
   [[ "${changed}" -eq 0 ]] || run systemctl daemon-reload
   run systemctl enable --now tonearm-update.path tonearm-host.path tonearm-mixer.socket
 }

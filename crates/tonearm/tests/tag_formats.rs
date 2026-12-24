@@ -85,10 +85,15 @@ fn on_disk(kind: Kind, path: &Path) -> Result<Parts, String> {
 }
 
 fn apply(kind: Kind, path: &Path, edits: &Values) -> Result<(), String> {
+    apply_and(kind, path, edits, &[])
+}
+
+fn apply_and(kind: Kind, path: &Path, edits: &Values, also: &[&str]) -> Result<(), String> {
     let before = on_disk(kind, path)?;
     tags::write(path, edits).map_err(|e| format!("write: {e:?}"))?;
     let after = on_disk(kind, path)?;
-    let named: Vec<&str> = edits.iter().map(|e| key(kind, e.0)).collect();
+    let mut named: Vec<&str> = edits.iter().map(|e| key(kind, e.0)).collect();
+    named.extend(also);
     for (field, new) in edits {
         let held = after.of(key(kind, *field));
         if held != *new {
@@ -100,7 +105,6 @@ fn apply(kind: Kind, path: &Path, edits: &Values) -> Result<(), String> {
     if back != *edits {
         return Err(format!("read back {back:?}, not {edits:?}"));
     }
-    let mut named = named;
     if before.of("/moov/udta/meta/hdlr").is_empty() {
         named.push("/moov/udta/meta/hdlr");
     }
@@ -371,14 +375,22 @@ fn the_format_is_taken_from_the_content_not_the_name() {
 }
 
 #[test]
-#[ignore = "defect: a track or disc number beside a total cannot be cleared (NotBack)"]
 fn a_number_beside_a_total_can_be_cleared() {
     let mut failures = Vec::new();
     for kind in EVERY {
         for field in [Field::Track, Field::Disc] {
             let (folder, path) = folder_of(kind, &kind.bytes());
-            if let Err(why) = apply(kind, &path, &emptied(&[field])) {
+            let total = format!("{}:total", key(kind, field));
+            let one_value = matches!(
+                kind,
+                Kind::Mp3V23 | Kind::Mp3V24 | Kind::Wav | Kind::Aiff | Kind::Ape | Kind::WavPack
+            );
+            let also: &[&str] = if one_value { &[&total] } else { &[] };
+            if let Err(why) = apply_and(kind, &path, &emptied(&[field]), also) {
                 failures.push(format!("{kind:?} {field:?}: {why}"));
+            }
+            if one_value && !on_disk(kind, &path).expect("tags").of(&total).is_empty() {
+                failures.push(format!("{kind:?} {field:?}: a total is left alone"));
             }
             assert_eq!(folder.names(), [kind.file()], "{kind:?}");
         }
@@ -387,13 +399,19 @@ fn a_number_beside_a_total_can_be_cleared() {
 }
 
 #[test]
-#[ignore = "defect: two genres become the text (One)Two in ID3v2.3"]
 fn several_genres_stay_several_in_every_format() {
     let mut failures = Vec::new();
     for kind in EVERY {
         let (_folder, path) = folder_of(kind, &kind.bytes());
         let edits = vec![(Field::Genre, vec!["One".to_owned(), "Two".to_owned()])];
-        if let Err(why) = apply(kind, &path, &edits) {
+        if matches!(kind, Kind::Mp3V23 | Kind::Wav | Kind::Aiff) {
+            tags::write(&path, &edits).expect("write");
+            let genre = key(kind, Field::Genre);
+            let held = on_disk(kind, &path).expect("tags").of(genre);
+            if held != ["One/Two"] {
+                failures.push(format!("{kind:?}: ID3v2.3 holds {held:?}"));
+            }
+        } else if let Err(why) = apply(kind, &path, &edits) {
             failures.push(format!("{kind:?}: {why}"));
         }
     }

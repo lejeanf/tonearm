@@ -1,8 +1,3 @@
-//! The heart and ban of a track or an album.
-//!
-//! `HERE` gives each chunk its own copy of this code. Code that two chunks share is downloaded
-//! by every tab (docs/ARCHITECTURE.md, "How to add a lazy screen").
-
 use leptos::prelude::*;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::{Command, Rating};
@@ -10,12 +5,9 @@ use tonearm_proto::{Command, Rating};
 use crate::ui::{Ic, store};
 use crate::ws::Conn;
 
-/// Album pages and the player, which already share the track list.
 pub const IN_MUSIC: u8 = 0;
 pub const IN_LISTS: u8 = 1;
 
-/// The item's own rating (a track does not show its album's here), read from the lines of
-/// `ServerMsg::Ratings`.
 fn rating_of<const HERE: u8>(conn: Conn, item: &LibItem) -> Option<Rating> {
     let album;
     let key = match item {
@@ -36,8 +28,6 @@ fn rating_of<const HERE: u8>(conn: Conn, item: &LibItem) -> Option<Rating> {
     })
 }
 
-/// One of the two buttons; tapping the lit one clears the rating. `class` is `ib` or `tg`.
-/// A stream has no rating, so no button.
 pub fn rate_button<const HERE: u8>(
     conn: Conn,
     item: LibItem,

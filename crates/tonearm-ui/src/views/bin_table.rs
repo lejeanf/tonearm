@@ -6,9 +6,10 @@ use tonearm_proto::JobOf;
 use tonearm_proto::duplicates::{DupDone, fmt_bytes};
 use tonearm_proto::tidy::{WorkStatus, grouped, plural};
 
+use super::confirm::Ask;
 use super::job_card::JobCard;
 use crate::http;
-use crate::ui::{Sheet, Store, store};
+use crate::ui::{Store, bump, store};
 use crate::ws::Conn;
 
 pub(super) fn wait_for(job: &WorkStatus) -> String {
@@ -17,10 +18,6 @@ pub(super) fn wait_for(job: &WorkStatus) -> String {
     } else {
         String::new()
     }
-}
-
-pub(super) fn bump(s: RwSignal<u32>) {
-    s.try_update(|t| *t = t.wrapping_add(1));
 }
 
 pub(super) fn when(ms: u64) -> String {
@@ -80,15 +77,7 @@ impl Picked {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Ask {
-    pub(super) text: String,
-    pub(super) button: &'static str,
-    pub(super) url: &'static str,
-    pub(super) body: Option<Value>,
-}
-
-async fn write(st: Store, url: &'static str, body: &Option<Value>) -> bool {
+async fn write(st: Store, url: &str, body: &Option<Value>) -> bool {
     let r = match body {
         Some(b) => http::post(url, b).await,
         None => http::post_empty(url).await,
@@ -100,7 +89,7 @@ async fn write(st: Store, url: &'static str, body: &Option<Value>) -> bool {
             {
                 st.flash(&format!(
                     "{} not done: {first}",
-                    plural(u32::try_from(d.failed.len()).unwrap_or(u32::MAX), "file")
+                    plural(d.failed.len(), "file")
                 ));
             }
             true
@@ -118,6 +107,16 @@ pub(super) fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() +
         write(st, url, &body).await;
         then();
     });
+}
+
+pub(super) fn confirmed(rev: RwSignal<u32>) -> Callback<Ask> {
+    let st = store();
+    Callback::new(move |a: Ask| {
+        spawn_local(async move {
+            write(st, &a.url, &a.body).await;
+            bump(rev);
+        });
+    })
 }
 
 #[component]
@@ -307,46 +306,6 @@ pub(super) fn Table(
                 }
             />
         </ul>
-    }
-}
-
-#[component]
-pub(super) fn Confirm(ask: RwSignal<Option<Ask>>, rev: RwSignal<u32>) -> impl IntoView {
-    let open = RwSignal::new(false);
-    Effect::new(move |_| open.set(ask.with(Option::is_some)));
-    Effect::new(move |_| {
-        if !open.get() && ask.with_untracked(Option::is_some) {
-            ask.set(None);
-        }
-    });
-    let go = move || {
-        let Some(a) = ask.get_untracked() else { return };
-        ask.set(None);
-        let st = store();
-        spawn_local(async move {
-            write(st, a.url, &a.body).await;
-            bump(rev);
-        });
-    };
-    view! {
-        <Sheet open=open title="Please confirm">
-            {move || {
-                ask.get()
-                    .map(|a| {
-                        view! {
-                            <p>{a.text}</p>
-                            <div class="btns">
-                                <button class="btn ghost" type="button" on:click=move |_| ask.set(None)>
-                                    "Cancel"
-                                </button>
-                                <button class="btn" type="button" on:click=move |_| go()>
-                                    {a.button}
-                                </button>
-                            </div>
-                        }
-                    })
-            }}
-        </Sheet>
     }
 }
 
