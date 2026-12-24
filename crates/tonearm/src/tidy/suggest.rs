@@ -225,16 +225,24 @@ fn bad(v: &str) -> bool {
     v.trim().is_empty() || is_placeholder(v)
 }
 
-struct Changes(Vec<Change>);
+#[derive(Default)]
+struct Changes {
+    list: Vec<Change>,
+    refused: bool,
+}
 
 impl Changes {
     fn set(&mut self, s: &DbSong, field: &str, old: &str, new: &str) {
+        let Ok(new) = super::edit::value(field, new) else {
+            self.refused = true;
+            return;
+        };
         if !new.is_empty() && old != new {
-            self.0.push(Change {
+            self.list.push(Change {
                 file: s.uri.clone(),
                 field: field.to_owned(),
                 old: old.to_owned(),
-                new: new.to_owned(),
+                new,
             });
         }
     }
@@ -245,7 +253,7 @@ fn num(n: u16) -> String {
 }
 
 pub fn candidate(g: &Group, r: &MbRelease, source: &str) -> FixCandidate {
-    let mut out = Changes(Vec::new());
+    let mut out = Changes::default();
     let mut exact = !g.songs.is_empty();
     let mixed_artist = g.issues.contains(&Issue::MixedAlbumArtist);
     let mixed_year = g.issues.contains(&Issue::MixedYear);
@@ -300,8 +308,8 @@ pub fn candidate(g: &Group, r: &MbRelease, source: &str) -> FixCandidate {
         source: source.to_owned(),
         label: r.label.clone(),
         release: Some(r.info.clone()),
-        confident: exact,
-        changes: out.0,
+        confident: exact && !out.refused,
+        changes: out.list,
     }
 }
 
@@ -426,7 +434,7 @@ pub fn from_titles(g: &Group) -> Option<FixCandidate> {
     let one_artist = parts
         .windows(2)
         .all(|w| spelling_key(w[0].2) == spelling_key(w[1].2));
-    let mut out = Changes(Vec::new());
+    let mut out = Changes::default();
     for (s, n, artist, title) in &parts {
         out.set(s, "Title", &s.title, title);
         if s.track == 0 {
@@ -439,17 +447,17 @@ pub fn from_titles(g: &Group) -> Option<FixCandidate> {
             out.set(s, "Album artist", &s.album_artist, artist);
         }
     }
-    (!out.0.is_empty()).then(|| FixCandidate {
+    (!out.list.is_empty() && !out.refused).then(|| FixCandidate {
         source: BY_NAMES.to_owned(),
         label: g.dir.clone(),
         release: None,
         confident: true,
-        changes: out.0,
+        changes: out.list,
     })
 }
 
 pub fn from_garbled(g: &Group) -> Option<FixCandidate> {
-    let mut out = Changes(Vec::new());
+    let mut out = Changes::default();
     let mut whole = true;
     for s in &g.songs {
         for (field, old) in [
@@ -466,12 +474,12 @@ pub fn from_garbled(g: &Group) -> Option<FixCandidate> {
             }
         }
     }
-    (!out.0.is_empty()).then(|| FixCandidate {
+    (!out.list.is_empty()).then(|| FixCandidate {
         source: BY_BYTES.to_owned(),
         label: g.dir.clone(),
         release: None,
-        confident: whole,
-        changes: out.0,
+        confident: whole && !out.refused,
+        changes: out.list,
     })
 }
 
@@ -495,7 +503,7 @@ fn folder_names(g: &Group) -> (String, String, Option<u16>) {
 
 pub fn from_contact(g: &Group) -> Option<FixCandidate> {
     let (artist, album, _) = folder_names(g);
-    let mut out = Changes(Vec::new());
+    let mut out = Changes::default();
     for s in &g.songs {
         let file = file_name(&s.uri);
         let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
@@ -519,18 +527,18 @@ pub fn from_contact(g: &Group) -> Option<FixCandidate> {
             }
         }
     }
-    (!out.0.is_empty()).then(|| FixCandidate {
+    (!out.list.is_empty()).then(|| FixCandidate {
         source: BY_CONTACT.to_owned(),
         label: g.dir.clone(),
         release: None,
         confident: false,
-        changes: out.0,
+        changes: out.list,
     })
 }
 
 pub fn from_names(g: &Group) -> Option<FixCandidate> {
     let (artist, album, year) = folder_names(g);
-    let mut out = Changes(Vec::new());
+    let mut out = Changes::default();
     for s in &g.songs {
         let file = file_name(&s.uri);
         let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
@@ -568,12 +576,12 @@ pub fn from_names(g: &Group) -> Option<FixCandidate> {
             out.set(s, "Year", "", &year.map(num).unwrap_or_default());
         }
     }
-    (!out.0.is_empty()).then(|| FixCandidate {
+    (!out.list.is_empty()).then(|| FixCandidate {
         source: BY_NAMES.to_owned(),
         label: g.dir.clone(),
         release: None,
         confident: false,
-        changes: out.0,
+        changes: out.list,
     })
 }
 
@@ -633,6 +641,64 @@ mod tests {
             .collect();
         assert_eq!(titles, ["One", "Two"], "matched by length");
         assert!(!c.changes.iter().any(|c| c.field == "Album"), "kept");
+    }
+
+    fn offered(c: &FixCandidate, field: &str) -> Vec<(String, String)> {
+        c.changes
+            .iter()
+            .filter(|c| c.field == field)
+            .map(|c| (c.file.clone(), c.new.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_release_value_that_could_not_be_typed_is_not_offered() {
+        let two = ("Band/Record/02.flac".to_owned(), "Two".to_owned());
+        for (bad, field) in [
+            (json!("O\nne"), "Title"),
+            (json!("O\u{0}ne"), "Title"),
+            (json!("O\u{2028}ne"), "Title"),
+            (json!("x".repeat(301)), "Title"),
+        ] {
+            let mut j = release_json();
+            j["media"][0]["tracks"][0]["title"] = bad.clone();
+            let c = candidate(&untagged(), &parse_release(&j).expect("release"), BY_SEARCH);
+            assert_eq!(offered(&c, field), std::slice::from_ref(&two), "{bad}");
+            assert!(!c.confident, "{bad}");
+        }
+        let mut j = release_json();
+        j["media"][0]["tracks"][0]["recording"]["id"] = json!("r\u{7}1");
+        let mut r = parse_release(&j).expect("release");
+        r.id = "i".repeat(301);
+        let c = candidate(&untagged(), &r, BY_SEARCH);
+        assert_eq!(
+            offered(&c, "MusicBrainz track id"),
+            [("Band/Record/02.flac".to_owned(), "r2".to_owned())]
+        );
+        assert_eq!(offered(&c, "MusicBrainz album id"), []);
+        assert!(!c.confident);
+    }
+
+    #[test]
+    fn a_release_value_is_written_as_it_would_be_typed() {
+        let mut j = release_json();
+        j["media"][0]["tracks"][0]["title"] = json!(" \u{202e}On\u{200b}e\u{feff} ");
+        j["media"][0]["tracks"][1]["title"] = json!("می\u{200c}خواهم");
+        let c = candidate(&untagged(), &parse_release(&j).expect("release"), BY_SEARCH);
+        let titles: Vec<String> = offered(&c, "Title").into_iter().map(|t| t.1).collect();
+        assert_eq!(titles, ["One", "می\u{200c}خواهم"]);
+        assert!(c.confident);
+    }
+
+    #[test]
+    fn names_that_could_not_be_typed_are_not_a_certain_fix() {
+        let album = |first: &str| {
+            let songs = [("a", first), ("b", "02 - ADEM - Statued")]
+                .map(|(f, t)| song(&format!("Adem/Record/{f}.mp3"), "Adem", "Record", 0, t));
+            analyze(songs.to_vec()).0.remove(0)
+        };
+        assert!(from_titles(&album("01 - ADEM - Warning Call")).is_some());
+        assert!(from_titles(&album("01 - ADEM - Warning\u{7} Call")).is_none());
     }
 
     #[test]
@@ -739,6 +805,30 @@ mod tests {
         assert!(g.issues.contains(&Issue::Garbled));
         assert!(from_garbled(&g).is_none(), "nothing to read back");
         assert!(!album("Piet Stevens").issues.contains(&Issue::Garbled));
+    }
+
+    #[test]
+    fn garbled_text_read_back_to_a_value_that_is_refused_is_not_certain() {
+        use crate::mpd::fake::wrong_byte_order as scrambled;
+        let album = |title: &str| {
+            let artist = scrambled("Piet Stevens");
+            analyze(vec![
+                song("A/a.mp3", &artist, "Warm Rooms", 1, title),
+                song("A/b.mp3", &artist, "Warm Rooms", 2, "Second"),
+            ])
+            .0
+            .remove(0)
+        };
+        let long = "Long title ".repeat(30);
+        assert!(super::super::edit::value("Title", &long).is_err());
+        let c = from_garbled(&album(&scrambled(&long))).expect("read back");
+        assert!(!c.confident, "a value that may not be written");
+        assert!(c.changes.iter().all(|c| c.new == "Piet Stevens"));
+        assert_eq!(c.changes.len(), 4, "the refused title is left out");
+
+        let c = from_garbled(&album(&scrambled("First"))).expect("read back");
+        assert!(c.confident, "every value may be written");
+        assert_eq!(c.changes.len(), 5, "the title too");
     }
 
     #[test]

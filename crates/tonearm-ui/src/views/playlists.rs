@@ -1,4 +1,3 @@
-use crate::live::plural;
 use crate::ui::{failed, loading};
 use leptos::prelude::*;
 use tonearm_proto::Command;
@@ -6,6 +5,7 @@ use tonearm_proto::library::fold;
 use tonearm_proto::playlist::{
     PlaylistInfo, PlaylistTrack, PlaylistTracks, clean_name, is_stream, playlist_id,
 };
+use tonearm_proto::tidy::plural;
 
 use super::music::{album_cover, ib, ib_off};
 use crate::dates::{MONTHS_SHORT, civil};
@@ -13,7 +13,7 @@ use crate::http;
 use crate::library::{fmt_total, lib};
 use crate::live::fmt_ms;
 use crate::route::Route;
-use crate::ui::{Ic, Sheet, Store, go, store};
+use crate::ui::{Counter, Ic, Sheet, Store, go, store};
 use crate::ws::Conn;
 
 const MAX_ROWS: usize = 1000;
@@ -283,16 +283,15 @@ pub fn PlaylistPage(id: u32) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let info = Memo::new(move |_| conn.playlists.with(|l| l.find(id).cloned()));
     let tracks = RwSignal::new(None::<Result<Vec<PlaylistTrack>, String>>);
-    let seq = StoredValue::new(0u32);
+    let latest = Counter::new();
     Effect::new(move |_| {
         let Some(name) = conn.playlists.with(|l| l.find(id).map(|p| p.name.clone())) else {
             return;
         };
-        let n = seq.try_get_value().unwrap_or(0).wrapping_add(1);
-        seq.try_set_value(n);
+        let id = latest.take();
         leptos::task::spawn_local(async move {
             let r = fetch_tracks(&name).await;
-            if seq.try_get_value() == Some(n) {
+            if latest.is_latest(id) {
                 tracks.try_set(Some(r));
             }
         });

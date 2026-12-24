@@ -35,7 +35,7 @@ fn replace_illegal(s: &str) -> String {
 
 pub fn safe_name(s: &str) -> String {
     let mut out = String::new();
-    for c in replace_illegal(s).chars() {
+    for c in replace_illegal(&crate::text::visible(s)).chars() {
         let c = if c.is_whitespace() { ' ' } else { c };
         if matches!(c, ' ' | '.' | '-' | '_') && out.ends_with(c) {
             continue;
@@ -339,6 +339,14 @@ mod tests {
             ("???", "!!!"),
             ("***", "_"),
             ("tab\there", "tab here"),
+            ("song\u{202e}3pm.flac", "song3pm.flac"),
+            ("zero\u{200b}width\u{feff}", "zerowidth"),
+            ("a\u{200d}b \u{2066}c\u{2069}", "ab c"),
+            ("\u{200b}.hidden", "hidden"),
+            ("\u{200e}", "_"),
+            ("CON\u{200b}", "CON_"),
+            ("می\u{200c}خواهم", "می\u{200c}خواهم"),
+            ("👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
         ] {
             assert_eq!(safe_name(from), to, "{from:?}");
         }

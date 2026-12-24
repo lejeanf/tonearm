@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::live::plural;
 use crate::ui::{failed, loading};
 use leptos::prelude::*;
 use tonearm_proto::covers::CoverAlbum;
@@ -11,6 +10,7 @@ use tonearm_proto::library::{
 };
 use tonearm_proto::playlist::AddSource;
 use tonearm_proto::tidy::grouped;
+use tonearm_proto::tidy::plural;
 use tonearm_proto::{Command, Rating, setting};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -97,7 +98,7 @@ MUTATIONS = [
         "tag_merge|an_artist_merge_keeps_what_a_tagger_wrote_in_id3",
         "Mp3V23 TSOP",
         "tidy/tags.rs",
-        "    id3::put_back(&mut copy, source.kind, held.as_ref(), &fields)?;\n",
+        "    id3::put_back(\n        &mut copy,\n        source.kind,\n        held.as_ref(),\n        original,\n        strict(source.kind),\n        &fields,\n    )?;\n",
         "",
     ),
     (
@@ -105,7 +106,7 @@ MUTATIONS = [
         "tag_paths|merging_an_artist_writes_every_file",
         "would lose a tag it holds (",
         "tidy/tags.rs",
-        "    id3::put_back(&mut copy, source.kind, held.as_ref(), &fields)?;\n",
+        "    id3::put_back(\n        &mut copy,\n        source.kind,\n        held.as_ref(),\n        original,\n        strict(source.kind),\n        &fields,\n    )?;\n",
         "",
     ),
     (
@@ -163,12 +164,12 @@ MUTATIONS = [
         "        if !mpeg && false {\n            return Err(FileError::Unreadable);",
     ),
     (
-        "a year that is not a year makes the file unreadable",
-        "tag_quirks|an_id3_file_with_an_unknown_year_is_still_read",
+        "an unknown year in an ID3v2.2 tag makes the file unreadable",
+        "tag_quirks|an_id3v22_file_with_an_unknown_year_is_still_read",
         "Unreadable",
         "tidy/tags.rs",
-        "        Err(FileError::Unreadable) => {\n            Ok(pass_in(",
-        "        Err(FileError::Unreadable) if false => {\n            Ok(pass_in(",
+        "        Err(FileError::Unreadable) if forgiving => {",
+        "        Err(FileError::Unreadable) if forgiving && false => {",
     ),
     (
         "a restore that drops a copy that differs from the file at home",
@@ -1670,16 +1671,676 @@ MUTATIONS = [
         "added.iter().any(|k| k.id == *id)",
         "added.iter().any(|k| k.id != *id)",
     ),
+    (
+        "a year written twice makes the MP3 unwritable",
+        "tag_quirks|a_year_written_twice_does_not_stop_a_write",
+        "Unreadable",
+        "tidy/id3.rs",
+        " | one_date(&mut raw)",
+        "",
+    ),
+    (
+        "two different years in one frame merged into the first",
+        "tag_quirks|two_different_years_in_one_frame_are_not_merged",
+        "the second year is kept",
+        "tidy/id3.rs",
+        "            p.1 == value\n",
+        "            p.1.len() == value.len()\n",
+    ),
+    (
+        "a Lyrics3 block left for the library to strip",
+        "tag_quirks|a_lyrics3_block_is_kept_byte_for_byte",
+        "Lyrics3 block",
+        "tidy/tags.rs",
+        "FileType::Mpeg => sound::cut_lyrics3(&mut copy)?,",
+        "FileType::Mpeg if false => sound::cut_lyrics3(&mut copy)?,",
+    ),
+    (
+        "a Lyrics3 block cut and never put back",
+        "tag_quirks|a_lyrics3_block_is_kept_byte_for_byte",
+        "Lyrics3 block",
+        "tidy/tags.rs",
+        "        sound::paste_lyrics3(&mut copy, block)?;",
+        "        let _ = block;",
+    ),
+    (
+        "a copy with another Lyrics3 block accepted",
+        "lib|tidy::tags::tests::a_copy_that_changed_what_is_carried_around_the_library_is_refused",
+        "another Lyrics3 block",
+        "tidy/tags.rs",
+        "if source.kind == FileType::Mpeg && !sound::same_lyrics3(",
+        "if false && !sound::same_lyrics3(",
+    ),
+    (
+        "a FLAC behind an ID3 tag handed whole to the library",
+        "tag_quirks|a_flac_behind_an_id3_tag_is_written_and_keeps_that_tag",
+        "a tag first",
+        "tidy/tags.rs",
+        "SeekFrom::Start(at) => SeekFrom::Start(at + self.lead),",
+        "SeekFrom::Start(at) => SeekFrom::Start(at),",
+    ),
+    (
+        "a copy whose tag before the FLAC changed accepted",
+        "lib|tidy::tags::tests::a_copy_that_changed_what_is_carried_around_the_library_is_refused",
+        "another tag before the FLAC",
+        "tidy/tags.rs",
+        "if !sound::same_start(",
+        "if false && !sound::same_start(",
+    ),
+    (
+        "a cover inside the comments counted as lost",
+        "tag_quirks|a_cover_inside_the_comments_does_not_stop_a_write",
+        "a picture",
+        "tidy/tags.rs",
+        "    others.extend(audio.loose());\n",
+        "",
+    ),
+    (
+        "a picture block added by the write refused as a change of sound",
+        "tag_quirks|a_cover_inside_the_comments_does_not_stop_a_write",
+        "SoundChanged",
+        "tidy/sound.rs",
+        "Ok(y.holds(&x) && equal(a, x.audio, b, y.audio)?)",
+        "Ok(y.kept == x.kept && y.pictures == x.pictures && equal(a, x.audio, b, y.audio)?)",
+    ),
+    (
+        "a copy with one picture more accepted",
+        "lib|tidy::tags::tests::a_copy_that_changed_what_is_carried_around_the_library_is_refused",
+        "one picture more",
+        "tidy/tags.rs",
+        "if now.pictures() != before.pictures() {",
+        "if false {",
+    ),
+    (
+        "a file that cannot be read reported as too large",
+        "lib|tidy::tags::tests::a_file_that_cannot_be_read_is_not_called_too_large",
+        "a folder is reported as",
+        "tidy/tags.rs",
+        "        std::io::ErrorKind::Other => FileError::TooLarge,\n        _ => e.into(),",
+        "        _ => FileError::TooLarge,",
+    ),
+    (
+        "a folder that may not be entered called read-only",
+        "tag_quirks|a_folder_that_may_not_be_entered_is_not_called_read_only",
+        "ReadOnly",
+        "tidy/tags.rs",
+        "    let reached = std::fs::symlink_metadata(path).map_err(|e| match e.kind() {\n        std::io::ErrorKind::PermissionDenied => FileError::NoAccess,",
+        "    let reached = std::fs::symlink_metadata(path).map_err(|e| match e.kind() {\n        std::io::ErrorKind::PermissionDenied => FileError::ReadOnly,",
+    ),
+    (
+        "text named as audio taken for the kind its name says",
+        "tag_safety|what_is_not_audio_is_called_that",
+        "a.wv",
+        "tidy/tags.rs",
+        "    if told.is_none() && kind != FileType::Mpeg {\n        return Err(FileError::Unsupported);\n    }\n",
+        "",
+    ),
+    (
+        "text named .mp3 taken for an MP3",
+        "tag_safety|what_is_not_audio_is_called_that",
+        "a.mp3",
+        "tidy/tags.rs",
+        "(told.is_none() || named.is_some_and(|n| n != kind))",
+        "named.is_some_and(|n| n != kind)",
+    ),
+    (
+        "a total left behind when its number is cleared",
+        "tag_formats|a_number_beside_a_total_can_be_cleared",
+        "NotBack",
+        "tidy/tags.rs",
+        ".filter(|e| A::Tag::TOTAL_IN_NUMBER && e.1.is_empty())",
+        ".filter(|e| A::Tag::TOTAL_IN_NUMBER && e.1.len() > 99)",
+    ),
+    (
+        "two genres left to the ID3v2.3 writer",
+        "tag_formats|several_genres_stay_several_in_every_format",
+        "(One)Two",
+        "tidy/tags.rs",
+        "            && genres.len() > 1\n",
+        "            && genres.len() > 99\n",
+    ),
+    (
+        "an extended ID3 header left for the writer",
+        "tag_quirks|an_id3_extended_header_does_not_stop_a_write",
+        "SoundChanged",
+        "tidy/id3.rs",
+        "        | extended(&raw)\n",
+        "",
+    ),
+    (
+        "a year that is not one year left where the reader stops",
+        "tag_quirks|a_year_that_is_not_one_year_does_not_stop_a_write",
+        "Unreadable",
+        "tidy/id3.rs",
+        "        | extended(&raw)\n        | set_aside(&mut raw, strict);",
+        "        | extended(&raw);",
+    ),
+    (
+        "a frame set aside left under its other name",
+        "tag_quirks|a_year_that_is_not_one_year_stays_as_it_is_until_the_year_is_edited",
+        "Mp3V23:",
+        "tidy/id3.rs",
+        "        f.id = named(&f.id);\n        changed = true;",
+        "        changed = true;",
+    ),
+    (
+        "a frame set aside kept beside the year that replaces it",
+        "tag_quirks|a_year_that_is_not_one_year_stays_as_it_is_until_the_year_is_edited",
+        "Mp3V23:",
+        "tidy/id3.rs",
+        "    frames.retain(|f| !ours(f) || !replaced(&f.id, fields));\n",
+        "",
+    ),
+    (
+        "a replaced year counted as lost",
+        "tag_quirks|a_year_that_is_not_one_year_stays_as_it_is_until_the_year_is_edited",
+        "a new year: OthersLost",
+        "tidy/tags.rs",
+        "            .filter(|o| !id3::replaced(o.1.as_bytes(), fields))\n",
+        "",
+    ),
+    (
+        "a tag with leftovers in its padding repaired",
+        "lib|tidy::tags::tests::a_tag_with_leftovers_in_its_padding_is_not_repaired",
+        "leftovers",
+        "tidy/id3.rs",
+        "    let clean = complete && body[at.min(body.len())..].iter().all(|&b| b == 0);",
+        "    let clean = complete;",
+    ),
+    (
+        "a broken ID3 tag in a WAV or AIFF copied as it is",
+        "tag_safety|broken_id3_tags_in_wav_and_aiff_are_read_and_written",
+        "write Un",
+        "tidy/tags.rs",
+        "        && let Some(mended) = id3::repaired(head, true)\n",
+        "        && let Some(mended) = id3::repaired(head, true).filter(|_| false)\n",
+    ),
+    (
+        "a broken ID3 tag in a WAV or AIFF read as it is",
+        "tag_safety|broken_id3_tags_in_wav_and_aiff_are_read_and_written",
+        "read Err(Unreadable)",
+        "tidy/tags.rs",
+        "    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)) {",
+        "    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)).filter(|_| false) {",
+    ),
+    (
+        "a repaired WAV or AIFF saying a size it does not have",
+        "tag_quirks|a_repaired_wav_or_aiff_says_its_true_size",
+        "Wav",
+        "tidy/id3.rs",
+        "    to.write_all(&size(whole - 8))",
+        "    to.write_all(&size(whole))",
+    ),
+    (
+        "an M4A number of an unknown kind checked by name alone",
+        "tag_quirks|an_m4a_number_lofty_would_write_differently_is_never_changed_without_a_word",
+        "panicked",
+        "tidy/sound.rs",
+        "        } else if whole_number {\n",
+        "        } else if whole_number && false {\n",
+    ),
+    (
+        "a tempo held to its bytes",
+        "tag_quirks|a_tempo_keeps_its_value",
+        "OthersLost",
+        "tidy/sound.rs",
+        "        if whole_number && &id == b\"tmpo\" && payload.end - payload.start <= 8 {",
+        "        if whole_number && &id == b\"tmpo\" && payload.end - payload.start > 8 {",
+    ),
+    (
+        "APE items not compared after a write",
+        "tag_quirks|ape_flag_bits_that_mean_nothing_are_never_dropped_without_a_word",
+        "panicked",
+        "tidy/tags.rs",
+        "        if !sound::keeps_ape(&mut source.file, &mut again, &edited)? {",
+        "        if !sound::keeps_ape(&mut source.file, &mut again, &edited)? && false {",
+    ),
+    (
+        "M4A tags beside udta not shown",
+        "tag_quirks|an_m4a_with_its_tags_under_moov_beside_udta_shows_them",
+        "Old album",
+        "tidy/tags.rs",
+        "    if tagged.kind == FileType::Mp4\n        && forgiving\n",
+        "    if tagged.kind == FileType::Wav\n        && forgiving\n",
+    ),
+    (
+        "a kept FLAC block hashed from the wrong start",
+        "lib|tidy::sound::tests::a_flac_block_that_is_kept_is_held_to_all_its_bytes",
+        "the first byte of",
+        "tidy/sound.rs",
+        "            _ => kept.push((kind, hashed(f, at + 4..at + 4 + len)?)),",
+        "            _ => kept.push((kind, hashed(f, at * 4..at + 4 + len)?)),",
+    ),
+    (
+        "a kept FLAC block hashed short of its end",
+        "lib|tidy::sound::tests::a_flac_block_that_is_kept_is_held_to_all_its_bytes",
+        "the last byte of",
+        "tidy/sound.rs",
+        "            _ => kept.push((kind, hashed(f, at + 4..at + 4 + len)?)),",
+        "            _ => kept.push((kind, hashed(f, at + 4..at - 4 + len)?)),",
+    ),
+    (
+        "half a Lyrics3 block taken for a whole one",
+        "lib|tidy::sound::tests::half_a_lyrics3_block_is_sound",
+        "no beginning",
+        "tidy/sound.rs",
+        "    let whole = &foot[6..] == b\"LYRICS200\"\n        && exactly",
+        "    let whole = &foot[6..] == b\"LYRICS200\"\n        || exactly",
+    ),
+    (
+        "a FLAC picture hashed over no bytes",
+        "lib|tidy::sound::tests::a_flac_picture_is_held_to_its_own_bytes",
+        "another picture",
+        "tidy/sound.rs",
+        "            6 => pictures.push(hashed(f, at + 4..at + 4 + len)?),",
+        "            6 => pictures.push(hashed(f, at + 4..at + 4 - len)?),",
+    ),
+    (
+        "a FLAC picture hashed past its end",
+        "lib|tidy::sound::tests::a_flac_picture_is_held_to_its_own_bytes",
+        "other padding",
+        "tidy/sound.rs",
+        "            6 => pictures.push(hashed(f, at + 4..at + 4 + len)?),",
+        "            6 => pictures.push(hashed(f, at + 4..at + 4 * len)?),",
+    ),
+    (
+        "a FLAC behind a tag cut short when its tags shrink",
+        "tag_quirks|a_flac_behind_an_id3_tag_that_gets_shorter_keeps_its_sound",
+        "panicked",
+        "tidy/tags.rs",
+        "self.file.set_len(len + self.lead)",
+        "self.file.set_len(len - self.lead)",
+    ),
+    (
+        "one of two repairs undoing the other",
+        "tag_quirks|a_tag_that_needs_two_repairs_gets_both",
+        "Err(Unreadable)",
+        "tidy/id3.rs",
+        "    let changed = add_boms(&mut raw)\n        | name_languages(&mut raw)\n        | one_date(&mut raw)\n",
+        "    let changed = add_boms(&mut raw)\n        ^ name_languages(&mut raw)\n        ^ one_date(&mut raw)\n",
+    ),
+    (
+        "a doubled year mended in a tag that cannot be walked to its end",
+        "lib|tidy::tags::tests::a_tag_that_cannot_be_walked_to_its_end_is_not_repaired",
+        "cut",
+        "tidy/id3.rs",
+        "fn one_date(raw: &mut Raw) -> bool {\n    if !raw.clean {\n        return false;\n    }\n",
+        "fn one_date(raw: &mut Raw) -> bool {\n",
+    ),
+    (
+        "a tag write keeping the whole reserve",
+        "lib|tidy::tags::tests::a_tag_write_uses_the_reserve_down_to_a_floor",
+        "Err(LowSpace)",
+        "tidy/tags.rs",
+        "crate::space::room_for_copy(path.parent().unwrap_or(path), size)?;",
+        "crate::space::room_for(path.parent().unwrap_or(path), size)?;",
+    ),
+    (
+        "a tag write with no floor of free space",
+        "lib|space::tests::a_copy_that_replaces_its_file_may_use_the_reserve_down_to_a_floor",
+        "Err(NoRoom)",
+        "space.rs",
+        "Some(d) if !d.keeps(COPY_FLOOR, bytes) => Err(FileError::NoRoom),",
+        "Some(d) if !d.keeps(0, bytes) => Err(FileError::NoRoom),",
+    ),
+    (
+        "a cover using the reserve as a tag write does",
+        "lib|covers::write::tests::a_cover_keeps_the_whole_reserve",
+        "Written { previous: None }",
+        "covers/write.rs",
+        "crate::space::room_for(&self.base, jpeg.len() as u64).map_err(|_| WriteError::NoSpace)?;",
+        "crate::space::room_for_copy(&self.base, jpeg.len() as u64).map_err(|_| WriteError::NoSpace)?;",
+    ),
+    (
+        "a suggested value offered without the rules of a typed one",
+        "lib|tidy::suggest::tests::a_release_value_that_could_not_be_typed_is_not_offered",
+        "left: [",
+        "tidy/suggest.rs",
+        "        let Ok(new) = super::edit::value(field, new) else {\n            self.refused = true;\n            return;\n        };",
+        "        let new = new.to_owned();",
+    ),
+    (
+        "a candidate certain although a value was refused",
+        "lib|tidy::suggest::tests::a_release_value_that_could_not_be_typed_is_not_offered",
+        '"O\\nne"',
+        "tidy/suggest.rs",
+        "        confident: exact && !out.refused,",
+        "        confident: exact,",
+    ),
+    (
+        "titles taken apart although a value was refused",
+        "lib|tidy::suggest::tests::names_that_could_not_be_typed_are_not_a_certain_fix",
+        "is_none()",
+        "tidy/suggest.rs",
+        "(!out.list.is_empty() && !out.refused).then(|| FixCandidate {\n        source: BY_NAMES.to_owned(),\n        label: g.dir.clone(),\n        release: None,\n        confident: true,",
+        "(!out.list.is_empty()).then(|| FixCandidate {\n        source: BY_NAMES.to_owned(),\n        label: g.dir.clone(),\n        release: None,\n        confident: true,",
+    ),
+    (
+        "a saved suggestion kept although it could not be typed",
+        "lib|tidy::work::tests::jobs::a_saved_suggestion_that_could_not_be_typed_is_forgotten",
+        "left: [",
+        "tidy/mod.rs",
+        "        found.retain(|_, f| {\n            f.candidates\n                .iter()\n                .all(|c| c.changes.iter().all(edit::fits))\n        });\n",
+        "",
+    ),
+    (
+        "invisible characters left in a typed value",
+        "lib|tidy::edit::tests::marks_that_cannot_be_seen_are_taken_out_of_what_is_typed",
+        "left: \"New",
+        "tidy/edit.rs",
+        "let new = crate::text::visible(given).trim().to_owned();",
+        "let new = given.trim().to_owned();",
+    ),
+    (
+        "a line separator taken for text",
+        "lib|text::tests::a_separator_of_lines_is_a_line_break",
+        "'\\u{2028}'",
+        "text.rs",
+        "    c.is_control() || matches!(c, '\\u{2028}' | '\\u{2029}')",
+        "    c.is_control()",
+    ),
+    (
+        "invisible characters left in a file name",
+        "lib|tidy::naming::tests::names_are_safe_on_smb",
+        "3pm.flac",
+        "tidy/naming.rs",
+        "replace_illegal(&crate::text::visible(s))",
+        "replace_illegal(s)",
+    ),
+    (
+        "invisible characters left in an unpacked file's name",
+        "lib|lidarr::unzip::tests::names_are_made_safe",
+        "3pm.flac",
+        "lidarr/unzip.rs",
+        "let cleaned: String = crate::text::visible(raw)",
+        "let cleaned: String = raw",
+    ),
+    (
+        "every zero-width joiner dropped",
+        "lib|text::tests::joiners_stay_where_a_script_or_an_emoji_needs_them",
+        "left: ",
+        "text.rs",
+        "            ZWJ => before\n                .is_some_and(|b| joining(b) || (ends_emoji(b) && after.is_some_and(pictograph))),",
+        "            ZWJ => false,",
+    ),
+    (
+        "every zero-width joiner kept",
+        "lib|text::tests::joiners_that_join_nothing_are_taken_out",
+        "left: ",
+        "text.rs",
+        "            ZWJ => before\n                .is_some_and(|b| joining(b) || (ends_emoji(b) && after.is_some_and(pictograph))),",
+        "            ZWJ => true,",
+    ),
+    (
+        "bidirectional overrides left in",
+        "lib|text::tests::marks_that_cannot_be_seen_are_taken_out",
+        "left: ",
+        "text.rs",
+        "            | '\\u{202a}'..='\\u{202e}'\n",
+        "",
+    ),
+    (
+        "Keep playing: a suggested song you queue plays twice",
+        "keep_playing|a_suggested_song_you_queue",
+        "queued last",
+        "autofill/mod.rs",
+        "ahead.partition(|k| yours.contains(k.uri.as_str()));",
+        "ahead.partition(|k| k.id == 0 && yours.contains(k.uri.as_str()));",
+    ),
+    (
+        "Keep playing: a suggested song you put next plays twice",
+        "keep_playing|a_suggested_song_you_put_next",
+        "put next",
+        "autofill/mod.rs",
+        "if !lines.is_empty() {",
+        "if last_new.is_some_and(|i| i > first) {",
+    ),
+    (
+        "Keep playing: suggestions stay before a suggested song you queue",
+        "keep_playing|a_suggested_song_you_queue",
+        "queued last",
+        "autofill/mod.rs",
+        "let end = now.q.tracks.len() - 1 - twice.len();",
+        "let end = now.q.tracks.len() - 1;",
+    ),
+    (
+        "Keep playing: songs you already heard are taken out again",
+        "keep_playing|songs_you_already_heard",
+        "shuffle false",
+        "autofill/mod.rs",
+        "            .skip(from)\n            .filter(|t| !options.random",
+        "            .skip(from.min(0))\n            .filter(|t| !options.random",
+    ),
+    (
+        "Keep playing: with shuffle, songs you already heard are taken out again",
+        "keep_playing|songs_you_already_heard",
+        "shuffle true",
+        "autofill/mod.rs",
+        ".filter(|t| !options.random && !ours",
+        ".filter(|t| !ours",
+    ),
+    (
+        "garbled text read back to a refused value called certain",
+        "lib|tidy::suggest::tests::garbled_text_read_back_to_a_value_that_is_refused",
+        "a value that may not be written",
+        "tidy/suggest.rs",
+        "        confident: whole && !out.refused,",
+        "        confident: whole || !out.refused,",
+    ),
+    (
+        "a short date frame taken for one plain year",
+        "lib|tidy::id3::tests::a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes",
+        "three digits",
+        "tidy/id3.rs",
+        "        let year = frame.body.len() == 5",
+        "        let year = frame.body.len() != 5",
+    ),
+    (
+        "a date frame of five bytes taken for one plain year",
+        "lib|tidy::id3::tests::a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes",
+        "four letters",
+        "tidy/id3.rs",
+        "            && frame.body[0] == 0",
+        "            || frame.body[0] == 0",
+    ),
+    (
+        "a date frame in two-byte text taken for one plain year",
+        "lib|tidy::id3::tests::a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes",
+        "four digits in two-byte text",
+        "tidy/id3.rs",
+        "            && frame.body[0] == 0",
+        "            && frame.body[0] != 0",
+    ),
+    (
+        "a date frame that starts as a year taken for one plain year",
+        "lib|tidy::id3::tests::a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes",
+        "four letters",
+        "tidy/id3.rs",
+        "            && frame.body[1..].iter().all(u8::is_ascii_digit);",
+        "            || frame.body[1..].iter().all(u8::is_ascii_digit);",
+    ),
+    (
+        "a frame that holds no date set aside",
+        "lib|tidy::id3::tests::a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes",
+        "a frame that holds no date",
+        "tidy/id3.rs",
+        "        if !dated(&frame.id) || frame.flags[1] != 0 || blank(frame) || year {",
+        "        if frame.flags[1] != 0 || blank(frame) || year {",
+    ),
+    (
+        "a packed date frame set aside",
+        "lib|tidy::id3::tests::a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes",
+        "a packed frame",
+        "tidy/id3.rs",
+        "        if !dated(&frame.id) || frame.flags[1] != 0 || blank(frame) || year {",
+        "        if !dated(&frame.id) || blank(frame) || year {",
+    ),
+    (
+        "an empty date frame set aside",
+        "lib|tidy::id3::tests::a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes",
+        "no text",
+        "tidy/id3.rs",
+        "        if !dated(&frame.id) || frame.flags[1] != 0 || blank(frame) || year {",
+        "        if !dated(&frame.id) || frame.flags[1] != 0 || blank(frame) && year {",
+    ),
+    (
+        "a named language and a mended year that cancel out",
+        "lib|tidy::id3::tests::a_tag_with_two_things_to_mend_is_mended",
+        "a language and a year twice",
+        "tidy/id3.rs",
+        "        | one_date(&mut raw)",
+        "        ^ one_date(&mut raw)",
+    ),
+    (
+        "a mended year and a dropped extended header that cancel out",
+        "lib|tidy::id3::tests::a_tag_with_two_things_to_mend_is_mended",
+        "an extended header and a year twice",
+        "tidy/id3.rs",
+        "        | extended(&raw)",
+        "        ^ extended(&raw)",
+    ),
+    (
+        "a dropped extended header and a frame set aside that cancel out",
+        "lib|tidy::id3::tests::a_tag_with_two_things_to_mend_is_mended",
+        "an extended header and an odd year",
+        "tidy/id3.rs",
+        "        | set_aside(&mut raw, strict);",
+        "        ^ set_aside(&mut raw, strict);",
+    ),
+    (
+        "a comment language named in a tag with leftovers",
+        "lib|tidy::id3::tests::a_comment_language_is_named_only_in_a_clean_tag_of_a_later_version",
+        "leftovers after the frames",
+        "tidy/id3.rs",
+        "fn name_languages(raw: &mut Raw) -> bool {\n    if raw.major == 2 || !raw.clean {",
+        "fn name_languages(raw: &mut Raw) -> bool {\n    if raw.major == 2 && !raw.clean {",
+    ),
+    (
+        "an extended header dropped from a v2.2 tag",
+        "lib|tidy::id3::tests::a_v22_tag_has_no_extended_header_to_drop",
+        "v2.2",
+        "tidy/id3.rs",
+        "    raw.clean && raw.major > 2 && raw.flags & 0x40 != 0",
+        "    raw.clean && raw.major >= 2 && raw.flags & 0x40 != 0",
+    ),
+    (
+        "the old chunk size read from the wrong place",
+        "lib|tidy::id3::tests::a_chunk_that_takes_another_tag_keeps_its_neighbours_and_its_padding",
+        "11 bytes to 13",
+        "tidy/id3.rs",
+        "    read_at(from, tag_at - 4, &mut old)?;",
+        "    read_at(from, tag_at / 4, &mut old)?;",
+    ),
+    (
+        "the padding of an odd old chunk taken for the next chunk",
+        "lib|tidy::id3::tests::a_chunk_that_takes_another_tag_keeps_its_neighbours_and_its_padding",
+        "11 bytes to 13",
+        "tidy/id3.rs",
+        "    let after = (tag_at + old + (old & 1)).min(end);",
+        "    let after = (tag_at + old - (old & 1)).min(end);",
+    ),
+    (
+        "the size of the old chunk counted twice",
+        "lib|tidy::id3::tests::a_chunk_that_takes_another_tag_keeps_its_neighbours_and_its_padding",
+        "11 bytes to 13",
+        "tidy/id3.rs",
+        "    let after = (tag_at + old + (old & 1)).min(end);",
+        "    let after = (tag_at + old + (old | 1)).min(end);",
+    ),
+    (
+        "an odd new chunk left without padding",
+        "lib|tidy::id3::tests::a_chunk_that_takes_another_tag_keeps_its_neighbours_and_its_padding",
+        "11 bytes to 13",
+        "tidy/id3.rs",
+        "    if tag.len() % 2 == 1 {",
+        "    if tag.len() / 2 == 1 {",
+    ),
+    (
+        "the padding of a new chunk given to the even ones",
+        "lib|tidy::id3::tests::a_chunk_that_takes_another_tag_keeps_its_neighbours_and_its_padding",
+        "bytes to 1",
+        "tidy/id3.rs",
+        "    if tag.len() % 2 == 1 {",
+        "    if tag.len() % 2 != 1 {",
+    ),
+    (
+        "a tempo too long to read taken for a number",
+        "lib|tidy::sound::tests::a_tempo_is_held_to_its_number",
+        "a number too long to read",
+        "tidy/sound.rs",
+        "payload.end - payload.start <= 8 {",
+        "payload.end / payload.start <= 8 {",
+    ),
+    (
+        "a tempo read as its last byte",
+        "lib|tidy::sound::tests::a_tempo_is_held_to_its_number",
+        "another high byte",
+        "tidy/sound.rs",
+        "            let value = digits.iter().fold(0u64, |n, &d| (n << 8) | u64::from(d));",
+        "            let value = digits.iter().fold(0u64, |n, &d| (n >> 8) | u64::from(d));",
+    ),
+    (
+        "a tempo read as nothing",
+        "lib|tidy::sound::tests::a_tempo_is_held_to_its_number",
+        "another high byte",
+        "tidy/sound.rs",
+        "            let value = digits.iter().fold(0u64, |n, &d| (n << 8) | u64::from(d));",
+        "            let value = digits.iter().fold(0u64, |n, &d| (n << 8) & u64::from(d));",
+    ),
+    (
+        "an MP3 checked the strict way",
+        "tag_quirks|a_date_only_a_strict_reader_refuses_is_kept_as_it_is",
+        "Mp3V24",
+        "tidy/tags.rs",
+        "fn strict(kind: FileType) -> bool {\n    kind != FileType::Mpeg",
+        "fn strict(kind: FileType) -> bool {\n    true",
+    ),
+    (
+        "a WAV checked the forgiving way",
+        "tag_quirks|a_date_only_a_strict_reader_refuses_is_kept_as_it_is",
+        "Wav",
+        "tidy/tags.rs",
+        "fn strict(kind: FileType) -> bool {\n    kind != FileType::Mpeg",
+        "fn strict(kind: FileType) -> bool {\n    false",
+    ),
+    (
+        "a check after a write that forgives",
+        "lib|tidy::tags::tests::the_check_after_a_write_does_not_forgive_what_a_read_forgives",
+        "Unreadable",
+        "tidy/tags.rs",
+        "        Err(FileError::Unreadable) if forgiving => {",
+        "        Err(FileError::Unreadable) => {",
+    ),
+    (
+        "a read that takes the whole file",
+        "lib|tidy::tags::tests::a_read_takes_no_more_than_the_start_of_the_sound",
+        "bytes read",
+        "tidy/tags.rs",
+        "        bytes.resize(tag + READ_AHEAD, 0);",
+        "        bytes.resize(tag * READ_AHEAD, 0);",
+    ),
+    (
+        "a file that is only a tag read as nothing",
+        "lib|tidy::tags::tests::a_file_that_is_only_a_tag_to_repair_is_read",
+        "Unreadable",
+        "tidy/tags.rs",
+        "        bytes.truncate(tag + got);",
+        "        bytes.truncate(tag * got);",
+    ),
 ]
 
 
-def run(name):
-    target, _, name = name.rpartition("|")
+def placed(test):
+    target, _, name = test.rpartition("|")
     lib = target == "lib" or name.startswith("tidy::")
-    where = ["--lib"] if lib else ["--test", target or "guards"]
+    return ("lib" if lib else target or "guards"), name
+
+
+def run_in(target, names):
+    where = ["--lib"] if target == "lib" else ["--test", target]
     out = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "tonearm", *where, name,
-         "--", "--nocapture", "--test-threads=1"],
+        ["cargo", "test", "--locked", "-p", "tonearm", *where,
+         "--", *names, "--nocapture", "--test-threads=1"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -1688,17 +2349,39 @@ def run(name):
     return out.returncode, out.stdout + out.stderr
 
 
+def run(test):
+    target, name = placed(test)
+    return run_in(target, [name])
+
+
+def baseline(chosen):
+    by_target = {}
+    for case in chosen:
+        target, name = placed(case[1])
+        by_target.setdefault(target, set()).add(name)
+    examined = 0
+    for target, names in sorted(by_target.items()):
+        code, out = run_in(target, sorted(names))
+        if code != 0:
+            return None, out[-4000:]
+        for name in sorted(names):
+            if not re.search(rf"^test \S*{re.escape(name)}\S* \.\.\. ", out, re.M):
+                return None, f"no test named {name} ran in {target}"
+            examined += 1
+    return examined, ""
+
+
 def main():
     wanted = sys.argv[1:]
     chosen = [m for m in MUTATIONS if not wanted or any(w in m[0] for w in wanted)]
     if not chosen:
         print("no mutation matches")
         return 2
-    code, out = run("")
-    if code != 0:
-        print("baseline is RED:\n" + out[-4000:])
+    examined, why = baseline(chosen)
+    if examined is None:
+        print("baseline is RED:\n" + why)
         return 2
-    print("baseline green")
+    print(f"baseline green: {examined} test(s) examined")
     missed = 0
     for what, test, expected, file, old, new in chosen:
         path = ROOT / SRC / file

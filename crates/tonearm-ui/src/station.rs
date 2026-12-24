@@ -58,7 +58,6 @@ pub fn is_stream(t: &Track) -> bool {
     t.uri.contains("://")
 }
 
-/// Without an MPD `Title` the server puts the stream address in `title`.
 pub fn stream_title(t: &Track) -> Option<String> {
     (t.title != t.uri && !t.title.trim().is_empty()).then(|| t.title.clone())
 }
@@ -72,7 +71,6 @@ pub fn artist_album(t: &Track) -> String {
     }
 }
 
-/// Without an MPD `Title` the server puts the stream address in `title`: never show it over a name.
 pub fn describe(t: &Track, station: Option<&Station>) -> Shown {
     if !is_stream(t) {
         return Shown {

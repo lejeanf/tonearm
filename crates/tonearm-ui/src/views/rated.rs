@@ -1,4 +1,3 @@
-use crate::live::plural;
 use crate::ui::Seg;
 use crate::ui::{LOADING, failed, fetch_into, loading};
 use leptos::prelude::*;
@@ -9,6 +8,7 @@ use tonearm_proto::library::LibItem;
 use tonearm_proto::ratings::{
     RatedItem, RatedList, RemovePreview, RemoveRequest, TrashDone, TrashRequest,
 };
+use tonearm_proto::tidy::plural;
 
 use super::rate::{IN_LISTS, rate_button};
 use crate::http;

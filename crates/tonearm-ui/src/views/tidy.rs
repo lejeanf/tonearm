@@ -3,10 +3,10 @@ use std::time::Duration;
 use crate::ui::Seg;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde_json::Value;
 use tonearm_proto::JobOf;
 use tonearm_proto::tidy::{BatchInfo, Blocked, Work, WorkStatus};
 
+use super::confirm::{Ask, ConfirmSheet};
 use super::job_card::JobCard;
 use super::tidy_albums::{Albums, Artists};
 use super::tidy_changes::Changes;
@@ -15,18 +15,10 @@ use super::tidy_names::Names;
 use super::tidy_run::{self, Earlier, Run};
 use crate::http;
 use crate::route::Route;
-use crate::ui::{Sheet, store};
+use crate::ui::{Store, bump, store};
 use crate::ws::Conn;
 
 pub(super) const POLL: Duration = Duration::from_millis(1500);
-
-#[derive(Clone)]
-pub(super) struct Ask {
-    pub text: String,
-    pub button: &'static str,
-    pub url: String,
-    pub body: Option<Value>,
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct Writes {
@@ -64,10 +56,6 @@ impl Writes {
     }
 }
 
-pub(super) fn bump(s: RwSignal<u32>) {
-    s.try_update(|t| *t = t.wrapping_add(1));
-}
-
 #[component]
 pub fn Tidy(at: Route) -> impl IntoView {
     let (start, fix, names) = match at {
@@ -76,6 +64,7 @@ pub fn Tidy(at: Route) -> impl IntoView {
         _ => (0, None, None),
     };
     let tab = RwSignal::new(start);
+    let st = store();
     let conn = expect_context::<Conn>();
     let asked = RwSignal::new(false);
     let status = Memo::new(move |_| {
@@ -163,7 +152,7 @@ pub fn Tidy(at: Route) -> impl IntoView {
         <Show when=move || tab.get() == 2 && !w.walking.get() && !w.status.with(|s| s.running)>
             <Earlier w=w/>
         </Show>
-        <Confirm w=w/>
+        <ConfirmSheet ask=w.ask go=Callback::new(move |a| confirmed(w, st, a))/>
     }
 }
 
@@ -191,60 +180,23 @@ fn held_line(w: Writes, b: Blocked) -> AnyView {
     .into_any()
 }
 
-#[component]
-fn Confirm(w: Writes) -> impl IntoView {
-    let st = store();
-    let open = RwSignal::new(false);
-    Effect::new(move |_| open.set(w.ask.with(Option::is_some)));
-    Effect::new(move |_| {
-        if !open.get() && w.ask.with_untracked(Option::is_some) {
-            w.ask.set(None);
+fn confirmed(w: Writes, st: Store, a: Ask) {
+    if a.url != "/api/tidy/lidarr/apply" {
+        w.asked.set(true);
+    }
+    spawn_local(async move {
+        let r = match &a.body {
+            Some(body) => http::post(&a.url, body).await,
+            None => http::post_empty(&a.url).await,
+        };
+        match r {
+            Ok(_) => bump(w.poll),
+            Err(e) => {
+                w.asked.try_set(false);
+                st.flash(&e.text);
+            }
         }
     });
-    let go = move || {
-        let Some(a) = w.ask.get_untracked() else {
-            return;
-        };
-        w.ask.set(None);
-        let job = a.url != "/api/tidy/lidarr/apply";
-        if job {
-            w.asked.set(true);
-        }
-        spawn_local(async move {
-            let r = match &a.body {
-                Some(body) => http::post(&a.url, body).await,
-                None => http::post_empty(&a.url).await,
-            };
-            match r {
-                Ok(_) => bump(w.poll),
-                Err(e) => {
-                    w.asked.try_set(false);
-                    st.flash(&e.text);
-                }
-            }
-        });
-    };
-    view! {
-        <Sheet open=open title="Please confirm">
-            {move || {
-                w.ask
-                    .get()
-                    .map(|a| {
-                        view! {
-                            <p>{a.text}</p>
-                            <div class="btns">
-                                <button class="btn ghost" type="button" on:click=move |_| w.ask.set(None)>
-                                    "Cancel"
-                                </button>
-                                <button class="btn" type="button" on:click=move |_| go()>
-                                    {a.button}
-                                </button>
-                            </div>
-                        }
-                    })
-            }}
-        </Sheet>
-    }
 }
 
 pub(super) fn state(batches: &[BatchInfo]) -> &'static str {

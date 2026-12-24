@@ -589,10 +589,24 @@ impl Keeper {
             self.drop_ahead(now).await;
             return true;
         }
+        let from = now.first_ahead().saturating_sub(1);
+        let yours: HashSet<&str> = now
+            .q
+            .tracks
+            .iter()
+            .skip(from)
+            .filter(|t| !options.random && !ours.contains(&t.id))
+            .map(|t| t.uri.as_str())
+            .collect();
+        let ahead = self.st.songs.iter().filter(|k| now.is_ahead(k));
+        let (twice, others): (Vec<&Kept>, Vec<&Kept>) =
+            ahead.partition(|k| yours.contains(k.uri.as_str()));
+        let mut lines = deletes(&twice.iter().map(|k| k.id).collect::<Vec<_>>());
         if last_new.is_some_and(|i| i > first) {
-            let end = now.q.tracks.len() - 1;
-            let behind = self.st.songs.iter().filter(|k| now.is_ahead(k));
-            let lines = behind.map(|k| format!("moveid {} {end}", k.id)).collect();
+            let end = now.q.tracks.len() - 1 - twice.len();
+            lines.extend(others.iter().map(|k| format!("moveid {} {end}", k.id)));
+        }
+        if !lines.is_empty() {
             self.edit(lines, now).await;
             return true;
         }

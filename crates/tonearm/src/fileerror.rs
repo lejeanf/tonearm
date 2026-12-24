@@ -7,6 +7,7 @@ pub enum FileError {
     Changed,
     Full,
     LowSpace,
+    NoRoom,
     ReadOnly,
     ReadOnlyFolder,
     DeniedFolder,
@@ -32,6 +33,7 @@ impl FileError {
             self,
             Self::Full
                 | Self::LowSpace
+                | Self::NoRoom
                 | Self::ReadOnly
                 | Self::ReadOnlyFolder
                 | Self::DeniedFolder
@@ -52,6 +54,9 @@ impl std::fmt::Display for FileError {
             Self::Full => "the disk is full",
             Self::LowSpace => {
                 "the disk is almost full: the last 2 GB (5 % of a smaller disk) are kept for moving files and for Tonearm's lists. Empty the trash to free some"
+            }
+            Self::NoRoom => {
+                "the disk is too full to rewrite this file: a copy of it and 64 MB more must fit beside it. Empty the trash to free some"
             }
             Self::ReadOnly => "it cannot be written: read-only, or no permission",
             Self::ReadOnlyFolder => crate::tidy::files::READ_ONLY,

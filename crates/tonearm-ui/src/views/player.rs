@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use crate::live::plural;
 use leptos::prelude::*;
 use tonearm_proto::library::{LibItem, THUMB_LARGE, THUMB_SMALL};
 use tonearm_proto::playlist::AddSource;
 use tonearm_proto::podcasts::is_podcast_uri;
+use tonearm_proto::tidy::plural;
 use tonearm_proto::{Command, KeepPlaying, Rating, Track};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};

@@ -41,6 +41,7 @@ pub mod space;
 mod stop;
 #[cfg(test)]
 mod testing;
+mod text;
 pub mod tidy;
 pub mod trash;
 pub mod update;

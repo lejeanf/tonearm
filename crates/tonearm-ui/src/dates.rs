@@ -1,4 +1,4 @@
-use crate::live::plural;
+use tonearm_proto::tidy::plural;
 
 pub const MONTHS: [&str; 12] = [
     "January",
@@ -41,7 +41,7 @@ fn ago_at(unix_s: u64, now_s: u64) -> String {
         0..60 => return "Just now".to_owned(),
         60..3600 => (s / 60, "min"),
         3600..86400 => (s / 3600, "h"),
-        _ => return format!("{} ago", plural((s / 86400) as usize, "day")),
+        _ => return format!("{} ago", plural(s / 86400, "day")),
     };
     format!("{n} {unit} ago")
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Cursor, Seek as _, SeekFrom, Write as _};
 
-use lofty::config::{ParseOptions, WriteOptions};
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile as _, FileType};
 use lofty::id3::v2::Id3v2Tag;
 use lofty::mpeg::MpegFile;
@@ -24,6 +24,7 @@ struct Raw {
     flags: u8,
     frames: Vec<Frame>,
     complete: bool,
+    clean: bool,
 }
 
 fn synchsafe(b: &[u8]) -> usize {
@@ -103,11 +104,13 @@ fn walk(tag: &[u8]) -> Raw {
         });
         at += head + len;
     }
+    let clean = complete && body[at.min(body.len())..].iter().all(|&b| b == 0);
     Raw {
         major,
         flags,
         frames,
         complete,
+        clean,
     }
 }
 
@@ -264,7 +267,7 @@ fn order<'a>(strings: impl Iterator<Item = &'a [u8]>) -> Option<[u8; 2]> {
     }
 }
 fn name_languages(raw: &mut Raw) -> bool {
-    if raw.major == 2 || !raw.complete {
+    if raw.major == 2 || !raw.clean {
         return false;
     }
     let mut changed = false;
@@ -281,7 +284,7 @@ fn name_languages(raw: &mut Raw) -> bool {
     changed
 }
 fn add_boms(raw: &mut Raw) -> bool {
-    if raw.major == 2 || !raw.complete {
+    if raw.major == 2 || !raw.clean {
         return false;
     }
     let whole = order(
@@ -326,6 +329,50 @@ fn add_boms(raw: &mut Raw) -> bool {
     changed
 }
 
+fn one_date(raw: &mut Raw) -> bool {
+    if !raw.clean {
+        return false;
+    }
+    let mut changed = false;
+    for frame in &mut raw.frames {
+        if !matches!(kin(&frame.id), b"date" | b"first date") || frame.flags[1] != 0 {
+            continue;
+        }
+        let Some((&encoding, rest)) = frame.body.split_first() else {
+            continue;
+        };
+        let parts: Vec<&[u8]> = if matches!(encoding, 1 | 2) {
+            strings(rest)
+        } else {
+            rest.split(|&c| c == 0).collect()
+        };
+        let mut said = parts
+            .iter()
+            .map(|p| (*p, decoded(encoding, p)))
+            .filter(|p| !p.1.is_empty());
+        let Some((first, value)) = said.next() else {
+            continue;
+        };
+        let mut repeats = 0;
+        if !said.all(|p| {
+            repeats += 1;
+            p.1 == value
+        }) || repeats == 0
+        {
+            continue;
+        }
+        let mut body = vec![encoding];
+        body.extend_from_slice(first);
+        frame.body = body;
+        changed = true;
+    }
+    changed
+}
+
+fn extended(raw: &Raw) -> bool {
+    raw.clean && raw.major > 2 && raw.flags & 0x40 != 0
+}
+
 fn build(raw: &Raw) -> Vec<u8> {
     let mut frames = Vec::new();
     for f in &raw.frames {
@@ -345,25 +392,110 @@ fn build(raw: &Raw) -> Vec<u8> {
     out.extend(frames);
     out
 }
-fn parse(tag: &[u8]) -> Option<Id3v2Tag> {
+pub fn before_sound(tag: &[u8]) -> Vec<u8> {
     let mut sound = vec![0xFF, 0xFB, 0x90, 0x64];
     sound.resize(417, 0);
     let mut file = tag.to_vec();
     file.extend(sound.repeat(2));
-    let options = ParseOptions::new().read_properties(false);
-    MpegFile::read_from(&mut Cursor::new(file), options)
+    file
+}
+
+fn parse_in(tag: &[u8], mode: ParsingMode) -> Option<Id3v2Tag> {
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .parsing_mode(mode);
+    MpegFile::read_from(&mut Cursor::new(before_sound(tag)), options)
         .ok()?
         .id3v2()
         .cloned()
 }
 
-pub fn repaired(head: &Head) -> Option<Vec<u8>> {
+fn parse(tag: &[u8]) -> Option<Id3v2Tag> {
+    parse_in(tag, ParsingMode::BestAttempt)
+}
+
+const ASIDE: u8 = b'X';
+
+fn dated(id: &[u8]) -> bool {
+    matches!(
+        id,
+        b"TYER" | b"TORY" | b"TDRC" | b"TDOR" | b"TDEN" | b"TDRL" | b"TDTG"
+    )
+}
+
+fn set_aside(raw: &mut Raw, strict: bool) -> bool {
+    if raw.major == 2 || !raw.clean {
+        return false;
+    }
+    let mode = if strict {
+        ParsingMode::Strict
+    } else {
+        ParsingMode::BestAttempt
+    };
+    let mut changed = false;
+    for at in 0..raw.frames.len() {
+        let frame = &raw.frames[at];
+        let year = frame.body.len() == 5
+            && frame.body[0] == 0
+            && frame.body[1..].iter().all(u8::is_ascii_digit);
+        if !dated(&frame.id) || frame.flags[1] != 0 || blank(frame) || year {
+            continue;
+        }
+        let alone = build(&Raw {
+            major: raw.major,
+            flags: 0,
+            frames: vec![frame.clone()],
+            complete: true,
+            clean: true,
+        });
+        if parse_in(&alone, mode).is_some_and(|t| !t.is_empty()) {
+            continue;
+        }
+        let mut aside = frame.id.clone();
+        aside[0] = ASIDE;
+        if raw.frames.iter().any(|f| f.id == aside) {
+            continue;
+        }
+        raw.frames[at].id = aside;
+        changed = true;
+    }
+    changed
+}
+
+fn mended(tag: &[u8], strict: bool) -> Option<Raw> {
+    let mut raw = walk(tag);
+    let changed = add_boms(&mut raw)
+        | name_languages(&mut raw)
+        | one_date(&mut raw)
+        | extended(&raw)
+        | set_aside(&mut raw, strict);
+    changed.then_some(raw)
+}
+
+fn aside(head: &Head, strict: bool) -> Vec<Vec<u8>> {
+    let [(at, len)] = head.tags.as_slice() else {
+        return Vec::new();
+    };
+    let tag = &head.bytes[*at..at + len];
+    let was = walk(tag);
+    mended(tag, strict)
+        .map(|now| {
+            now.frames
+                .into_iter()
+                .zip(was.frames)
+                .filter(|(now, was)| now.id != was.id)
+                .map(|(now, _)| now.id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn repaired(head: &Head, strict: bool) -> Option<Vec<u8>> {
     let mut changed = head.tags.len() > 1;
     let mut fixed = Vec::new();
     for &(at, len) in &head.tags {
         let tag = &head.bytes[at..at + len];
-        let mut raw = walk(tag);
-        if add_boms(&mut raw) | name_languages(&mut raw) {
+        if let Some(raw) = mended(tag, strict) {
             changed = true;
             fixed.push(build(&raw));
         } else {
@@ -552,10 +684,80 @@ pub fn held(f: &mut File, kind: FileType) -> std::io::Result<Option<(u64, Head)>
     Ok(None)
 }
 
+fn named(aside: &[u8]) -> Vec<u8> {
+    let mut id = aside.to_vec();
+    if let Some(first) = id.first_mut() {
+        *first = b'T';
+    }
+    id
+}
+
+pub fn replaced(aside: &[u8], fields: &[Field]) -> bool {
+    let id = named(aside);
+    aside.first() == Some(&ASIDE)
+        && dated(&id)
+        && fields
+            .iter()
+            .any(|field| edited(*field).contains(&kin(&id)))
+}
+
+fn back_in_place(frames: &mut Vec<Frame>, aside: &[Vec<u8>], fields: &[Field]) -> bool {
+    let ours = |f: &Frame| aside.contains(&f.id);
+    let before = frames.len();
+    frames.retain(|f| !ours(f) || !replaced(&f.id, fields));
+    let mut changed = frames.len() != before;
+    for f in frames.iter_mut().filter(|f| ours(f)) {
+        f.id = named(&f.id);
+        changed = true;
+    }
+    changed
+}
+
+pub fn rechunked(
+    from: &mut File,
+    to: &mut File,
+    tag_at: u64,
+    tag: &[u8],
+    big: bool,
+) -> std::io::Result<()> {
+    use std::io::Read as _;
+    let size = |n: u64| {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        if big {
+            n.to_be_bytes()
+        } else {
+            n.to_le_bytes()
+        }
+    };
+    let end = from.metadata()?.len();
+    let mut old = [0; 4];
+    read_at(from, tag_at - 4, &mut old)?;
+    let old = u64::from(if big {
+        u32::from_be_bytes(old)
+    } else {
+        u32::from_le_bytes(old)
+    });
+    let after = (tag_at + old + (old & 1)).min(end);
+    from.seek(SeekFrom::Start(0))?;
+    std::io::copy(&mut from.take(tag_at - 4), to)?;
+    to.write_all(&size(tag.len() as u64))?;
+    to.write_all(tag)?;
+    if tag.len() % 2 == 1 {
+        to.write_all(&[0])?;
+    }
+    from.seek(SeekFrom::Start(after))?;
+    std::io::copy(from, to)?;
+    let whole = to.stream_position()?;
+    to.seek(SeekFrom::Start(4))?;
+    to.write_all(&size(whole - 8))
+}
+
 pub fn put_back(
     file: &mut File,
     kind: FileType,
     before: Option<&(u64, Head)>,
+    source: Option<&Head>,
+    strict: bool,
     fields: &[Field],
 ) -> std::io::Result<()> {
     let (Some((_, before)), Some((at, after))) = (before, held(file, kind)?) else {
@@ -569,14 +771,18 @@ pub fn put_back(
     if old.major != new.major || old.major < 3 || !old.complete || !new.complete {
         return Ok(());
     }
-    let Some(frames) = restored(old, new, fields) else {
+    let found = restored(old, new, fields);
+    let mut frames = found.clone().unwrap_or_else(|| new.frames.clone());
+    let aside = source.map(|h| aside(h, strict)).unwrap_or_default();
+    if !back_in_place(&mut frames, &aside, fields) && found.is_none() {
         return Ok(());
-    };
+    }
     let mut tag = build(&Raw {
         major: new.major,
         flags: new.flags,
         frames,
         complete: true,
+        clean: true,
     });
     if tag.len() > *room {
         return Ok(());
@@ -625,4 +831,179 @@ pub fn lost_frame(before: Option<&Head>, after: Option<&Head>, fields: &[Field])
         .first()
         .is_none_or(|t| private(t).iter().all(|p| p.0 == b"GEOB" || now.contains(p)));
     (!bytes_kept).then(|| "PRIV".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+
+    fn frame(id: &str, flags: [u8; 2], body: &[u8]) -> Frame {
+        Frame {
+            id: id.as_bytes().to_vec(),
+            flags,
+            body: body.to_vec(),
+        }
+    }
+
+    fn raw(major: u8, clean: bool, frames: Vec<Frame>) -> Raw {
+        Raw {
+            major,
+            flags: 0,
+            frames,
+            complete: true,
+            clean,
+        }
+    }
+
+    fn tag(flags: u8, frames: &[Frame]) -> Vec<u8> {
+        let mut body = if flags & 0x40 == 0 {
+            Vec::new()
+        } else {
+            vec![0, 0, 0, 6, 0, 0, 0, 0, 0, 0]
+        };
+        for f in frames {
+            body.extend(&f.id);
+            body.extend(u32::try_from(f.body.len()).expect("size").to_be_bytes());
+            body.extend(f.flags);
+            body.extend(&f.body);
+        }
+        let size = u8::try_from(body.len())
+            .ok()
+            .filter(|n| *n < 128)
+            .expect("a short tag");
+        [&[b'I', b'D', b'3', 3, 0, flags, 0, 0, 0, size][..], &body].concat()
+    }
+
+    type Case = (&'static str, &'static str, [u8; 2], &'static [u8], bool);
+
+    #[test]
+    fn a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes() {
+        let cases: [Case; 9] = [
+            ("two years", "TYER", [0, 0], b"\x002007/2008", true),
+            ("four letters", "TYER", [0, 0], b"\x00abcd", true),
+            ("three digits", "TYER", [0, 0], b"\x00201", true),
+            (
+                "four digits in two-byte text",
+                "TYER",
+                [0, 0],
+                b"\x012013",
+                true,
+            ),
+            ("one year", "TYER", [0, 0], b"\x002013", false),
+            ("no text", "TYER", [0, 0], b"\x00", false),
+            ("no body", "TYER", [0, 0], b"", false),
+            ("a packed frame", "TYER", [0, 0x80], b"\x002007/2008", false),
+            (
+                "a frame that holds no date",
+                "TIT2",
+                [0, 0],
+                b"\x09abcd",
+                false,
+            ),
+        ];
+        for (name, id, flags, body, aside) in cases {
+            let mut tag = raw(3, true, vec![frame(id, flags, body)]);
+            assert_eq!(set_aside(&mut tag, false), aside, "{name}");
+            assert_eq!(tag.frames[0].id[0] == ASIDE, aside, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_tag_with_two_things_to_mend_is_mended() {
+        let title = frame("TIT2", [0, 0], b"\x00A title");
+        let unnamed = frame("COMM", [0, 0], b"\x00\x00\x00\x00\x00a note");
+        let twice = frame("TYER", [0, 0], b"\x002013\x002013");
+        let odd = frame("TYER", [0, 0], b"\x002007/2008");
+        let cases = [
+            ("nothing", 0, vec![title], false),
+            (
+                "a language and a year twice",
+                0,
+                vec![unnamed, twice.clone()],
+                true,
+            ),
+            (
+                "an extended header and a year twice",
+                0x40,
+                vec![twice],
+                true,
+            ),
+            ("an extended header and an odd year", 0x40, vec![odd], true),
+        ];
+        for (name, flags, frames, changed) in cases {
+            let now = mended(&tag(flags, &frames), false);
+            assert_eq!(now.is_some(), changed, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_comment_language_is_named_only_in_a_clean_tag_of_a_later_version() {
+        let cases = [
+            ("v2.3", 3, true, true),
+            ("v2.4", 4, true, true),
+            ("leftovers after the frames", 3, false, false),
+            ("v2.2", 2, true, false),
+        ];
+        for (name, major, clean, named) in cases {
+            let comment = frame("COMM", [0, 0], b"\x00\x00\x00\x00\x00a note");
+            let mut tag = raw(major, clean, vec![comment]);
+            assert_eq!(name_languages(&mut tag), named, "{name}");
+            assert_eq!(&tag.frames[0].body[1..4] == b"XXX", named, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_v22_tag_has_no_extended_header_to_drop() {
+        let frames = b"TT2\x00\x00\x06\x00title";
+        let old = [&[b'I', b'D', b'3', 2, 0, 0x40, 0, 0, 0, 12][..], frames].concat();
+        assert!(mended(&old, false).is_none(), "v2.2");
+        let later = tag(0x40, &[frame("TIT2", [0, 0], b"\x00title")]);
+        assert!(mended(&later, false).is_some(), "v2.3");
+    }
+
+    fn sized(len: usize, big: bool) -> [u8; 4] {
+        let len = u32::try_from(len).expect("size");
+        if big {
+            len.to_be_bytes()
+        } else {
+            len.to_le_bytes()
+        }
+    }
+
+    fn chunk(id: &[u8; 4], body: &[u8], big: bool) -> Vec<u8> {
+        let pad = &[0][..body.len() % 2];
+        [&id[..], &sized(body.len(), big), body, pad].concat()
+    }
+
+    fn container(id3: &[u8], big: bool) -> Vec<u8> {
+        let body = [
+            b"WAVE".to_vec(),
+            chunk(b"fmt ", &[7; 16], big),
+            chunk(b"id3 ", id3, big),
+            chunk(b"data", &[9; 5], big),
+        ]
+        .concat();
+        [&b"RIFF"[..], &sized(body.len(), big), &body].concat()
+    }
+
+    #[test]
+    fn a_chunk_that_takes_another_tag_keeps_its_neighbours_and_its_padding() {
+        let dir = TempDir::new("id3-rechunk");
+        for big in [false, true] {
+            for (old, new) in [(11, 13), (11, 12), (12, 13), (12, 14)] {
+                let (path, copy) = (dir.join("a"), dir.join("b"));
+                std::fs::write(&path, container(&vec![1; old], big)).expect("write");
+                let mut from = File::open(&path).expect("open");
+                let mut to = File::create(&copy).expect("create");
+                let tag = vec![2; new];
+                rechunked(&mut from, &mut to, 44, &tag, big).expect("rechunked");
+                assert_eq!(
+                    std::fs::read(&copy).expect("read"),
+                    container(&tag, big),
+                    "{old} bytes to {new}, big {big}"
+                );
+            }
+        }
+    }
 }
