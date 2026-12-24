@@ -17,7 +17,7 @@ pub fn extension(name: &str) -> String {
 }
 
 pub fn safe_name(raw: &str) -> String {
-    let cleaned: String = raw
+    let cleaned: String = crate::text::visible(raw)
         .chars()
         .filter(|c| !c.is_control())
         .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
@@ -277,6 +277,8 @@ mod tests {
     fn names_are_made_safe() {
         assert_eq!(safe_name("../a:b?.flac"), "_a_b_.flac");
         assert_eq!(safe_name(".."), "");
+        assert_eq!(safe_name("song\u{202e}3pm.flac"), "song3pm.flac");
+        assert_eq!(safe_name("\u{200b}.a\u{feff}b.flac"), "ab.flac");
         assert!(safe_name(&format!("{}.flac", "x".repeat(400))).len() <= 180);
     }
 }

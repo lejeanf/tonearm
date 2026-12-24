@@ -514,7 +514,9 @@ by you or another program, is left alone and named instead of being written over
 whose tags changed since the list was shown is left alone and named. A file whose other tags
 could not all be kept is not written, and the reason names the tag ("rewriting it would lose
 a tag it holds (TSOP)"): this happens with MP3 tags in the old ID3v2.2 form, and with a tag
-that has no spare room left. A file that failed is exactly as before: each file is
+that has no spare room left. What a file holds beside its tags is kept as it is: the
+Lyrics3 block of an MP3, an ID3 tag in front of a FLAC. A cover stored among the comments of
+a FLAC is moved to a picture block of its own when the file is written. A file that failed is exactly as before: each file is
 rewritten as a copy, the copy is read back and compared (the new values, every other tag, the
 cover, the sound), and only then takes the place of the original. A written file is a new file
 on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames
@@ -647,8 +649,10 @@ with where it goes back, its size and when it was trashed.
   songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
   undone. It works on a full disk. If the space does not come back, Tonearm says so: a snapshot
   on your storage, or another link to the same files, still holds it.
-- **Free space is kept.** Tonearm refuses tag changes and covers that would leave less than 2 GB
-  free on the music disk (a twentieth of a disk under 40 GB), and says so. New requests wait too:
+- **Free space is kept.** Tonearm refuses covers that would leave less than 2 GB free on the
+  music disk (a twentieth of a disk under 40 GB), and says so. A tag change takes no room once
+  it is done, so it still works on a disk that is almost full: it only needs room for a copy of
+  the file while it writes, and 64 MB more. New requests wait too:
   they stay in the list and start by themselves once 3 GB are free (7.5 % of a small disk). Lidarr can still download
   on its own what it already monitors.
 - **Not in the list** shows what the trash folder holds but does not list: put there by

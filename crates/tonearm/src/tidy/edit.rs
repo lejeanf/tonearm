@@ -25,6 +25,24 @@ fn refuse(why: impl Into<String>) -> TidyError {
     TidyError::Refused(why.into())
 }
 
+pub fn value(field: &str, given: &str) -> Result<String, TidyError> {
+    let new = crate::text::visible(given).trim().to_owned();
+    if new.chars().count() > MAX_CHARS || new.chars().any(crate::text::is_line_break) {
+        return Err(refuse(format!("{field}: too long, or not text")));
+    }
+    if matches!(field, "Track" | "Disc" | "Year")
+        && !new.is_empty()
+        && !new.parse::<u16>().is_ok_and(|n| n > 0)
+    {
+        return Err(refuse(format!("{field}: a number is needed")));
+    }
+    Ok(new)
+}
+
+pub fn fits(c: &Change) -> bool {
+    value(&c.field, &c.new).is_ok_and(|v| v == c.new)
+}
+
 pub fn bounded(changes: &[Change]) -> Result<(), TidyError> {
     if changes.is_empty() || changes.len() > MAX_EDITS {
         return Err(refuse("there is nothing to write, or too much at once"));
@@ -62,16 +80,7 @@ pub fn checked(
             left.insert(c.file, STALE);
             continue;
         }
-        c.new = c.new.trim().to_owned();
-        if c.new.chars().count() > MAX_CHARS || c.new.chars().any(char::is_control) {
-            return Err(refuse(format!("{}: too long, or not text", c.field)));
-        }
-        if matches!(c.field.as_str(), "Track" | "Disc" | "Year")
-            && !c.new.is_empty()
-            && !c.new.parse::<u16>().is_ok_and(|n| n > 0)
-        {
-            return Err(refuse(format!("{}: a number is needed", c.field)));
-        }
+        c.new = value(&c.field, &c.new)?;
         if c.field == "Title" && c.new.is_empty() {
             return Err(refuse("a title cannot be empty"));
         }
@@ -183,6 +192,28 @@ mod tests {
         assert!(refused(change("Title", "Old title", "a\u{0}b")).ends_with("not text"));
         assert!(refused(change("Album", "Album", &"x".repeat(301))).ends_with("not text"));
         assert!(checked(vec![change("Album", "Album", &"é".repeat(300))], row).is_ok());
+    }
+
+    #[test]
+    fn marks_that_cannot_be_seen_are_taken_out_of_what_is_typed() {
+        for (typed, written) in [
+            ("New\u{200b} \u{202e}title\u{feff}", "New title"),
+            ("\u{200e} New \u{200b}", "New"),
+            ("a\u{200d}b", "ab"),
+            ("می\u{200c}خواهم", "می\u{200c}خواهم"),
+            ("👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
+        ] {
+            let ok = checked(vec![change("Title", "Old title", typed)], row).expect("fine");
+            assert_eq!(ok.changes[0].new, written, "{typed:?}");
+        }
+        assert_eq!(
+            refused(change("Title", "Old title", "\u{200b}\u{feff}")),
+            "a title cannot be empty"
+        );
+        assert!(refused(change("Title", "Old title", "a\u{2028}b")).ends_with("not text"));
+        assert!(refused(change("Title", "Old title", "a\u{2029}b")).ends_with("not text"));
+        let long = format!("{}\u{200b}", "x".repeat(300));
+        assert!(checked(vec![change("Album", "Album", &long)], row).is_ok());
     }
 
     #[test]
