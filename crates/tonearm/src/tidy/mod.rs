@@ -126,11 +126,16 @@ fn tags_of(g: &Group) -> u32 {
 
 impl Tidy {
     pub fn new(cfg: Config) -> Arc<Self> {
-        let found = cfg
+        let mut found: HashMap<String, Found> = cfg
             .state_dir
             .as_ref()
             .map(|d| crate::fsutil::load_json(&d.join(LOOKUPS_FILE)))
             .unwrap_or_default();
+        found.retain(|_, f| {
+            f.candidates
+                .iter()
+                .all(|c| c.changes.iter().all(edit::fits))
+        });
         let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
             work: Arc::new(work::TidyJob::resumed(again.status())),

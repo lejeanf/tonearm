@@ -283,6 +283,24 @@ mod tests {
         write_cover(&root, &root.join("Artist/Album"), &jpeg(), true).unwrap();
     }
 
+    #[test]
+    fn a_cover_keeps_the_whole_reserve() {
+        use crate::space::{Disk, pretend};
+        let root = TempDir::new("cover-reserve");
+        std::fs::create_dir_all(root.join("Artist/Album")).unwrap();
+        let with = |free| Disk {
+            free,
+            total: 4000 << 30,
+            out_of_files: false,
+        };
+        let size = jpeg().len() as u64;
+        let write = || write_cover(&root, Path::new("Artist/Album"), &jpeg(), false);
+        let low = pretend(with((2 << 30) + size - 1), write);
+        assert_eq!(low.unwrap_err(), WriteError::NoSpace);
+        assert!(files(&root.join("Artist/Album")).is_empty());
+        assert!(pretend(with((2 << 30) + size), write).is_ok());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_written_says_so() {

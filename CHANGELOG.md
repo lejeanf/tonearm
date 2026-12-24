@@ -8,7 +8,21 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+
+- **Tags can be fixed on a disk that is almost full.** A tag change may use the 2 GB that are
+  kept free: it needs room for a copy of the file while it writes, and 64 MB more. Covers and
+  downloads keep the 2 GB as before.
+- **Characters nobody can see are left out of tags and names.** Zero-width spaces and marks
+  that change the direction of text are taken out of what you type in the tag editor, of what
+  MusicBrainz suggests and of the file and folder names Tonearm makes. Joiners that Persian,
+  Indic scripts or emoji need stay.
+
 ### Fixed
+
+- **A MusicBrainz value follows the rules of a typed one.** A suggested value with a line
+  break, another control character or more than 300 characters is not offered, and its album
+  is not fixed without you looking.
 
 - **Tags & names writes four kinds of file it used to refuse.** An MP3 with a Lyrics3 block
   ("rewriting it would change the sound"): the block is kept as it is. An MP3 whose year is

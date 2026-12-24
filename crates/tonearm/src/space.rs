@@ -4,6 +4,7 @@ use crate::fileerror::FileError;
 
 pub const RESERVE: u64 = 2 * 1024 * 1024 * 1024;
 const CACHE_RESERVE: u64 = 64 * 1024 * 1024;
+const COPY_FLOOR: u64 = 64 * 1024 * 1024;
 const MOST_OF_DISK: u64 = 20;
 const LEAST: u64 = 1024 * 1024;
 
@@ -34,8 +35,29 @@ impl Disk {
     }
 }
 
-#[cfg(unix)]
+#[cfg(test)]
+thread_local! {
+    static PRETEND: std::cell::Cell<Option<Disk>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub fn pretend<T>(disk: Disk, run: impl FnOnce() -> T) -> T {
+    PRETEND.set(Some(disk));
+    let out = run();
+    PRETEND.set(None);
+    out
+}
+
 pub fn disk(path: &Path) -> Option<Disk> {
+    #[cfg(test)]
+    if let Some(d) = PRETEND.get() {
+        return Some(d);
+    }
+    measured(path)
+}
+
+#[cfg(unix)]
+fn measured(path: &Path) -> Option<Disk> {
     use std::os::unix::ffi::OsStrExt as _;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut found = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -54,13 +76,20 @@ pub fn disk(path: &Path) -> Option<Disk> {
 }
 
 #[cfg(not(unix))]
-pub fn disk(_: &Path) -> Option<Disk> {
+fn measured(_: &Path) -> Option<Disk> {
     None
 }
 
 pub fn room_for(dir: &Path, bytes: u64) -> Result<(), FileError> {
     match disk(dir) {
         Some(d) if !d.keeps(RESERVE, bytes) => Err(FileError::LowSpace),
+        _ => Ok(()),
+    }
+}
+
+pub fn room_for_copy(dir: &Path, bytes: u64) -> Result<(), FileError> {
+    match disk(dir) {
+        Some(d) if !d.keeps(COPY_FLOOR, bytes) => Err(FileError::NoRoom),
         _ => Ok(()),
     }
 }
@@ -117,6 +146,35 @@ mod tests {
             ..with(GB, GB)
         };
         assert!(no_files.is_full() && !no_files.keeps(RESERVE, 0));
+    }
+
+    #[test]
+    fn a_copy_that_replaces_its_file_may_use_the_reserve_down_to_a_floor() {
+        const MB: u64 = 1024 * 1024;
+        let dir = Path::new("/anywhere");
+        pretend(with(GB, 4000 * GB), || {
+            assert_eq!(room_for(dir, GB / 2), Err(FileError::LowSpace));
+            assert_eq!(room_for_copy(dir, GB / 2), Ok(()));
+            assert_eq!(room_for_copy(dir, GB - 64 * MB), Ok(()));
+            assert_eq!(room_for_copy(dir, GB - 64 * MB + 1), Err(FileError::NoRoom));
+            assert_eq!(room_for_copy(dir, u64::MAX), Err(FileError::NoRoom));
+        });
+        pretend(with(100 * MB, 200 * MB), || {
+            assert_eq!(room_for_copy(dir, 90 * MB), Ok(()));
+            assert_eq!(room_for_copy(dir, 90 * MB + 1), Err(FileError::NoRoom));
+        });
+        let no_files = Disk {
+            out_of_files: true,
+            ..with(GB, 4000 * GB)
+        };
+        assert_eq!(
+            pretend(no_files, || room_for_copy(dir, 1)),
+            Err(FileError::NoRoom)
+        );
+        assert_eq!(
+            room_for_copy(Path::new("/no/such/folder"), u64::MAX),
+            Ok(())
+        );
     }
 
     #[cfg(unix)]

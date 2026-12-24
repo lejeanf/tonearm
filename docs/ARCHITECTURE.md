@@ -70,6 +70,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `config.rs` | `config.toml` and the `TONEARM_*` overrides. |
 | `secrets.rs` | `secrets.json` and systemd credentials. |
 | `space.rs` | Free space of a disk and the reserve that is kept ([Trash](#trash), Free space). |
+| `text.rs` | Takes characters that cannot be seen out of a tag value or a file name (`visible`). |
 | `settings.rs` | Settings changed from the interface (`settings.json`). |
 | `playback.rs` | Puts the Playback settings on MPD ([Playback settings](#playback-settings)). |
 | `assets.rs`, `inline_hashes.rs`, `../build.rs` | Embedded, precompressed interface; CSP hashes of its inline code. |
@@ -962,8 +963,17 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   changes and reported as failed with its reason; the other files are written, and the edit
   is refused only when no file is left. The request may hold `MAX_EDITS` (5,000) changes in up
   to 4 MiB. `tidy/edit.rs` refuses the whole edit for other fields than the eight of
-  `TagRow::value`, titles emptied, numbers that are not above zero, control characters and more
-  than 300 characters. It then runs as any tag write: journal, Undo in Changes, an Activity entry
+  `TagRow::value`, titles emptied, numbers that are not above zero, control characters, line and
+  paragraph separators, and more than 300 characters. `edit::value` holds the rules of one
+  value: it first takes out the characters nobody can see (`text::visible`: zero-width space,
+  soft hyphen, word joiner, byte order mark, the bidirectional marks, embeddings, overrides and
+  isolates, and tag characters outside a flag) and trims. A zero-width joiner stays after a
+  letter of a joining script (Arabic to Sinhala, Myanmar, Khmer, Mongolian) or between two
+  emoji, a zero-width non-joiner between two such letters. Every value a suggestion offers
+  passes the same `edit::value` in `Changes::set`, MusicBrainz ids included: one that is refused
+  is not offered, and its candidate is not certain (`from_titles` then offers nothing). A lookup
+  saved in `tidy-lookups.json` with a value that does not pass (`edit::fits`) is forgotten when
+  the server starts, so the album is looked up again. It then runs as any tag write: journal, Undo in Changes, an Activity entry
   ("Wrote tags in N files"; every tag write logs one, the bulk fix and the artist spelling too).
   An empty new value removes the tag (`per_file`); only this path can carry one, because the
   others take their changes from `Changes::set`, which skips empty values, or from an artist
@@ -1051,6 +1061,7 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
 | `\ /` · `?` · `*` · `< > \| "` | `+` · `!` · `-` · removed |
 | Repeated spaces, dots, dashes, underscores | collapsed to one |
 | Leading dots and spaces; trailing dots, spaces, dashes | removed |
+| Characters nobody can see (`text::visible`) | removed; joiners a script or an emoji needs stay |
 | `CON`, `NUL`, `COM1`… | an `_` is added |
 | Length | each name at most 120 characters and 220 bytes (SMB and ext4 stop at 255) |
 
@@ -1462,12 +1473,15 @@ finder's walk, the music-folder probe).
   every 250 ms while only the counts move).
 - **Free space** (`space.rs`). Whether the folder can be written is a permission question
   (`files::writable`, `access(2)`): no file is created, so a full disk never stops the trash
-  from being emptied. Read-only, no permission and full have their own reasons. Work that needs
-  new space (a tag rewrite's copy, a cover, a move across filesystems) is refused with
+  from being emptied. Read-only, no permission and full have their own reasons. Work that adds
+  to the disk (a cover, a move across filesystems, a download) is refused with
   `FileError::LowSpace` when it would leave less than the reserve: 2 GiB, or a twentieth of a
-  disk smaller than 40 GiB. The size of the file is counted on top, so the reserve holds
-  whatever the rewrite; it covers the state files, the small folders and descriptions of the
-  trash, and other programs writing meanwhile. Thumbnails and waveforms, which can be made
+  disk smaller than 40 GiB. The size of the file is counted on top; the reserve covers the
+  state files, the small folders and descriptions of the trash, and other programs writing
+  meanwhile. A tag rewrite's copy replaces its file, so it gives back what it took: it may use
+  the reserve (`space::room_for_copy`) and is refused with `FileError::NoRoom` only when the
+  copy would leave less than 64 MiB (a twentieth of a disk smaller than 1.28 GiB). A cover
+  keeps the whole reserve: it is a new file more often than a replacement. Thumbnails and waveforms, which can be made
   again, stop at 64 MiB on the state disk. Renames inside the disk are never refused.
 - **After Empty trash** on a disk still under the reserve, `Bin::space_not_freed` measures the
   free space for up to 10 s and says in the job's result when less than half of the deleted size

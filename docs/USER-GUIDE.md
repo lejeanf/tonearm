@@ -649,8 +649,10 @@ with where it goes back, its size and when it was trashed.
   songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
   undone. It works on a full disk. If the space does not come back, Tonearm says so: a snapshot
   on your storage, or another link to the same files, still holds it.
-- **Free space is kept.** Tonearm refuses tag changes and covers that would leave less than 2 GB
-  free on the music disk (a twentieth of a disk under 40 GB), and says so. New requests wait too:
+- **Free space is kept.** Tonearm refuses covers that would leave less than 2 GB free on the
+  music disk (a twentieth of a disk under 40 GB), and says so. A tag change takes no room once
+  it is done, so it still works on a disk that is almost full: it only needs room for a copy of
+  the file while it writes, and 64 MB more. New requests wait too:
   they stay in the list and start by themselves once 3 GB are free (7.5 % of a small disk). Lidarr can still download
   on its own what it already monitors.
 - **Not in the list** shows what the trash folder holds but does not list: put there by

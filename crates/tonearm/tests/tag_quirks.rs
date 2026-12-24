@@ -641,6 +641,66 @@ fn a_year_written_twice_does_not_stop_a_write() {
 }
 
 #[test]
+fn a_tag_that_needs_two_repairs_gets_both() {
+    let unmarked: Vec<u8> = std::iter::once(1)
+        .chain("Old album".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let frames = [
+        audio::frame(3, "TIT2", &audio::latin("Old title")),
+        audio::frame(3, "TYER", b"\x002013\x002013"),
+        audio::frame(3, "TALB", &unmarked),
+    ]
+    .concat();
+    let bytes = [audio::id3v2(3, &frames), audio::mpeg(1500)].concat();
+    let (_folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
+    assert_eq!(tags::write(&path, &title("A new title")), Ok(()));
+    let expected: Values = vec![
+        (Field::Title, vec!["A new title".to_owned()]),
+        (Field::Year, vec!["2013".to_owned()]),
+        (Field::Album, vec!["Old album".to_owned()]),
+    ];
+    assert_eq!(
+        tags::read(&path, &[Field::Title, Field::Year, Field::Album]),
+        Ok(expected)
+    );
+}
+
+#[test]
+fn a_year_written_twice_in_an_id3v22_tag_is_never_half_written() {
+    let frames: Vec<u8> = [
+        ("TT2", audio::latin("Old title")),
+        ("TYE", b"\x002013\x002013".to_vec()),
+        ("TAL", audio::latin("Old album")),
+    ]
+    .iter()
+    .flat_map(|(id, body)| {
+        let mut f = id.as_bytes().to_vec();
+        f.extend(&(body.len() as u32).to_be_bytes()[1..]);
+        f.extend(body);
+        f
+    })
+    .collect();
+    let mut head = vec![b'I', b'D', b'3', 2, 0, 0];
+    head.extend(audio::synchsafe(frames.len()));
+    head.extend(frames);
+    let bytes = [head, audio::mpeg(1500)].concat();
+    let (folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
+    match tags::write(&path, &title("A new title")) {
+        Ok(()) => {
+            let held = tags::read(&path, &[Field::Title, Field::Album, Field::Year]).expect("read");
+            assert_eq!(held[0].1, ["A new title"]);
+            assert_eq!(held[1].1, ["Old album"]);
+            assert_eq!(held[2].1.first().map(String::as_str), Some("2013"));
+        }
+        Err(e) => {
+            assert_eq!(e, FileError::Unreadable);
+            assert_eq!(std::fs::read(&path).expect("read"), bytes);
+            assert_eq!(folder.names(), ["a.mp3"]);
+        }
+    }
+}
+
+#[test]
 fn two_different_years_in_one_frame_are_not_merged() {
     let frames = [
         audio::frame(3, "TIT2", &audio::latin("Old title")),
@@ -786,6 +846,24 @@ fn a_flac_behind_an_id3_tag_is_written_and_keeps_that_tag() {
         }
     }
     all_pass(&failures);
+}
+
+#[test]
+fn a_flac_behind_an_id3_tag_that_gets_shorter_keeps_its_sound() {
+    let lead = audio::id3v2(3, &audio::frame(3, "TIT2", &audio::latin("before fLaC")));
+    let long = "long ".repeat(4000);
+    let flac = audio::flac(&with(&[("TITLE", &long)]), 1500);
+    let bytes = [lead.clone(), flac.clone()].concat();
+    let (_folder, path) = folder_with("quirk", Kind::Flac, &bytes);
+    tags::write(&path, &title("Short")).expect("write");
+    let after = std::fs::read(&path).expect("read");
+    assert!(after.len() + 10_000 < bytes.len(), "the file got shorter");
+    assert!(after.starts_with(&lead) && after[lead.len()..].starts_with(b"fLaC"));
+    assert!(after.ends_with(&flac[flac.len() - 1500..]), "the sound");
+    assert_eq!(
+        tags::read(&path, &[Field::Title]),
+        Ok(vec![(Field::Title, vec!["Short".to_owned()])])
+    );
 }
 
 fn picture_block(data: &[u8]) -> Vec<u8> {
