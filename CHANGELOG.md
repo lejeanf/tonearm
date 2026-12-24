@@ -27,6 +27,8 @@ means nothing has been released yet.
   a file type that cannot be tagged, not as a layout that cannot be rewritten.
 - **Keep playing: a suggested song you queue yourself plays once.** It takes its place among your
   songs and leaves the suggestions. It stayed in both before.
+- **A switch tapped twice in a row keeps your last tap.** On a slow connection, turning a
+  setting or Keep playing off and on again before the server answered could leave it off.
 
 ## [1.0.1] - 2026-12-24
 

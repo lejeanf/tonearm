@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
+import { expectNoSeriousAxe, gotoReady, ready, useServer } from "./helpers";
 
 const target = useServer({ library: "genres" }, { needs: "player" });
 
@@ -62,6 +62,37 @@ test("the switch on the queue page and the one in Settings are the same", async 
   await page.goto(`${target.url}/#/queue`);
   await expect(page.getByRole("switch", { name: "Keep playing" })).toHaveAttribute("aria-checked", "true");
   await expect(suggested(page)).toHaveCount(10);
+});
+
+test("the switch turned back before the server answers keeps the last tap", async ({ page }) => {
+  const held: (string | Buffer)[] = [];
+  let holding = false;
+  let release = () => {};
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((m) => (holding ? held.push(m) : socket.send(m)));
+    release = () => {
+      holding = false;
+      for (const m of held.splice(0)) socket.send(m);
+    };
+  });
+  await page.reload();
+  await ready(page);
+  const sw = page.getByRole("switch", { name: /^Keep playing/ });
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+
+  holding = true;
+  await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  await sw.click();
+  await expect.poll(() => held.filter((m) => JSON.parse(String(m)).type === "keep_playing").length).toBeGreaterThan(0);
+  release();
+
+  const other = await page.context().newPage();
+  await open(other, "#/queue");
+  await expect(other.getByRole("switch", { name: "Keep playing" })).toHaveAttribute("aria-checked", "true");
+  await other.close();
+  await expect(sw).toHaveAttribute("aria-checked", "true");
 });
 
 test("a suggestion can be removed and moved", async ({ page }) => {

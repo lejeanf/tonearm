@@ -708,6 +708,47 @@ pub fn Meter(first: usize) -> impl IntoView {
     }
 }
 
+pub type Answer = Box<dyn FnOnce(Result<(), String>)>;
+
+pub fn echoed<T>(server: Memo<T>, send: impl Fn(T, Answer) + 'static) -> RwSignal<T>
+where
+    T: Clone + PartialEq + Send + Sync + 'static,
+{
+    let local = RwSignal::new(server.get_untracked());
+    let known = StoredValue::new(server.get_untracked());
+    let unanswered = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let value = server.get();
+        if unanswered.get_value() == 0 {
+            known.set_value(value.clone());
+            local.set(value);
+        }
+    });
+    Effect::new(move |_| {
+        let want = local.get();
+        if want == known.get_value() {
+            return;
+        }
+        known.set_value(want.clone());
+        unanswered.update_value(|n| *n += 1);
+        send(
+            want,
+            Box::new(move |r| {
+                unanswered.try_update_value(|n| *n -= 1);
+                let Err(e) = r else { return };
+                store().tell(&e);
+                if unanswered.try_get_value() == Some(0)
+                    && let Some(value) = server.try_get_untracked()
+                {
+                    known.try_set_value(value.clone());
+                    local.try_set(value);
+                }
+            }),
+        );
+    });
+    local
+}
+
 #[component]
 pub fn Switch(on: RwSignal<bool>, #[prop(into)] label: Signal<String>) -> impl IntoView {
     view! {
