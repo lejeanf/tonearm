@@ -364,6 +364,9 @@ What `tonearm-proto` means beyond its names. Each feature section below has the 
 - **The server is right.** A tap shows its effect at once; every message from the server
   replaces what the page guessed. Queue entries are addressed by id, because positions shift,
   and only the server knows which track comes next.
+- **Switches and choices keep the last tap.** While a command is unanswered they ignore the
+  server's values (`echoed` in `ui.rs`); another client's change arriving just before the answer
+  shows only with the next push.
 - **A late answer is dropped.** Where a push makes a page read again (covers while the library
   is scanned, a playlist after a reorder), only the answer to the newest request is shown.
 - **Signals and memos.** A memo follows its sources only when its value is read, so reading it
