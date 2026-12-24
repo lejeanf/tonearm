@@ -502,3 +502,45 @@ included: a required check that never reports blocks the merge, and a renamed on
 reported. So `ci.yml` has no `on.paths` filter. The job fails when a job fails, or is skipped
 without `ci-changes.sh` having said so; a new heavy job goes into its `needs` and its list of
 skippable jobs. The security jobs are not part of it.
+
+### Weekly mutation scan
+
+`mutants.yml` runs [cargo-mutants](https://mutants.rs) over the workspace (`tonearm`,
+`tonearm-proto`, `tonearm-ui`), a seventh of it each day at 02:43 UTC, so that a week covers it
+all. It is not a required check and no release waits for it. `fuzz/` is outside the workspace
+and has no tests to run. The interface is tested by its native unit tests only, so what only the
+browser tests catch shows as a survivor.
+
+Chunk 1 runs on Monday, chunk 7 on Sunday. A source file belongs to the chunk given by a salted
+hash of its path, so editing code moves nothing and a new file is covered from the day it
+appears. A renamed file may change chunk. The salt, in `scripts/mutation-scan.sh`, is chosen so
+that the chunks hold a similar number of mutants; changing it reassigns every file, and calls
+for a run of all chunks.
+
+The result is one issue, **Mutation scan**, with one section per chunk: the commit and run,
+counts, survivors by file and timed out mutants. A run rewrites the sections of its chunks and
+keeps the others; anything else written in the issue body is lost. An issue body is limited in
+size, so a long list is cut there and whole in the run's `mutation-report` artifact. Survivors
+leave the run green. A shard that has no result, runs out of time, fails its unmutated tests or
+stops on a tool error is named in its chunk's section and turns the run red.
+
+A scheduled run scans its chunk only when a Rust source, a file under a crate's `tests/`, a
+Cargo manifest, `Cargo.lock` or `.cargo/` differs from the commit on that section's
+`Last completed scan:` line. An incomplete chunk records no new commit there, and without a
+readable one the chunk is scanned. A manual run always scans, one chunk or all of them:
+
+```sh
+gh workflow run mutants.yml -f chunk=3
+gh workflow run mutants.yml -f chunk=all
+```
+
+A chunk is split into `SHARDS` jobs (in `mutants.yml`), six running at a time, which leaves the
+rest of the account's runners to CI. Each job has a limit inside the six hours a job may run;
+raise `SHARDS` when a shard reports its time limit. All chunks at once take several days.
+
+One run of the workflow is active at a time and one can wait behind it. A newer run, scheduled
+or manual, cancels the waiting one, even if the newer one then finds nothing to scan: while a
+run lasts more than a day, the chunks of the cancelled runs wait for their next weekday or a
+manual run. The running one is never cancelled by a newer one.
+
+The logic is in `scripts/mutation-scan.sh`, tested by `scripts/test-mutation-scan.sh`.
