@@ -106,6 +106,13 @@ part-way) plays it from where you left off, a few seconds earlier. The player sh
 you have not played follows; if there is none, playback stops and no music is added. The trash button
 removes a download. **Check for new episodes** reads the feed again. Unsubscribing keeps the downloaded files.
 
+The **Episodes** switch at the top of the tab lists the episodes of all your shows. **Group by**
+picks the view: **Continue listening**, **New since you last listened**, **By topic**, **By length**,
+**By network or host**, or **Because you listen to…** (other shows in the categories of the show you
+listened to last). Filters narrow the list by category, language, length (under 15 minutes, 15 to 45,
+over 45), when it was published (past week, month or year), **Hide explicit**, **Downloaded** and
+**Unplayed**. The list shows the episodes Tonearm has already read; open a show once to load its feed.
+
 Podcasts stay apart from your music: the `Podcasts` folder is left out of Artists, Albums,
 search, shuffle and Keep playing. Tonearm downloads only over https, only audio files, up to 1 GiB each.
 

@@ -1709,7 +1709,18 @@ lazy chunk, `views/podcasts.rs`).
   (when it moved by 10 seconds) and marks the episode played when it ends within 15 seconds of its
   length or the player moves on after that point. Position is stored by Tonearm, not in the player's
   stickers. The −30/−15/+15/+30 buttons in the player seek relative to the current time and show only
-  for `Podcasts/` entries.
+  for `Podcasts/` entries. Each save also stamps the episode's `listened_ms`, as does starting it.
+- **Browsing.** `GET /api/podcasts/library` returns the saved episodes of every subscription, newest
+  first (at most 3000), each with its show's name, author, language, categories and explicit flag and
+  the same episode view as the show page. It reads only saved data and makes no outside request. The
+  **Episodes** switch of the tab filters and groups that list in the page (`views/podcast_browse.rs`,
+  inside the podcasts chunk). Filters: category, language (the part before `-`), length (under 15
+  minutes, 15 to 45, over 45; an unknown length matches none of them), last published (week, month,
+  year), hide explicit, downloaded, unplayed. Groupings: Continue listening (started, not played,
+  latest listened first), New since you last listened (unplayed, published after that show's latest
+  `listened_ms`), By topic (first category), By length, By network or host (author, else show name),
+  Because you listen to … (unplayed episodes of other shows sharing a category with the show listened
+  to last).
 - **Test seam.** `[podcasts] directory_url` (`TONEARM_PODCASTS_DIRECTORY_URL`) points the client at
   a mirror or a fake directory the administrator chose; it skips the public-address rule and follows
   no redirects, like the radio directory mirror.

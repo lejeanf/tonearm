@@ -106,4 +106,40 @@ test.describe("podcasts", () => {
     await page.getByRole("button", { name: "Podcasts" }).click();
     await expect(page.getByRole("searchbox")).toBeVisible();
   });
+
+  test("episodes of every show can be filtered and grouped", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    const entry = (feed_id: number, show: string, id: string, over: Record<string, unknown>, categories: string[]) => ({
+      feed_id,
+      show,
+      language: "en",
+      categories,
+      episode: { id, title: `${show} ${id}`, published_ms: Date.now() - 86_400_000, duration_s: 1200, state: "remote", ...over },
+    });
+    const episodes = [
+      entry(1, "Studio Notes", "0123456789abcdef", { state: "downloaded", position_ms: 61000, listened_ms: 5 }, ["Music"]),
+      entry(1, "Studio Notes", "1123456789abcdef", { duration_s: 4000 }, ["Music"]),
+      entry(2, "Long Drive", "2123456789abcdef", { duration_s: 300 }, ["Travel"]),
+    ];
+    await page.route("**/api/podcasts/library", (route) => route.fulfill({ json: { episodes } }));
+    await gotoReady(page, `${target.url}/#/podcasts`);
+    await page.getByRole("button", { name: "Episodes", exact: true }).click();
+
+    await expect(page.getByRole("heading", { name: "Continue listening" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Resume: Studio Notes 0123456789abcdef" })).toBeVisible();
+    await expect(page.getByText("Studio Notes 2123456789abcdef")).toHaveCount(0);
+
+    await page.getByLabel("Group by").selectOption("By topic");
+    await expect(page.getByRole("heading", { name: "Music" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Travel" })).toBeVisible();
+
+    await page.getByLabel("Length").selectOption("Under 15 min");
+    await expect(page.getByRole("heading", { name: "Music" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Download: Long Drive 2123456789abcdef" })).toBeVisible();
+
+    await page.getByLabel("Length").selectOption("Any length");
+    await page.getByRole("button", { name: "Downloaded", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Travel" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Resume: Studio Notes 0123456789abcdef" })).toBeVisible();
+  });
 });

@@ -11,15 +11,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tonearm_proto::podcasts::{
-    Episode, EpisodeState, KeysRequest, KeysStatus, MAX_SEARCH_LEN, PodcastList, PodcastSearch,
-    Show, ShowEpisodes, is_podcast_uri,
+    Episode, EpisodeState, KeysRequest, KeysStatus, Library, LibraryEpisode, MAX_LIBRARY_EPISODES,
+    MAX_SEARCH_LEN, PodcastList, PodcastSearch, Show, ShowEpisodes, is_podcast_uri,
 };
 
 use crate::mpd::protocol::quote;
 use crate::net::Fetcher;
 use crate::net::fetch::Request;
 use crate::secrets::{Secret, Secrets, valid_key};
-use crate::util::lock;
+use crate::util::{lock, now_ms};
 
 pub const KEY_NAME: &str = "podcast_index_key";
 pub const SECRET_NAME: &str = "podcast_index_secret";
@@ -329,6 +329,32 @@ impl Podcasts {
         feed::parse(&fetched.body, self.upgrade_http)
     }
 
+    pub fn library(&self) -> Library {
+        let mut episodes: Vec<LibraryEpisode> = Vec::new();
+        for show in self.subs.list() {
+            for episode in self.view(show.feed_id) {
+                episodes.push(LibraryEpisode {
+                    feed_id: show.feed_id,
+                    show: show.title.clone(),
+                    author: show.author.clone(),
+                    language: show.language.clone(),
+                    categories: show.categories.clone(),
+                    explicit: show.explicit,
+                    episode,
+                });
+            }
+        }
+        episodes.sort_by(|a, b| {
+            b.episode
+                .published_ms
+                .cmp(&a.episode.published_ms)
+                .then(a.feed_id.cmp(&b.feed_id))
+                .then(a.episode.id.cmp(&b.episode.id))
+        });
+        episodes.truncate(MAX_LIBRARY_EPISODES);
+        Library { episodes }
+    }
+
     fn view(&self, feed_id: u64) -> Vec<Episode> {
         let busy = lock(&self.downloading).clone();
         let failed = lock(&self.failed).clone();
@@ -358,6 +384,7 @@ impl Podcasts {
                     percent: percent.unwrap_or(0),
                     position_ms: s.position_ms,
                     played: s.played,
+                    listened_ms: s.listened_ms,
                     note: if state == EpisodeState::Failed {
                         note
                     } else {
@@ -549,6 +576,9 @@ impl Podcasts {
             let _ = self.episodes.update(feed_id, id, |e| e.file = None);
             return Err(PodcastError::NotDownloaded);
         }
+        let _ = self
+            .episodes
+            .update(feed_id, id, |e| e.listened_ms = now_ms());
         let mut newer: Vec<episodes::Stored> = self
             .episodes
             .list(feed_id)
@@ -596,6 +626,7 @@ impl Podcasts {
         let _ = self.episodes.update(feed_id, &stored.id, |e| {
             e.position_ms = p.position_ms;
             e.played = p.played;
+            e.listened_ms = now_ms();
         });
     }
 }
@@ -641,4 +672,94 @@ async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
 #[cfg(not(unix))]
 async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
     tokio::fs::File::create(path).await
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::testing::TempDir;
+
+    fn seeded(dir: &Path) -> Podcasts {
+        let show = |id: u64, title: &str| {
+            json!({"feed_id": id, "title": title, "feed_url": "https://f.example.com/x",
+                   "author": "Net", "language": "en", "categories": ["Music"], "explicit": true})
+        };
+        std::fs::write(
+            dir.join("podcasts.json"),
+            json!({"version": 1, "shows": [show(1, "Alpha"), show(2, "Beta")]}).to_string(),
+        )
+        .unwrap();
+        let ep = |id: &str, at: u64| {
+            json!({"id": id, "title": id, "published_ms": at, "duration_s": 60,
+                   "url": "https://f.example.com/a.mp3", "file": format!("Podcasts/a/{id}.mp3")})
+        };
+        std::fs::write(
+            dir.join("podcast-episodes.json"),
+            json!({"version": 1, "feeds": {
+                "1": [ep("0000000000000001", 100), ep("0000000000000002", 300)],
+                "2": [ep("0000000000000003", 200)]
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        Podcasts::new(
+            Fetcher::new(None),
+            Some(dir),
+            None,
+            Some("http://api.example.com"),
+            dir.join("music"),
+            None,
+        )
+    }
+
+    #[test]
+    fn the_library_lists_every_subscribed_episode_newest_first_with_its_show() {
+        let dir = TempDir::new("podcast-library");
+        let library = seeded(&dir).library();
+        let order: Vec<(&str, &str)> = library
+            .episodes
+            .iter()
+            .map(|e| (e.show.as_str(), e.episode.id.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("Alpha", "0000000000000002"),
+                ("Beta", "0000000000000003"),
+                ("Alpha", "0000000000000001")
+            ]
+        );
+        let first = &library.episodes[0];
+        assert_eq!(first.feed_id, 1);
+        assert_eq!(first.author, "Net");
+        assert_eq!(first.categories, ["Music"]);
+        assert!(first.explicit);
+        assert_eq!(first.episode.state, EpisodeState::Downloaded);
+    }
+
+    #[test]
+    fn hearing_an_episode_stamps_when_it_was_last_listened_to() {
+        let dir = TempDir::new("podcast-listened");
+        let podcasts = seeded(&dir);
+        podcasts.record(&play::Progress {
+            file: "Podcasts/a/0000000000000001.mp3".into(),
+            position_ms: 30_000,
+            played: false,
+        });
+        let library = podcasts.library();
+        let heard = |id: &str| {
+            library
+                .episodes
+                .iter()
+                .find(|e| e.episode.id == id)
+                .unwrap()
+                .episode
+                .clone()
+        };
+        assert_eq!(heard("0000000000000001").position_ms, 30_000);
+        assert!(heard("0000000000000001").listened_ms > 0);
+        assert_eq!(heard("0000000000000002").listened_ms, 0);
+    }
 }

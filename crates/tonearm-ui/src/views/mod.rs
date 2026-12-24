@@ -15,6 +15,7 @@ pub mod lidarr;
 pub mod music;
 pub mod player;
 pub mod playlists;
+pub mod podcast_browse;
 pub mod podcast_keys;
 pub mod podcasts;
 pub mod radio_import;

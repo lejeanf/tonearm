@@ -27,6 +27,10 @@ pub(super) fn routes(app: &AppState) -> Router<AppState> {
             "/api/podcasts/episodes",
             guard::origin_layer(app, get(episodes)),
         )
+        .route(
+            "/api/podcasts/library",
+            guard::origin_layer(app, get(library)),
+        )
         .route("/api/podcasts/download", gated(post(download)))
         .route(
             "/api/podcasts/remove-download",
@@ -96,6 +100,10 @@ async fn episodes(State(app): State<AppState>, uri: Uri) -> Response {
         Ok(list) => no_store(Json(list).into_response()),
         Err(e) => error(e),
     }
+}
+
+async fn library(State(app): State<AppState>) -> Response {
+    no_store(Json(app.podcasts.library()).into_response())
 }
 
 async fn download(State(app): State<AppState>, req: Request) -> Response {

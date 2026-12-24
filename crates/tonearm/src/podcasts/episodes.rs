@@ -30,6 +30,8 @@ pub struct Stored {
     pub position_ms: u32,
     #[serde(default)]
     pub played: bool,
+    #[serde(default)]
+    pub listened_ms: u64,
 }
 
 pub fn episode_id(guid: &str) -> String {

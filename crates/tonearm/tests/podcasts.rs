@@ -328,6 +328,21 @@ async fn episodes_are_listed_downloaded_checked_and_removed() -> TestResult {
         done = state_of(first.clone()).await;
     }
     assert_eq!(done["state"], "downloaded", "{done}");
+    let (status, library) = call(&h, "GET", "/api/podcasts/library", None).await;
+    assert_eq!(status, 200, "{library}");
+    let entries = library["episodes"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e["show"] == "Studio Notes" && e["feed_id"] == 21)
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["episode"]["id"] == first && e["episode"]["state"] == "downloaded")
+    );
+    assert!(!library.to_string().contains("ep1.mp3"));
     let file = music.join(format!(
         "Podcasts/studio-notes/first-one-{}.mp3",
         &first[..8]
