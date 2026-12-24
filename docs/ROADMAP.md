@@ -26,7 +26,7 @@ releases that update and roll back from the app.
 | Milestone | Content | Done when |
 |---|---|---|
 | **M8**, quality upgrades | An "upgradeable" filter, guided import, two approvals, A/B comparison, revert, playlist remapping. Nothing of yours is replaced without an approval. | One upgrade is compared, replaced and reverted. |
-| **M10**, measure and polish, then **v1.0** | Profile on real data, adopt deferred performance ideas only where numbers justify them, PWA polish, a final accessibility pass. | Every performance budget is met on a phone and in CI. |
+| **M10**, measure and polish | Profile on real data, adopt deferred performance ideas only where numbers justify them, PWA polish, a final accessibility pass. | Every performance budget is met on a phone and in CI. |
 
 ## On hold and archived
 
