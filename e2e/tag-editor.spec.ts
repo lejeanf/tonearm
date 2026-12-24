@@ -48,8 +48,8 @@ test("titles are offered as a fix, and an album page edits its tags", async ({ p
 
   await page.clock.setFixedTime(Date.now() + 86_400_000);
   await page.goto(`${target.url}/#/settings/activity`);
-  await expect(page.getByRole("heading", { name: "Yesterday" })).toBeVisible();
   await expect(logged(page, "Wrote tags in 2 tracks: Edit: Adem · Unknown Album")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Today" })).toHaveCount(0);
 });
 
 async function openEditor(page: Page, url: string, album: RegExp) {
