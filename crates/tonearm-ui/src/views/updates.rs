@@ -3,37 +3,26 @@ use tonearm_proto::update::{Job, JobAction, Release, Stage, UpdateState, compare
 use tonearm_proto::{Command, setting};
 
 use crate::dates::{MONTHS_SHORT, ago};
-use crate::ui::{Choice, Ic, Sheet, Toggle, store};
+use crate::ui::{Choice, Ic, Sheet, Toggle, echoed, store};
 use crate::ws::Conn;
 
 const EVERY: [&str; 4] = ["6 h", "12 h", "Daily", "Weekly"];
 
 pub(super) fn bound_switch(conn: Conn, key: &'static str) -> RwSignal<bool> {
-    let on = RwSignal::new(false);
-    let server = move || {
+    let server = Memo::new(move |_| {
         conn.settings
             .with(|s| s.get(key).is_some_and(|v| v == "on"))
-    };
-    Effect::new(move |_| on.set(server()));
-    Effect::new(move |_| {
-        let want = on.get();
-        if want != untrack(server) {
-            let value = if want { "on" } else { "off" }.to_owned();
-            conn.send(
-                Command::SetSetting {
-                    key: key.to_owned(),
-                    value,
-                },
-                move |r| {
-                    if let Err(e) = r {
-                        store().tell(&e);
-                        on.try_set(untrack(server));
-                    }
-                },
-            );
-        }
     });
-    on
+    echoed(server, move |on, done| {
+        let value = if on { "on" } else { "off" }.to_owned();
+        conn.send(
+            Command::SetSetting {
+                key: key.to_owned(),
+                value,
+            },
+            done,
+        );
+    })
 }
 
 pub(super) fn bound_choice(
@@ -42,33 +31,22 @@ pub(super) fn bound_choice(
     values: &'static [&'static str],
     default: usize,
 ) -> RwSignal<usize> {
-    let server = move || {
+    let server = Memo::new(move |_| {
         conn.settings.with(|s| {
             s.get(key)
                 .and_then(|v| values.iter().position(|x| x == v))
                 .unwrap_or(default)
         })
-    };
-    let i = RwSignal::new(default);
-    Effect::new(move |_| i.set(server()));
-    Effect::new(move |_| {
-        let want = i.get();
-        if want != untrack(server) {
-            conn.send(
-                Command::SetSetting {
-                    key: key.to_owned(),
-                    value: values[want].to_owned(),
-                },
-                move |r| {
-                    if let Err(e) = r {
-                        store().tell(&e);
-                        i.try_set(untrack(server));
-                    }
-                },
-            );
-        }
     });
-    i
+    echoed(server, move |i, done| {
+        conn.send(
+            Command::SetSetting {
+                key: key.to_owned(),
+                value: values[i].to_owned(),
+            },
+            done,
+        );
+    })
 }
 
 fn short_date(date: &str) -> String {

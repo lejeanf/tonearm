@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use tonearm_proto::keep_playing::Quiet;
 use tonearm_proto::{Command, KeepAct, KeepPlaying};
 
-use crate::ui::{Switch, store};
+use crate::ui::{Answer, Switch, echoed, store};
 use crate::ws::Conn;
 
 fn act(conn: Conn, act: KeepAct) {
@@ -13,34 +13,24 @@ fn act(conn: Conn, act: KeepAct) {
     });
 }
 
-fn act_with_undo(conn: Conn, which: KeepAct, said: &'static str, failed: impl FnOnce() + 'static) {
-    conn.send(Command::KeepPlaying { act: which }, move |r| match r {
-        Ok(()) => store().say_undo(said, Callback::new(move |()| act(conn, KeepAct::Undo))),
-        Err(e) => {
-            store().tell(&e);
-            failed();
+fn act_with_undo(conn: Conn, which: KeepAct, said: &'static str, done: Answer) {
+    conn.send(Command::KeepPlaying { act: which }, move |r| {
+        if r.is_ok() {
+            store().say_undo(said, Callback::new(move |()| act(conn, KeepAct::Undo)));
         }
+        done(r);
     });
 }
 
 pub(super) fn keep_switch(conn: Conn) -> RwSignal<bool> {
     let server = Memo::new(move |_| conn.keep.with(|k| k.on));
-    let on = RwSignal::new(server.get_untracked());
-    let failed = move || {
-        on.try_set(!on.get_untracked());
-    };
-    Effect::new(move |_| on.set(server.get()));
-    Effect::new(move |_| match (on.get(), server.get_untracked()) {
-        (true, false) => conn.send(Command::KeepPlaying { act: KeepAct::On }, move |r| {
-            if let Err(e) = r {
-                store().tell(&e);
-                failed();
-            }
-        }),
-        (false, true) => act_with_undo(conn, KeepAct::Off, "Keep playing is off", failed),
-        _ => {}
-    });
-    on
+    echoed(server, move |on, done| {
+        if on {
+            conn.send(Command::KeepPlaying { act: KeepAct::On }, done);
+        } else {
+            act_with_undo(conn, KeepAct::Off, "Keep playing is off", done);
+        }
+    })
 }
 
 fn status(k: &KeepPlaying, listed: bool) -> &'static str {
@@ -83,7 +73,14 @@ pub(super) fn KeepHead(#[prop(into)] listed: Signal<bool>) -> impl IntoView {
                         <button
                             class="btn ghost sm"
                             type="button"
-                            on:click=move |_| act_with_undo(conn, KeepAct::NotThisTime, "The music stops after your queue", || {})
+                            on:click=move |_| {
+                                let told = Box::new(|r: Result<(), String>| {
+                                    if let Err(e) = r {
+                                        store().tell(&e);
+                                    }
+                                });
+                                act_with_undo(conn, KeepAct::NotThisTime, "The music stops after your queue", told);
+                            }
                         >
                             "Not this time"
                         </button>

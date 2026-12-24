@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A switch tapped twice in a row keeps your last tap.** On a slow connection, turning a
+  setting or Keep playing off and on again before the server answered could leave it off.
+
 ## [1.0.1] - 2026-12-24
 
 ### Changed
