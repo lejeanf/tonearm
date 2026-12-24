@@ -212,3 +212,208 @@ async fn bad_requests_are_refused() -> TestResult {
     assert!(status == 400 || status == 422, "{status}");
     Ok(())
 }
+
+const AUDIO_BYTES: usize = 6000;
+
+async fn files_mock() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let base = format!("http://feeds.example.com:{}", addr.port());
+                let body: Vec<u8> = match path.as_str() {
+                    "/feed.xml" => format!(
+                        r#"<?xml version="1.0"?><rss version="2.0" xmlns:itunes="x"><channel><title>Notes</title>
+<item><title>First one</title><guid>g1</guid><pubDate>Tue, 10 Jun 2025 04:00:00 GMT</pubDate>
+<itunes:duration>600</itunes:duration><enclosure url="{base}/ep1.mp3" length="{AUDIO_BYTES}" type="audio/mpeg"/></item>
+<item><title>Not audio</title><guid>g2</guid><pubDate>Mon, 09 Jun 2025 04:00:00 GMT</pubDate>
+<enclosure url="{base}/ep2.mp3" length="10" type="audio/mpeg"/></item>
+</channel></rss>"#
+                    )
+                    .into_bytes(),
+                    "/ep1.mp3" => {
+                        let mut v = b"ID3\x04\0\0\0\0\0\0".to_vec();
+                        v.resize(AUDIO_BYTES, 7);
+                        v
+                    }
+                    _ => b"<html>sign in to listen</html>".to_vec(),
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(&body).await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn episodes_are_listed_downloaded_checked_and_removed() -> TestResult {
+    let addr = files_mock().await;
+    let dir = TempDir::new("podcast-files")?;
+    let (state, music) = (dir.join("state"), dir.join("music"));
+    std::fs::create_dir_all(&state)?;
+    std::fs::create_dir_all(&music)?;
+    let show = json!({
+        "feed_id": 21, "title": "Studio Notes",
+        "feed_url": format!("http://feeds.example.com:{}/feed.xml", addr.port()),
+    });
+    std::fs::write(
+        state.join("podcasts.json"),
+        json!({"version": 1, "shows": [show]}).to_string(),
+    )?;
+    let (s, m) = (state.clone(), music.clone());
+    let h = harness_tuned(None, fixture_assets(), move |c| {
+        c.podcasts_base = Some("http://api.example.com".into());
+        c.covers_connect_to = Some(addr);
+        c.state_dir = Some(s);
+        c.music_root = m;
+    })
+    .await?;
+
+    let (status, page) = call(&h, "GET", "/api/podcasts/episodes?feed=21", None).await;
+    assert_eq!(status, 200, "{page}");
+    let list = page["episodes"].as_array().unwrap();
+    let titles: Vec<&str> = list.iter().map(|e| e["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["First one", "Not audio"]);
+    assert!(list.iter().all(|e| e["state"] == "remote"));
+    assert_eq!(list[0]["duration_s"], 600);
+    let (first, second) = (
+        list[0]["id"].as_str().unwrap().to_owned(),
+        list[1]["id"].as_str().unwrap().to_owned(),
+    );
+    assert!(
+        !page.to_string().contains("ep1.mp3"),
+        "audio addresses stay on the server"
+    );
+
+    let (status, _) = call(
+        &h,
+        "POST",
+        "/api/podcasts/download",
+        Some(json!({"feed_id": 21, "id": first})),
+    )
+    .await;
+    assert_eq!(status, 202);
+    let state_of = |id: String| {
+        let h = &h;
+        async move {
+            let (_, page) = call(h, "GET", "/api/podcasts/episodes?feed=21", None).await;
+            page["episodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == id)
+                .cloned()
+                .unwrap()
+        }
+    };
+    let mut done = state_of(first.clone()).await;
+    for _ in 0..200 {
+        if done["state"] == "downloaded" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        done = state_of(first.clone()).await;
+    }
+    assert_eq!(done["state"], "downloaded", "{done}");
+    let file = music.join(format!(
+        "Podcasts/studio-notes/first-one-{}.mp3",
+        &first[..8]
+    ));
+    assert_eq!(std::fs::metadata(&file)?.len(), AUDIO_BYTES as u64);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "the player's group can read it, others cannot");
+    }
+
+    let (status, _) = call(
+        &h,
+        "POST",
+        "/api/podcasts/download",
+        Some(json!({"feed_id": 21, "id": second})),
+    )
+    .await;
+    assert_eq!(status, 202);
+    let mut bad = state_of(second.clone()).await;
+    for _ in 0..200 {
+        if bad["state"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        bad = state_of(second.clone()).await;
+    }
+    assert_eq!(bad["state"], "failed", "{bad}");
+    assert!(bad["note"].as_str().unwrap().contains("not audio"));
+    let left: Vec<String> = std::fs::read_dir(music.join("Podcasts/studio-notes"))?
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        left.len(),
+        1,
+        "nothing is left from the refused file: {left:?}"
+    );
+
+    let (status, _) = call(
+        &h,
+        "POST",
+        "/api/podcasts/play",
+        Some(json!({"feed_id": 21, "id": first})),
+    )
+    .await;
+    assert_eq!(status, 503, "without a player there is nothing to play on");
+
+    let (status, _) = call(
+        &h,
+        "POST",
+        "/api/podcasts/remove-download",
+        Some(json!({"feed_id": 21, "id": first})),
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert!(!file.exists());
+    assert_eq!(state_of(first.clone()).await["state"], "remote");
+
+    for (path, body, want) in [
+        (
+            "/api/podcasts/download",
+            json!({"feed_id": 21, "id": "../../etc"}),
+            422,
+        ),
+        (
+            "/api/podcasts/download",
+            json!({"feed_id": 99, "id": first}),
+            404,
+        ),
+        (
+            "/api/podcasts/download",
+            json!({"feed_id": 21, "id": "0000000000000000"}),
+            404,
+        ),
+        (
+            "/api/podcasts/play",
+            json!({"feed_id": 21, "id": second}),
+            503,
+        ),
+    ] {
+        let (status, _) = call(&h, "POST", path, Some(body)).await;
+        assert_eq!(status, want, "{path}");
+    }
+    let (status, _) = call(&h, "GET", "/api/podcasts/episodes?feed=99", None).await;
+    assert_eq!(status, 404);
+    let (status, _) = call(&h, "GET", "/api/podcasts/episodes", None).await;
+    assert_eq!(status, 400);
+    Ok(())
+}

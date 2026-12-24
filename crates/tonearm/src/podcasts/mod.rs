@@ -1,19 +1,35 @@
 pub mod directory;
+pub mod episodes;
+pub mod feed;
+pub mod files;
+pub mod play;
 pub mod store;
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tonearm_proto::podcasts::{
-    KeysRequest, KeysStatus, MAX_SEARCH_LEN, PodcastList, PodcastSearch, Show,
+    Episode, EpisodeState, KeysRequest, KeysStatus, MAX_SEARCH_LEN, PodcastList, PodcastSearch,
+    Show, ShowEpisodes, is_podcast_uri,
 };
 
+use crate::mpd::protocol::quote;
 use crate::net::Fetcher;
+use crate::net::fetch::Request;
 use crate::secrets::{Secret, Secrets, valid_key};
 use crate::util::lock;
 
 pub const KEY_NAME: &str = "podcast_index_key";
 pub const SECRET_NAME: &str = "podcast_index_secret";
+pub const MAX_EPISODE_BYTES: u64 = 1024 * 1024 * 1024;
+const FEED_TIMEOUT: Duration = Duration::from_secs(20);
+const REFRESH_AFTER: Duration = Duration::from_secs(600);
+const REFRESH_MIN_GAP: Duration = Duration::from_secs(20);
+const WATCH_EVERY: Duration = Duration::from_secs(5);
+const SAVE_POSITION_EVERY_MS: u32 = 10_000;
+const INDEX_POLLS: usize = 120;
 
 #[derive(Debug)]
 pub enum PodcastError {
@@ -21,6 +37,8 @@ pub enum PodcastError {
     Invalid(String),
     Directory(String),
     NotFound,
+    NotDownloaded,
+    Player(String),
     Store(store::StoreError),
 }
 
@@ -36,7 +54,9 @@ impl std::fmt::Display for PodcastError {
                 f,
                 "The podcast directory did not answer. Check the key and secret in Settings, or try again in a moment."
             ),
-            Self::NotFound => write!(f, "That podcast is not in the directory."),
+            Self::NotFound => write!(f, "That podcast or episode is not here."),
+            Self::NotDownloaded => write!(f, "Download this episode first."),
+            Self::Player(why) => write!(f, "{why}"),
             Self::Store(e) => write!(f, "{e}"),
         }
     }
@@ -50,11 +70,22 @@ struct MemoryKeys {
     secret: Option<String>,
 }
 
+type EpisodeKey = (u64, String);
+
 pub struct Podcasts {
     directory: directory::Directory,
+    fetcher: Arc<Fetcher>,
     subs: store::Subscriptions,
+    episodes: episodes::Episodes,
     secrets: Option<Arc<Mutex<Secrets>>>,
     memory: Mutex<MemoryKeys>,
+    music_root: PathBuf,
+    player: Option<crate::engine::Handle>,
+    upgrade_http: bool,
+    downloading: Mutex<HashMap<EpisodeKey, u8>>,
+    failed: Mutex<HashMap<EpisodeKey, String>>,
+    refreshed: Mutex<HashMap<u64, Instant>>,
+    one_at_a_time: Arc<tokio::sync::Semaphore>,
 }
 
 impl Podcasts {
@@ -63,15 +94,26 @@ impl Podcasts {
         state_dir: Option<&Path>,
         secrets: Option<Arc<Mutex<Secrets>>>,
         base: Option<&str>,
+        music_root: PathBuf,
+        player: Option<crate::engine::Handle>,
     ) -> Self {
         Self {
             directory: match base {
-                Some(b) => directory::Directory::with_base(fetcher, b),
-                None => directory::Directory::new(fetcher),
+                Some(b) => directory::Directory::with_base(fetcher.clone(), b),
+                None => directory::Directory::new(fetcher.clone()),
             },
+            fetcher,
             subs: store::Subscriptions::open(state_dir),
+            episodes: episodes::Episodes::open(state_dir),
             secrets,
             memory: Mutex::new(MemoryKeys::default()),
+            music_root,
+            player,
+            upgrade_http: base.is_none(),
+            downloading: Mutex::new(HashMap::new()),
+            failed: Mutex::new(HashMap::new()),
+            refreshed: Mutex::new(HashMap::new()),
+            one_at_a_time: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 
@@ -232,4 +274,371 @@ impl Podcasts {
     pub fn unsubscribe(&self, feed_id: u64) -> Result<bool, PodcastError> {
         self.subs.remove(feed_id).map_err(PodcastError::Store)
     }
+
+    pub async fn show_episodes(
+        &self,
+        feed_id: u64,
+        refresh: bool,
+    ) -> Result<ShowEpisodes, PodcastError> {
+        let show = self.subs.get(feed_id).ok_or(PodcastError::NotFound)?;
+        let age = lock(&self.refreshed).get(&feed_id).map(Instant::elapsed);
+        let due = match age {
+            None => true,
+            Some(a) if refresh => a >= REFRESH_MIN_GAP,
+            Some(a) => a >= REFRESH_AFTER,
+        };
+        let mut note = String::new();
+        if due {
+            lock(&self.refreshed).insert(feed_id, Instant::now());
+            match self.read_feed(&show).await {
+                Ok(items) => {
+                    self.episodes
+                        .merge(feed_id, &items)
+                        .map_err(|e| PodcastError::Store(store::StoreError::Io(e)))?;
+                }
+                Err(why) => {
+                    tracing::debug!(%why, "podcast feed failed");
+                    lock(&self.refreshed).remove(&feed_id);
+                    note = "The feed could not be read right now; showing what is saved.".into();
+                }
+            }
+        }
+        Ok(ShowEpisodes {
+            episodes: self.view(feed_id),
+            show,
+            note,
+        })
+    }
+
+    async fn read_feed(&self, show: &Show) -> Result<Vec<feed::Item>, String> {
+        let fetched = self
+            .fetcher
+            .get(&Request {
+                url: &show.feed_url,
+                accept: "application/rss+xml, application/xml, text/xml",
+                max_bytes: feed::MAX_FEED_BYTES,
+                redirects: 3,
+                images: None,
+                timeout: FEED_TIMEOUT,
+                pace: None,
+                headers: &[],
+                truncate: false,
+                trusted: false,
+            })
+            .await?;
+        feed::parse(&fetched.body, self.upgrade_http)
+    }
+
+    fn view(&self, feed_id: u64) -> Vec<Episode> {
+        let busy = lock(&self.downloading).clone();
+        let failed = lock(&self.failed).clone();
+        self.episodes
+            .list(feed_id)
+            .into_iter()
+            .map(|s| {
+                let key = (feed_id, s.id.clone());
+                let percent = busy.get(&key).copied();
+                let note = failed.get(&key).cloned().unwrap_or_default();
+                let state = if s.file.is_some() {
+                    EpisodeState::Downloaded
+                } else if percent.is_some() {
+                    EpisodeState::Downloading
+                } else if !note.is_empty() {
+                    EpisodeState::Failed
+                } else {
+                    EpisodeState::Remote
+                };
+                Episode {
+                    id: s.id,
+                    title: s.title,
+                    published_ms: s.published_ms,
+                    duration_s: s.duration_s,
+                    bytes: s.bytes,
+                    state,
+                    percent: percent.unwrap_or(0),
+                    position_ms: s.position_ms,
+                    played: s.played,
+                    note: if state == EpisodeState::Failed {
+                        note
+                    } else {
+                        String::new()
+                    },
+                }
+            })
+            .collect()
+    }
+
+    pub fn start_download(self: &Arc<Self>, feed_id: u64, id: &str) -> Result<(), PodcastError> {
+        if !episodes::valid_id(id) {
+            return Err(PodcastError::Invalid("that is not an episode".into()));
+        }
+        let show = self.subs.get(feed_id).ok_or(PodcastError::NotFound)?;
+        let stored = self
+            .episodes
+            .get(feed_id, id)
+            .ok_or(PodcastError::NotFound)?;
+        if stored.file.is_some() {
+            return Ok(());
+        }
+        let key = (feed_id, stored.id.clone());
+        {
+            let mut busy = lock(&self.downloading);
+            if busy.contains_key(&key) {
+                return Ok(());
+            }
+            busy.insert(key.clone(), 0);
+        }
+        lock(&self.failed).remove(&key);
+        let this = self.clone();
+        tokio::spawn(async move {
+            let outcome = this.download(&show, &stored).await;
+            match outcome {
+                Ok(rel) => {
+                    let saved = this
+                        .episodes
+                        .update(feed_id, &stored.id, |e| e.file = Some(rel));
+                    if let Err(why) = saved {
+                        lock(&this.failed).insert(key.clone(), why);
+                    }
+                }
+                Err(why) => {
+                    tracing::debug!(%why, "episode download failed");
+                    lock(&this.failed).insert(key.clone(), why);
+                }
+            }
+            lock(&this.downloading).remove(&key);
+        });
+        Ok(())
+    }
+
+    async fn download(&self, show: &Show, e: &episodes::Stored) -> Result<String, String> {
+        let _turn = self
+            .one_at_a_time
+            .acquire()
+            .await
+            .map_err(|_| "downloads stopped".to_owned())?;
+        let rel = files::episode_file(&show.title, show.feed_id, &e.title, &e.id, &e.url);
+        let dest = self.music_root.join(&rel);
+        let dir = dest
+            .parent()
+            .ok_or_else(|| "the episode has no folder".to_owned())?
+            .to_owned();
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| format!("cannot create the podcast folder: {e}"))?;
+        let top = self.music_root.join(tonearm_proto::podcasts::PODCASTS_DIR);
+        set_mode(&top, 0o750);
+        set_mode(&dir, 0o750);
+        let part = dir.join(format!(".tonearm-{}-{}.part", std::process::id(), e.id));
+        let key = (show.feed_id, e.id.clone());
+        let result = async {
+            let mut file = create_private(&part)
+                .await
+                .map_err(|e| format!("cannot write the episode: {e}"))?;
+            let mut shown = 0u8;
+            self.fetcher
+                .download(&e.url, &mut file, MAX_EPISODE_BYTES, |done, total| {
+                    let pct = total
+                        .and_then(|t| (done * 100).checked_div(t))
+                        .map_or(0, |p| u8::try_from(p.min(99)).unwrap_or(99));
+                    if pct != shown {
+                        shown = pct;
+                        lock(&self.downloading).insert(key.clone(), pct);
+                    }
+                })
+                .await?;
+            file.sync_all()
+                .await
+                .map_err(|e| format!("cannot write the episode: {e}"))?;
+            drop(file);
+            let mut head = [0u8; 16];
+            let got = {
+                use tokio::io::AsyncReadExt;
+                let mut f = tokio::fs::File::open(&part)
+                    .await
+                    .map_err(|e| format!("cannot read the episode: {e}"))?;
+                f.read(&mut head)
+                    .await
+                    .map_err(|e| format!("cannot read the episode: {e}"))?
+            };
+            let head = &head[..got];
+            if !files::looks_like_audio(head) {
+                return Err("the file is not audio".to_owned());
+            }
+            set_mode(&part, 0o640);
+            tokio::fs::rename(&part, &dest)
+                .await
+                .map_err(|e| format!("cannot save the episode: {e}"))?;
+            Ok(())
+        }
+        .await;
+        if let Err(why) = result {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(why);
+        }
+        self.index(&rel).await;
+        Ok(rel)
+    }
+
+    async fn index(&self, rel: &str) {
+        let Some(player) = &self.player else { return };
+        if !player.mpd_connected() {
+            return;
+        }
+        let dir = rel.rsplit_once('/').map_or(rel, |(d, _)| d);
+        let Ok(q) = quote(dir) else { return };
+        if player.client().run(&format!("update {q}")).await.is_err() {
+            return;
+        }
+        for _ in 0..INDEX_POLLS {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            match player.client().run("status").await {
+                Ok(r) if crate::library::scan::is_updating(&r) => {}
+                _ => return,
+            }
+        }
+    }
+
+    pub fn remove_download(&self, feed_id: u64, id: &str) -> Result<(), PodcastError> {
+        let stored = self
+            .episodes
+            .get(feed_id, id)
+            .ok_or(PodcastError::NotFound)?;
+        let Some(rel) = stored.file.clone() else {
+            return Ok(());
+        };
+        if !is_podcast_uri(&rel) || rel.split('/').any(|p| p == ".." || p.is_empty()) {
+            return Err(PodcastError::Invalid("that file is not a podcast".into()));
+        }
+        match std::fs::remove_file(self.music_root.join(&rel)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(PodcastError::Player(format!(
+                    "cannot remove the episode: {e}"
+                )));
+            }
+        }
+        self.episodes
+            .update(feed_id, id, |e| e.file = None)
+            .map_err(|e| PodcastError::Store(store::StoreError::Io(e)))?;
+        if let Some(player) = self.player.clone() {
+            let this_dir = rel
+                .rsplit_once('/')
+                .map_or(rel.clone(), |(d, _)| d.to_owned());
+            tokio::spawn(async move {
+                if let Ok(q) = quote(&this_dir) {
+                    let _ = player.client().run(&format!("update {q}")).await;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn play(&self, feed_id: u64, id: &str, from_start: bool) -> Result<(), PodcastError> {
+        let player = self
+            .player
+            .as_ref()
+            .ok_or_else(|| PodcastError::Player("The player is not available.".into()))?;
+        let stored = self
+            .episodes
+            .get(feed_id, id)
+            .ok_or(PodcastError::NotFound)?;
+        let file = stored.file.clone().ok_or(PodcastError::NotDownloaded)?;
+        if !self.music_root.join(&file).is_file() {
+            let _ = self.episodes.update(feed_id, id, |e| e.file = None);
+            return Err(PodcastError::NotDownloaded);
+        }
+        let mut newer: Vec<episodes::Stored> = self
+            .episodes
+            .list(feed_id)
+            .into_iter()
+            .filter(|e| e.published_ms > stored.published_ms && !e.played && e.file.is_some())
+            .collect();
+        newer.sort_by_key(|e| e.published_ms);
+        let next: Vec<String> = newer.into_iter().filter_map(|e| e.file).collect();
+        let lines = play::plan_play(&file, stored.position_ms, stored.played, from_start, &next)
+            .map_err(PodcastError::Invalid)?;
+        player
+            .run_list(&lines)
+            .await
+            .map_err(|e| PodcastError::Player(crate::engine::user_message(&e)))
+    }
+
+    pub fn watch(self: &Arc<Self>) {
+        let Some(player) = self.player.clone() else {
+            return;
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut tracker = play::Tracker::default();
+            loop {
+                tokio::time::sleep(WATCH_EVERY).await;
+                if !player.mpd_connected() {
+                    continue;
+                }
+                let heard = listening(&player).await;
+                for p in tracker.observe(heard) {
+                    this.record(&p);
+                }
+            }
+        });
+    }
+
+    fn record(&self, p: &play::Progress) {
+        let Some((feed_id, stored)) = self.episodes.find_file(&p.file) else {
+            return;
+        };
+        let moved = p.position_ms.abs_diff(stored.position_ms) >= SAVE_POSITION_EVERY_MS;
+        if !p.played && !moved && stored.played == p.played {
+            return;
+        }
+        let _ = self.episodes.update(feed_id, &stored.id, |e| {
+            e.position_ms = p.position_ms;
+            e.played = p.played;
+        });
+    }
+}
+
+async fn listening(player: &crate::engine::Handle) -> Option<play::Heard> {
+    let client = player.client();
+    let status = client.run("status").await.ok()?;
+    if !matches!(status.get("state"), Some("play" | "pause")) {
+        return None;
+    }
+    let song = client.run("currentsong").await.ok()?;
+    let file = song.get("file").filter(|f| is_podcast_uri(f))?.to_owned();
+    let ms = |key: &str| {
+        status
+            .get(key)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map_or(0, |s| (s * 1000.0).min(f64::from(u32::MAX)) as u32)
+    };
+    Some(play::Heard {
+        file,
+        position_ms: ms("elapsed"),
+        duration_ms: ms("duration"),
+    })
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+#[cfg(not(unix))]
+fn set_mode(_: &Path, _: u32) {}
+
+#[cfg(unix)]
+async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
+    let mut o = tokio::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true).mode(0o640);
+    o.open(path).await
+}
+
+#[cfg(not(unix))]
+async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
+    tokio::fs::File::create(path).await
 }

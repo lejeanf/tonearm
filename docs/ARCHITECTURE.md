@@ -1680,6 +1680,36 @@ lazy chunk, `views/podcasts.rs`).
   `{feed_id}`. Subscribing asks the directory for that feed (`podcasts/byfeedid`) and keeps the
   answer in `podcasts.json` (at most 500 shows, written atomically). A file that cannot be read is
   never overwritten: the list stays read-only and says which file to fix.
+- **Episodes.** `GET /api/podcasts/episodes?feed=` reads the show's feed (`podcasts/feed.rs`, through
+  the shared fetcher, https only, 6 MiB cap, refreshed at most every 10 minutes unless
+  `&refresh=1`, which is rate-limited to once in 20 seconds) and merges it into
+  `podcast-episodes.json` (`episodes.rs`: at most 200 episodes per show, plus any downloaded or
+  started; written atomically; a damaged file is never overwritten). The feed is read by a small strict
+  XML reader: DOCTYPE and entity declarations are refused, nesting is capped at 32, 300 items, text
+  clipped; only `title`, `guid`, `pubDate`, `itunes:duration` and the `enclosure` address and length
+  are taken. Enclosure addresses stay on the server; the page sees an episode id (the first 8 bytes of
+  the SHA-1 of the guid, hex).
+- **Downloads.** `POST /api/podcasts/download` (paired devices, 202) streams the enclosure through
+  `Fetcher::download` (public addresses, https, up to 5 redirects, 1 GiB cap) into a hidden
+  `.tonearm-<pid>-<id>.part` file next to its final place, one download at a time. The first bytes must
+  look like audio (ID3, MPEG, MP4, Ogg, FLAC, WAV) or the file is refused. The file is set to mode 0640
+  (the service umask is 0077, the player reads through the group), renamed to
+  `Podcasts/<show>/<title>-<id8>.<ext>` (names are lowercase letters, digits and hyphens only), and
+  `update` is sent to the player for that folder; the episode is marked downloaded when the update
+  finishes. `POST /api/podcasts/remove-download` deletes the file. Progress is polled by the page
+  (`GET .../episodes`); a failure shows as a note on the episode.
+- **Apart from music.** `library::model::is_own` treats the top-level `Podcasts` folder like Tonearm's
+  other own folders: it is left out of the library index (artists, albums, search, shuffle, Keep
+  playing's picks), the cover and host probes. Keep playing adds nothing while a podcast is the
+  current or a later queue entry (`Quiet::Podcast`).
+- **Playing and resuming.** `POST /api/podcasts/play` clears the queue, adds the episode and the newer
+  downloaded, unplayed episodes of the show (oldest first), plays, and seeks to the saved position
+  minus 3 seconds when it is more than 5 seconds in and the episode is not played. A watcher reads the
+  player's `status` and `currentsong` every 5 seconds; for a `Podcasts/` file it saves the position
+  (when it moved by 10 seconds) and marks the episode played when it ends within 15 seconds of its
+  length or the player moves on after that point. Position is stored by Tonearm, not in the player's
+  stickers. The −30/−15/+15/+30 buttons in the player seek relative to the current time and show only
+  for `Podcasts/` entries.
 - **Test seam.** `[podcasts] directory_url` (`TONEARM_PODCASTS_DIRECTORY_URL`) points the client at
   a mirror or a fake directory the administrator chose; it skips the public-address rule and follows
   no redirects, like the radio directory mirror.

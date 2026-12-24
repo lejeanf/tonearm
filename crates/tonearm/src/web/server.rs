@@ -264,7 +264,10 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         cfg.state_dir.as_deref(),
         cfg.secrets.clone(),
         cfg.podcasts_base.as_deref(),
+        cfg.music_root.clone(),
+        cfg.player.clone(),
     ));
+    podcasts.watch();
     let clock = cfg.automation_clock.clone().map_or_else(
         || std::sync::Arc::new(crate::automation::SystemClock::new()) as _,
         |c| c.0,

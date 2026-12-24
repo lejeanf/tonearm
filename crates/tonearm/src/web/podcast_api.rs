@@ -3,7 +3,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use tonearm_proto::podcasts::{FeedRef, KeysRequest};
+use tonearm_proto::podcasts::{EpisodeRef, FeedRef, KeysRequest, PlayEpisode};
 
 use super::guard::{self, Gate, MAX_JSON, no_store};
 use super::library_api::query_param;
@@ -23,6 +23,16 @@ pub(super) fn routes(app: &AppState) -> Router<AppState> {
         )
         .route("/api/podcasts/subscribe", gated(post(subscribe)))
         .route("/api/podcasts/unsubscribe", gated(post(unsubscribe)))
+        .route(
+            "/api/podcasts/episodes",
+            guard::origin_layer(app, get(episodes)),
+        )
+        .route("/api/podcasts/download", gated(post(download)))
+        .route(
+            "/api/podcasts/remove-download",
+            gated(post(remove_download)),
+        )
+        .route("/api/podcasts/play", gated(post(play)))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_JSON))
 }
 
@@ -32,6 +42,8 @@ fn error(e: PodcastError) -> Response {
         PodcastError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         PodcastError::Directory(_) => StatusCode::BAD_GATEWAY,
         PodcastError::NotFound => StatusCode::NOT_FOUND,
+        PodcastError::NotDownloaded => StatusCode::CONFLICT,
+        PodcastError::Player(_) => StatusCode::SERVICE_UNAVAILABLE,
         PodcastError::Store(_) => StatusCode::INSUFFICIENT_STORAGE,
     };
     no_store((status, e.to_string()).into_response())
@@ -71,6 +83,54 @@ async fn subscribe(State(app): State<AppState>, req: Request) -> Response {
     };
     match app.podcasts.subscribe(body.feed_id).await {
         Ok(show) => no_store(Json(show).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+async fn episodes(State(app): State<AppState>, uri: Uri) -> Response {
+    let Some(feed_id) = query_param(&uri, "feed").and_then(|v| v.parse::<u64>().ok()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let refresh = query_param(&uri, "refresh").is_some_and(|v| v == "1");
+    match app.podcasts.show_episodes(feed_id, refresh).await {
+        Ok(list) => no_store(Json(list).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+async fn download(State(app): State<AppState>, req: Request) -> Response {
+    let body: EpisodeRef = match guard::json(req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app.podcasts.start_download(body.feed_id, &body.id) {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(e) => error(e),
+    }
+}
+
+async fn remove_download(State(app): State<AppState>, req: Request) -> Response {
+    let body: EpisodeRef = match guard::json(req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app.podcasts.remove_download(body.feed_id, &body.id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(e),
+    }
+}
+
+async fn play(State(app): State<AppState>, req: Request) -> Response {
+    let body: PlayEpisode = match guard::json(req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app
+        .podcasts
+        .play(body.feed_id, &body.id, body.from_start)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error(e),
     }
 }

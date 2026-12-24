@@ -12,7 +12,9 @@ means nothing has been released yet.
 
 - **Podcasts tab.** Search shows in the Podcast Index directory (free key and secret in
   **Settings > Advanced > Podcasts**) and subscribe to them. Your subscriptions are searched first.
-  The tab loads on demand and adds nothing to the first load but its button.
+  Open a show to download episodes, play them, resume where you stopped and skip 15 or 30 seconds.
+  The `Podcasts` folder stays out of the music library, and nothing is added after a podcast.
+  The tab loads on demand; the first load gains only its button and the player's skip buttons.
 
 ## [1.0.0] - 2026-12-23
 

@@ -86,6 +86,17 @@ impl Subscriptions {
             .collect()
     }
 
+    pub fn get(&self, feed_id: u64) -> Option<Show> {
+        lock(&self.shows)
+            .iter()
+            .find(|s| s.feed_id == feed_id)
+            .cloned()
+            .map(|mut s| {
+                s.subscribed = true;
+                s
+            })
+    }
+
     pub fn has(&self, feed_id: u64) -> bool {
         lock(&self.shows).iter().any(|s| s.feed_id == feed_id)
     }

@@ -73,7 +73,10 @@ pub fn probe(path: &Path, user: &str) -> FolderReport {
             }
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with('.') || name == crate::trash::TRASH_DIR {
+            if name.starts_with('.')
+                || name == crate::trash::TRASH_DIR
+                || name == tonearm_proto::podcasts::PODCASTS_DIR
+            {
                 continue;
             }
             let p = entry.path();

@@ -99,6 +99,16 @@ them on that site, then enter them in **Settings > Advanced > Podcasts**. Tonear
 search words, signed with the key, to the directory, and keeps the key on the server. Without a
 key you can still look through your subscriptions.
 
+Tap a subscribed show to see its episodes, newest first. **Download** fetches an episode onto the
+music share, in the `Podcasts` folder, one at a time; **Play** (or **Resume**, when you stopped
+part-way) plays it from where you left off, a few seconds earlier. The player shows **−30 −15 +15
++30** buttons while an episode plays. When an episode ends, the next newer downloaded episode that
+you have not played follows; if there is none, playback stops and no music is added. The trash button
+removes a download. **Check for new episodes** reads the feed again. Unsubscribing keeps the downloaded files.
+
+Podcasts stay apart from your music: the `Podcasts` folder is left out of Artists, Albums,
+search, shuffle and Keep playing. Tonearm downloads only over https, only audio files, up to 1 GiB each.
+
 ## Music
 
 The Music tab has three sections: **Artists**, **Playlists** and **Requests**.

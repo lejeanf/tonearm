@@ -4,6 +4,7 @@ use crate::live::plural;
 use leptos::prelude::*;
 use tonearm_proto::library::{LibItem, THUMB_LARGE, THUMB_SMALL};
 use tonearm_proto::playlist::AddSource;
+use tonearm_proto::podcasts::is_podcast_uri;
 use tonearm_proto::{Command, KeepPlaying, Rating, Track};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};
@@ -234,6 +235,31 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                 </button>
                 {rp}
             </div>
+            {move || {
+                live.current()
+                    .filter(|t| is_podcast_uri(&t.uri))
+                    .map(|_| {
+                        view! {
+                            <div class="p-skip">
+                                {SKIPS
+                                    .into_iter()
+                                    .map(|(label, by)| {
+                                        view! {
+                                            <button
+                                                class="btn ghost sm"
+                                                type="button"
+                                                aria-label=skip_label(by)
+                                                on:click=move |_| skip(live, conn, by)
+                                            >
+                                                {label}
+                                            </button>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        }
+                    })
+            }}
             {move || {
                 lib.playing
                     .get()
@@ -600,5 +626,42 @@ mod tests {
         assert_eq!(shape(&yours), [(3, false, true), (4, true, false)]);
         assert_eq!(shape(&ours), [(5, true, true), (6, true, false)]);
         assert_eq!(ours[0].why, Some(why));
+    }
+}
+
+const SKIPS: [(&str, i32); 4] = [
+    ("\u{2212}30", -30),
+    ("\u{2212}15", -15),
+    ("+15", 15),
+    ("+30", 30),
+];
+
+fn skip_label(by: i32) -> String {
+    let way = if by < 0 { "Back" } else { "Forward" };
+    format!("{way} {} seconds", by.abs())
+}
+
+pub fn skip_target(elapsed_ms: u32, by_s: i32, duration_ms: Option<u32>) -> u32 {
+    let at = i64::from(elapsed_ms) + i64::from(by_s) * 1000;
+    let top = duration_ms.map_or(i64::from(u32::MAX), i64::from);
+    u32::try_from(at.clamp(0, top)).unwrap_or(0)
+}
+
+fn skip(live: Live, conn: Conn, by_s: i32) {
+    let duration = live.current().and_then(|t| t.duration_ms);
+    let ms = skip_target(live.elapsed_ms.get_untracked(), by_s, duration);
+    conn.command(Command::Seek { ms }, None);
+}
+
+#[cfg(test)]
+mod skip_tests {
+    use super::skip_target;
+
+    #[test]
+    fn a_skip_stays_inside_the_episode() {
+        assert_eq!(skip_target(100_000, 30, Some(600_000)), 130_000);
+        assert_eq!(skip_target(10_000, -30, Some(600_000)), 0);
+        assert_eq!(skip_target(590_000, 30, Some(600_000)), 600_000);
+        assert_eq!(skip_target(5_000, 15, None), 20_000);
     }
 }

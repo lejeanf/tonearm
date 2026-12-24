@@ -690,6 +690,15 @@ impl Keeper {
             None if now.q.tracks.iter().skip(from).any(|t| is_stream(&t.uri)) => {
                 Some(Quiet::Stream)
             }
+            None if now
+                .q
+                .tracks
+                .iter()
+                .skip(from)
+                .any(|t| tonearm_proto::podcasts::is_podcast_uri(&t.uri)) =>
+            {
+                Some(Quiet::Podcast)
+            }
             None => None,
         }
     }

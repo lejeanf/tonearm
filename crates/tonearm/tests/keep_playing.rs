@@ -521,6 +521,21 @@ async fn a_radio_station_is_left_alone() -> TestResult {
     rig.stays(1).await
 }
 
+#[tokio::test]
+async fn a_podcast_is_kept_out_of_the_library_and_nothing_follows_it() -> TestResult {
+    const EPISODE: &str = "Podcasts/Show/episode-01234567.mp3";
+    let mut all = songs(30, 3);
+    all.push(FakeSong::new(EPISODE, "Episode", "Host", "Show", 3000));
+    let rig = Rig::with("podcast", all, Values::new()).await?;
+    let index = rig.mpd.library.index();
+    assert!(index.track(EPISODE).is_none(), "a podcast is not music");
+    assert!(index.track(&path(0, 1)).is_some());
+    rig.mpd.client.run(&format!("add \"{EPISODE}\"")).await?;
+    rig.mpd.client.run("play").await?;
+    rig.quiet(Some(Quiet::Podcast)).await?;
+    rig.stays(1).await
+}
+
 fn station(name: &str, url: &str) -> tonearm_proto::radio::StationDraft {
     serde_json::from_value(serde_json::json!({ "name": name, "streams": [url] })).unwrap()
 }

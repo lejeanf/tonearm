@@ -243,7 +243,7 @@ test.describe("budgets (CI profile)", { tag: "@budget" }, () => {
           .on("error", reject)
           .end();
       });
-    for (const tab of ["radios", "music/artists", "settings", "player"]) {
+    for (const tab of ["radios", "music/artists", "settings", "player", "podcasts"]) {
       const context = await browser.newContext({ serviceWorkers: "block" });
       const page = await context.newPage();
       await gotoReady(page, `${target.url}/#/${tab}`);
