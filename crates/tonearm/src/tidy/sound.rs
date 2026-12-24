@@ -671,4 +671,42 @@ mod tests {
             );
         }
     }
+
+    fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(body.len() + 8).expect("size").to_be_bytes();
+        [&len[..], name, body].concat()
+    }
+
+    fn m4a_with_tempo(digits: &[u8]) -> Vec<u8> {
+        let data = atom(b"data", &[&[0, 0, 0, 21, 0, 0, 0, 0][..], digits].concat());
+        let list = atom(b"ilst", &atom(b"tmpo", &data));
+        let meta = atom(b"meta", &[&[0; 4][..], &list].concat());
+        atom(b"moov", &atom(b"udta", &meta))
+    }
+
+    #[test]
+    fn a_tempo_is_held_to_its_number() {
+        let dir = TempDir::new("sound-tempo");
+        let cases: [(&str, &[u8], bool); 3] = [
+            ("the same number in more bytes", &[0, 0, 1, 120], true),
+            ("another high byte", &[2, 120], false),
+            ("another low byte", &[1, 121], false),
+        ];
+        let mut a = held(&dir, "a.m4a", &m4a_with_tempo(&[1, 120]));
+        for (name, digits, kept) in cases {
+            let mut b = held(&dir, "b.m4a", &m4a_with_tempo(digits));
+            assert_eq!(
+                keeps_atoms(&mut a, &mut b, &[]).expect("items"),
+                kept,
+                "{name}"
+            );
+        }
+        let long = |first: u8| m4a_with_tempo(&[first, 0, 0, 0, 0, 0, 0, 0, 120]);
+        let mut a = held(&dir, "c.m4a", &long(1));
+        let mut b = held(&dir, "d.m4a", &long(2));
+        assert!(
+            !keeps_atoms(&mut a, &mut b, &[]).expect("items"),
+            "a number too long to read"
+        );
+    }
 }

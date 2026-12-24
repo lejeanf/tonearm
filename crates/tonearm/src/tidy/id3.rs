@@ -832,3 +832,178 @@ pub fn lost_frame(before: Option<&Head>, after: Option<&Head>, fields: &[Field])
         .is_none_or(|t| private(t).iter().all(|p| p.0 == b"GEOB" || now.contains(p)));
     (!bytes_kept).then(|| "PRIV".to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+
+    fn frame(id: &str, flags: [u8; 2], body: &[u8]) -> Frame {
+        Frame {
+            id: id.as_bytes().to_vec(),
+            flags,
+            body: body.to_vec(),
+        }
+    }
+
+    fn raw(major: u8, clean: bool, frames: Vec<Frame>) -> Raw {
+        Raw {
+            major,
+            flags: 0,
+            frames,
+            complete: true,
+            clean,
+        }
+    }
+
+    fn tag(flags: u8, frames: &[Frame]) -> Vec<u8> {
+        let mut body = if flags & 0x40 == 0 {
+            Vec::new()
+        } else {
+            vec![0, 0, 0, 6, 0, 0, 0, 0, 0, 0]
+        };
+        for f in frames {
+            body.extend(&f.id);
+            body.extend(u32::try_from(f.body.len()).expect("size").to_be_bytes());
+            body.extend(f.flags);
+            body.extend(&f.body);
+        }
+        let size = u8::try_from(body.len())
+            .ok()
+            .filter(|n| *n < 128)
+            .expect("a short tag");
+        [&[b'I', b'D', b'3', 3, 0, flags, 0, 0, 0, size][..], &body].concat()
+    }
+
+    type Case = (&'static str, &'static str, [u8; 2], &'static [u8], bool);
+
+    #[test]
+    fn a_date_frame_is_set_aside_only_when_it_is_plain_text_no_reader_takes() {
+        let cases: [Case; 9] = [
+            ("two years", "TYER", [0, 0], b"\x002007/2008", true),
+            ("four letters", "TYER", [0, 0], b"\x00abcd", true),
+            ("three digits", "TYER", [0, 0], b"\x00201", true),
+            (
+                "four digits in two-byte text",
+                "TYER",
+                [0, 0],
+                b"\x012013",
+                true,
+            ),
+            ("one year", "TYER", [0, 0], b"\x002013", false),
+            ("no text", "TYER", [0, 0], b"\x00", false),
+            ("no body", "TYER", [0, 0], b"", false),
+            ("a packed frame", "TYER", [0, 0x80], b"\x002007/2008", false),
+            (
+                "a frame that holds no date",
+                "TIT2",
+                [0, 0],
+                b"\x09abcd",
+                false,
+            ),
+        ];
+        for (name, id, flags, body, aside) in cases {
+            let mut tag = raw(3, true, vec![frame(id, flags, body)]);
+            assert_eq!(set_aside(&mut tag, false), aside, "{name}");
+            assert_eq!(tag.frames[0].id[0] == ASIDE, aside, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_tag_with_two_things_to_mend_is_mended() {
+        let title = frame("TIT2", [0, 0], b"\x00A title");
+        let unnamed = frame("COMM", [0, 0], b"\x00\x00\x00\x00\x00a note");
+        let twice = frame("TYER", [0, 0], b"\x002013\x002013");
+        let odd = frame("TYER", [0, 0], b"\x002007/2008");
+        let cases = [
+            ("nothing", 0, vec![title], false),
+            (
+                "a language and a year twice",
+                0,
+                vec![unnamed, twice.clone()],
+                true,
+            ),
+            (
+                "an extended header and a year twice",
+                0x40,
+                vec![twice],
+                true,
+            ),
+            ("an extended header and an odd year", 0x40, vec![odd], true),
+        ];
+        for (name, flags, frames, changed) in cases {
+            let now = mended(&tag(flags, &frames), false);
+            assert_eq!(now.is_some(), changed, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_comment_language_is_named_only_in_a_clean_tag_of_a_later_version() {
+        let cases = [
+            ("v2.3", 3, true, true),
+            ("v2.4", 4, true, true),
+            ("leftovers after the frames", 3, false, false),
+            ("v2.2", 2, true, false),
+        ];
+        for (name, major, clean, named) in cases {
+            let comment = frame("COMM", [0, 0], b"\x00\x00\x00\x00\x00a note");
+            let mut tag = raw(major, clean, vec![comment]);
+            assert_eq!(name_languages(&mut tag), named, "{name}");
+            assert_eq!(&tag.frames[0].body[1..4] == b"XXX", named, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_v22_tag_has_no_extended_header_to_drop() {
+        let frames = b"TT2\x00\x00\x06\x00title";
+        let old = [&[b'I', b'D', b'3', 2, 0, 0x40, 0, 0, 0, 12][..], frames].concat();
+        assert!(mended(&old, false).is_none(), "v2.2");
+        let later = tag(0x40, &[frame("TIT2", [0, 0], b"\x00title")]);
+        assert!(mended(&later, false).is_some(), "v2.3");
+    }
+
+    fn sized(len: usize, big: bool) -> [u8; 4] {
+        let len = u32::try_from(len).expect("size");
+        if big {
+            len.to_be_bytes()
+        } else {
+            len.to_le_bytes()
+        }
+    }
+
+    fn chunk(id: &[u8; 4], body: &[u8], big: bool) -> Vec<u8> {
+        let pad = &[0][..body.len() % 2];
+        [&id[..], &sized(body.len(), big), body, pad].concat()
+    }
+
+    fn container(id3: &[u8], big: bool) -> Vec<u8> {
+        let body = [
+            b"WAVE".to_vec(),
+            chunk(b"fmt ", &[7; 16], big),
+            chunk(b"id3 ", id3, big),
+            chunk(b"data", &[9; 5], big),
+        ]
+        .concat();
+        [&b"RIFF"[..], &sized(body.len(), big), &body].concat()
+    }
+
+    #[test]
+    fn a_chunk_that_takes_another_tag_keeps_its_neighbours_and_its_padding() {
+        let dir = TempDir::new("id3-rechunk");
+        for big in [false, true] {
+            for (old, new) in [(11, 13), (11, 12), (12, 13), (12, 14)] {
+                let (path, copy) = (dir.join("a"), dir.join("b"));
+                std::fs::write(&path, container(&vec![1; old], big)).expect("write");
+                let mut from = File::open(&path).expect("open");
+                let mut to = File::create(&copy).expect("create");
+                let tag = vec![2; new];
+                rechunked(&mut from, &mut to, 44, &tag, big).expect("rechunked");
+                assert_eq!(
+                    std::fs::read(&copy).expect("read"),
+                    container(&tag, big),
+                    "{old} bytes to {new}, big {big}"
+                );
+            }
+        }
+    }
+}
