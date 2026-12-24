@@ -1100,6 +1100,51 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_only_a_tag_to_repair_is_read() {
+        let (_d, path) = put("only", &tag(&[("TALB", unmarked("Old album"))]));
+        assert_eq!(
+            read(&path, &[Field::Album]),
+            Ok(vec![one(Field::Album, "Old album")])
+        );
+    }
+
+    #[test]
+    fn a_read_takes_no_more_than_the_start_of_the_sound() {
+        let mut bytes = tag(&[("TALB", unmarked("Old album"))]);
+        let head = bytes.len();
+        bytes.extend(mp3().repeat(1500));
+        assert!(bytes.len() > head + READ_AHEAD + 4096, "fixture");
+        let (_d, path) = put("ahead", &bytes);
+        let mut source = open(&path).expect("open");
+        let tagged = Tagged {
+            kind: source.kind,
+            lead: source.lead,
+            head: source.head.as_ref(),
+            chunk: None,
+        };
+        let seen = through(&mut source.file, &tagged, false, &[Field::Album], true);
+        assert_eq!(
+            seen.map(|s| s.values),
+            Ok(vec![one(Field::Album, "Old album")])
+        );
+        let reached = source.file.stream_position().expect("position");
+        assert_eq!(reached, (head + READ_AHEAD) as u64, "bytes read");
+    }
+
+    #[test]
+    fn the_check_after_a_write_does_not_forgive_what_a_read_forgives() {
+        let frames = b"TT2\x00\x00\x0A\x00Old titleTYE\x00\x00\x08\x00unknown";
+        let mut file = [&[b'I', b'D', b'3', 2, 0, 0, 0, 0, 0, 30][..], frames].concat();
+        file.extend(mp3());
+        let seen = |forgiving| {
+            let mut bytes = Cursor::new(file.clone());
+            look(FileType::Mpeg, &mut bytes, true, &[Field::Title], forgiving).map(|s| s.values)
+        };
+        assert_eq!(seen(true), Ok(vec![one(Field::Title, "Old title")]));
+        assert_eq!(seen(false), Err(FileError::Unreadable));
+    }
+
+    #[test]
     fn utf16_without_a_byte_order_mark_is_read_and_repaired() {
         let (_d, path) = put("bom", &without_bom());
         let fields = [Field::Album, Field::Artist, Field::AlbumArtist];

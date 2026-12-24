@@ -695,6 +695,34 @@ fn an_id3v22_file_with_an_unknown_year_is_still_read() {
 }
 
 #[test]
+fn a_date_only_a_strict_reader_refuses_is_kept_as_it_is() {
+    let odd = audio::frame(4, "TDEN", &audio::latin("2013 "));
+    let frames = [
+        audio::frame(4, "TIT2", &audio::latin("Old title")),
+        odd.clone(),
+    ]
+    .concat();
+    let tag = audio::id3v2(4, &frames);
+    let mut failures = Vec::new();
+    for (kind, bytes) in [
+        (Kind::Mp3V24, [tag.clone(), audio::mpeg(1500)].concat()),
+        (Kind::Wav, audio::wav(Some(&tag), 1500)),
+        (Kind::Aiff, audio::aiff(Some(&tag), 1500)),
+    ] {
+        let (_folder, path) = folder_with("quirk", kind, &bytes);
+        if let Err(e) = tags::write(&path, &title("A new title")) {
+            failures.push(format!("{kind:?}: {e:?}"));
+            continue;
+        }
+        let after = std::fs::read(&path).expect("read");
+        if found(&after, &odd).len() != 1 || !found(&after, b"XDEN").is_empty() {
+            failures.push(format!("{kind:?}: the date frame is not as it was"));
+        }
+    }
+    all_pass(&failures);
+}
+
+#[test]
 fn an_id3_file_with_an_unknown_year_is_still_read() {
     let tag = audio::id3v2(3, &with_frame("TYER", &audio::latin("unknown")));
     let mut failures = Vec::new();
