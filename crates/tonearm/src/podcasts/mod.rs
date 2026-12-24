@@ -470,9 +470,7 @@ impl Podcasts {
             let mut shown = 0u8;
             self.fetcher
                 .download(&e.url, &mut file, MAX_EPISODE_BYTES, |done, total| {
-                    let pct = total
-                        .and_then(|t| (done * 100).checked_div(t))
-                        .map_or(0, |p| u8::try_from(p.min(99)).unwrap_or(99));
+                    let pct = percent(done, total);
                     if pct != shown {
                         shown = pct;
                         lock(&self.downloading).insert(key.clone(), pct);
@@ -648,6 +646,12 @@ impl Podcasts {
     }
 }
 
+fn percent(done: u64, total: Option<u64>) -> u8 {
+    total
+        .and_then(|t| done.saturating_mul(100).checked_div(t))
+        .map_or(0, |p| u8::try_from(p.min(99)).unwrap_or(99))
+}
+
 async fn listening(player: &crate::engine::Handle) -> Option<play::Heard> {
     let client = player.client();
     let status = client.run("status").await.ok()?;
@@ -754,6 +758,85 @@ mod tests {
         assert_eq!(first.categories, ["Music"]);
         assert!(first.explicit);
         assert_eq!(first.episode.state, EpisodeState::Downloaded);
+    }
+
+    fn arc(dir: &TempDir) -> Arc<Podcasts> {
+        std::fs::create_dir_all(dir.join("music/Podcasts/a")).unwrap();
+        Arc::new(seeded(dir))
+    }
+
+    #[tokio::test]
+    async fn removing_a_download_whose_file_is_already_gone_still_clears_it() {
+        let dir = TempDir::new("podcast-gone");
+        let podcasts = arc(&dir);
+        let kept = dir.join("music/Podcasts/a/0000000000000002.mp3");
+        std::fs::write(&kept, b"x").unwrap();
+        podcasts
+            .remove_download(1, "0000000000000001")
+            .await
+            .unwrap();
+        assert!(kept.exists(), "only the named file is removed");
+        let state = |id: &str| {
+            podcasts
+                .library()
+                .episodes
+                .into_iter()
+                .find(|e| e.episode.id == id)
+                .unwrap()
+                .episode
+                .state
+        };
+        assert_eq!(state("0000000000000001"), EpisodeState::Remote);
+        podcasts
+            .remove_download(1, "0000000000000002")
+            .await
+            .unwrap();
+        assert!(!kept.exists());
+        assert_eq!(state("0000000000000002"), EpisodeState::Remote);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_removed_keeps_its_download_state() {
+        let dir = TempDir::new("podcast-stuck");
+        let podcasts = arc(&dir);
+        let stuck = dir.join("music/Podcasts/a/0000000000000001.mp3");
+        std::fs::create_dir_all(stuck.join("inside")).unwrap();
+        let err = podcasts.remove_download(1, "0000000000000001").await;
+        assert!(matches!(err, Err(PodcastError::Player(_))));
+        let still = podcasts
+            .library()
+            .episodes
+            .into_iter()
+            .find(|e| e.episode.id == "0000000000000001")
+            .unwrap();
+        assert_eq!(still.episode.state, EpisodeState::Downloaded);
+    }
+
+    #[tokio::test]
+    async fn a_stored_path_that_climbs_out_of_the_podcasts_folder_is_never_deleted() {
+        let dir = TempDir::new("podcast-climb");
+        let podcasts = arc(&dir);
+        let outside = dir.join("music/outside.mp3");
+        std::fs::write(&outside, b"x").unwrap();
+        for bad in ["Podcasts/../outside.mp3", "Podcasts//a.mp3", "outside.mp3"] {
+            podcasts
+                .episodes
+                .update(1, "0000000000000001", |e| e.file = Some(bad.to_owned()))
+                .unwrap();
+            let err = podcasts.remove_download(1, "0000000000000001").await;
+            assert!(matches!(err, Err(PodcastError::Invalid(_))), "{bad}");
+            assert!(outside.exists(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn progress_is_a_whole_percent_that_never_reaches_a_hundred_before_the_end() {
+        assert_eq!(percent(50, Some(200)), 25);
+        assert_eq!(percent(1, Some(200)), 0);
+        assert_eq!(percent(199, Some(200)), 99);
+        assert_eq!(percent(200, Some(200)), 99);
+        assert_eq!(percent(500, Some(0)), 0);
+        assert_eq!(percent(500, None), 0);
     }
 
     #[test]

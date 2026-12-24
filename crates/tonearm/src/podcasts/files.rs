@@ -97,6 +97,29 @@ mod tests {
     }
 
     #[test]
+    fn each_audio_container_is_recognised_by_its_first_bytes() {
+        for head in [
+            &b"ID3\x04rest"[..],
+            b"OggSxxxxxxxx",
+            b"fLaCxxxxxxxx",
+            b"RIFFxxxxWAVE",
+            b"\x00\x00\x00\x18ftypM4A ",
+            b"\xff\xfbxxxxxxxx",
+        ] {
+            assert!(looks_like_audio(head), "{head:?}");
+        }
+        for head in [
+            &b"<!DOCTYPE html>"[..],
+            b"{\"a\":1}",
+            b"",
+            b"\xff",
+            b"\x00\x00\x00\x18ftyp"[..7].as_ref(),
+        ] {
+            assert!(!looks_like_audio(head), "{head:?}");
+        }
+    }
+
+    #[test]
     fn audio_is_told_from_an_error_page() {
         assert!(looks_like_audio(b"ID3\x04\0\0"));
         assert!(looks_like_audio(&[0xff, 0xfb, 0x90, 0x00]));

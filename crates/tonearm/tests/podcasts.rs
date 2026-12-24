@@ -365,6 +365,10 @@ async fn episodes_are_listed_downloaded_checked_and_removed() -> TestResult {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&file)?.permissions().mode() & 0o777;
         assert_eq!(mode, 0o640, "the player's group can read it, others cannot");
+        for dir in [music.join("Podcasts"), music.join("Podcasts/studio-notes")] {
+            let mode = std::fs::metadata(&dir)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o750, "{}", dir.display());
+        }
     }
 
     let (status, _) = call(
