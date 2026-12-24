@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tonearm_proto::podcasts::{EpisodeState, LibraryEpisode};
+use serde::{Deserialize, Serialize};
+
+use crate::podcasts::{EpisodeState, LibraryEpisode};
 
 const DAY_MS: u64 = 86_400_000;
 const SHORT_S: u32 = 15 * 60;
@@ -154,7 +156,7 @@ impl Grouping {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub title: String,
     pub items: Vec<LibraryEpisode>,
@@ -319,9 +321,67 @@ fn single(title: &str, items: Vec<LibraryEpisode>) -> Vec<Group> {
     }
 }
 
+macro_rules! keyed {
+    ($ty:ident { $($variant:ident => $key:literal),+ $(,)? }) => {
+        impl $ty {
+            pub fn key(self) -> &'static str {
+                match self {
+                    $($ty::$variant => $key),+
+                }
+            }
+
+            pub fn from_key(key: &str) -> Option<Self> {
+                match key {
+                    $($key => Some($ty::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+keyed!(Length { Any => "any", Short => "short", Medium => "medium", Long => "long" });
+keyed!(Recent { Any => "any", Week => "week", Month => "month", Year => "year" });
+keyed!(Grouping {
+    Continue => "continue",
+    New => "new",
+    Topic => "topic",
+    Length => "length",
+    Host => "host",
+    Because => "because",
+});
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseView {
+    pub groups: Vec<Group>,
+    pub categories: Vec<String>,
+    pub languages: Vec<String>,
+    pub total: usize,
+}
+
+pub fn browse(
+    filters: &Filters,
+    grouping: Grouping,
+    all: &[LibraryEpisode],
+    now_ms: u64,
+) -> BrowseView {
+    let shown: Vec<LibraryEpisode> = all
+        .iter()
+        .filter(|i| filters.keeps(i, now_ms))
+        .cloned()
+        .collect();
+    let (categories, languages) = choices(all);
+    BrowseView {
+        groups: groups(grouping, &shown, all),
+        categories,
+        languages,
+        total: all.len(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use tonearm_proto::podcasts::Episode;
+    use crate::podcasts::Episode;
 
     use super::*;
 
@@ -548,5 +608,31 @@ mod tests {
         let (categories, languages) = choices(&[a, b]);
         assert_eq!(categories, ["Arts", "Music"]);
         assert_eq!(languages, ["en"]);
+    }
+
+    #[test]
+    fn keys_round_trip_and_a_view_counts_what_filters_hide() {
+        for l in Length::ALL {
+            assert_eq!(Length::from_key(l.key()), Some(l));
+        }
+        for r in Recent::ALL {
+            assert_eq!(Recent::from_key(r.key()), Some(r));
+        }
+        for g in Grouping::ALL {
+            assert_eq!(Grouping::from_key(g.key()), Some(g));
+        }
+        assert_eq!(Grouping::from_key("sideways"), None);
+        let mut started = item(1, "A", "a");
+        started.episode.position_ms = 1;
+        started.categories = vec!["Music".into()];
+        let hidden = Filters {
+            category: "News".into(),
+            ..Filters::default()
+        };
+        let view = browse(&hidden, Grouping::Continue, &[started.clone()], NOW);
+        assert!(view.groups.is_empty());
+        assert_eq!((view.total, view.categories), (1, vec!["Music".to_owned()]));
+        let view = browse(&Filters::default(), Grouping::Continue, &[started], NOW);
+        assert_eq!(view.groups.len(), 1);
     }
 }

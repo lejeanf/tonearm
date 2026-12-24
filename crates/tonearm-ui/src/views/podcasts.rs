@@ -1,19 +1,19 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::podcasts::{
-    Episode, EpisodeRef, EpisodeState, FeedRef, Library, LibraryEpisode, PlayEpisode,
-    PodcastSearch, Show, ShowEpisodes,
+    Episode, EpisodeRef, EpisodeState, FeedRef, LibraryEpisode, PlayEpisode, PodcastSearch, Show,
+    ShowEpisodes,
 };
 
-use super::podcast_browse::{Filters, Grouping, Length, Recent, choices, groups};
 use crate::http;
 use crate::live::fmt_ms;
 use crate::route::{Route, Section};
 use crate::ui::{Ic, failed, loading, store};
+use tonearm_proto::podcast_browse::{BrowseView, Filters, Grouping, Length, Recent};
 
 const SEARCH: &str = "/api/podcasts/search?q=";
 const EPISODES: &str = "/api/podcasts/episodes?feed=";
-const LIBRARY: &str = "/api/podcasts/library";
+const BROWSE: &str = "/api/podcasts/browse";
 const POLL_MS: u64 = 2000;
 
 type Found = Option<Result<PodcastSearch, String>>;
@@ -141,36 +141,141 @@ fn act_on(
     });
 }
 
-type Lib = Option<Result<Library, String>>;
+type Lib = Option<Result<BrowseView, String>>;
 
-fn pick<T: Copy + PartialEq>(all: &[T], text: &str, label: impl Fn(T) -> &'static str) -> T {
+fn pick<T: Copy>(all: &[T], text: &str, label: impl Fn(T) -> &'static str) -> T {
     all.iter()
         .copied()
         .find(|v| label(*v) == text)
         .unwrap_or(all[0])
 }
 
+fn browse_url(f: &Filters, g: Grouping) -> String {
+    let flag = |on: bool| if on { "1" } else { "0" };
+    format!(
+        "{BROWSE}?group={}&category={}&language={}&length={}&recent={}&hide_explicit={}&downloaded={}&unplayed={}",
+        g.key(),
+        http::seg(&f.category),
+        http::seg(&f.language),
+        f.length.key(),
+        f.recent.key(),
+        flag(f.hide_explicit),
+        flag(f.downloaded),
+        flag(f.unplayed),
+    )
+}
+
 #[component]
 fn Browse() -> impl IntoView {
     let st = store();
-    let lib: RwSignal<Lib> = RwSignal::new(None);
-    let load = move || {
-        spawn_local(async move {
-            let got = http::get::<Library>(LIBRARY).await.map_err(String::from);
-            lib.try_set(Some(got));
-        });
-    };
-    load();
+    let data: RwSignal<Lib> = RwSignal::new(None);
+    let options = RwSignal::new((Vec::<String>::new(), Vec::<String>::new()));
     let filters = RwSignal::new(Filters::default());
     let grouping = RwSignal::new(Grouping::Continue);
+    let turn = StoredValue::new(0u32);
+    let load = move || {
+        let url = browse_url(&filters.get_untracked(), grouping.get_untracked());
+        let n = turn.get_value() + 1;
+        turn.set_value(n);
+        spawn_local(async move {
+            let got = http::get::<BrowseView>(&url).await.map_err(String::from);
+            if turn.try_get_value() != Some(n) {
+                return;
+            }
+            if let Ok(v) = &got {
+                let seen = (v.categories.clone(), v.languages.clone());
+                if options.get_untracked() != seen {
+                    options.try_set(seen);
+                }
+            }
+            data.try_set(Some(got));
+        });
+    };
+    Effect::new(move |_| {
+        filters.track();
+        grouping.track();
+        load();
+    });
+    let toggle = move |name: &'static str, on: fn(&Filters) -> bool, flip: fn(&mut Filters)| {
+        view! {
+            <button
+                class="chip"
+                type="button"
+                aria-pressed=move || filters.with(on).to_string()
+                on:click=move |_| filters.update(flip)
+            >
+                {name}
+            </button>
+        }
+    };
     view! {
-        {move || match lib.get() {
+        <div class="pad" role="group" aria-label="Filters">
+            <label class="muted">
+                "Group by "
+                <select
+                    class="inp"
+                    aria-label="Group by"
+                    on:change=move |e| {
+                        grouping.set(pick(&Grouping::ALL, &event_target_value(&e), Grouping::label))
+                    }
+                >
+                    {Grouping::ALL.iter().map(|g| view! { <option>{g.label()}</option> }).collect_view()}
+                </select>
+            </label>
+            <select
+                class="inp"
+                aria-label="Category"
+                on:change=move |e| {
+                    let v = event_target_value(&e);
+                    filters.update(|f| f.category = v)
+                }
+            >
+                <option value="">"Any category"</option>
+                {move || options.get().0.into_iter().map(|c| view! { <option>{c}</option> }).collect_view()}
+            </select>
+            <select
+                class="inp"
+                aria-label="Language"
+                on:change=move |e| {
+                    let v = event_target_value(&e);
+                    filters.update(|f| f.language = v)
+                }
+            >
+                <option value="">"Any language"</option>
+                {move || options.get().1.into_iter().map(|c| view! { <option>{c}</option> }).collect_view()}
+            </select>
+            <select
+                class="inp"
+                aria-label="Length"
+                on:change=move |e| {
+                    let v = pick(&Length::ALL, &event_target_value(&e), Length::label);
+                    filters.update(|f| f.length = v)
+                }
+            >
+                {Length::ALL.iter().map(|l| view! { <option>{l.label()}</option> }).collect_view()}
+            </select>
+            <select
+                class="inp"
+                aria-label="Last published"
+                on:change=move |e| {
+                    let v = pick(&Recent::ALL, &event_target_value(&e), Recent::label);
+                    filters.update(|f| f.recent = v)
+                }
+            >
+                {Recent::ALL.iter().map(|l| view! { <option>{l.label()}</option> }).collect_view()}
+            </select>
+            <div class="chips">
+                {toggle("Hide explicit", |f| f.hide_explicit, |f| f.hide_explicit = !f.hide_explicit)}
+                {toggle("Downloaded", |f| f.downloaded, |f| f.downloaded = !f.downloaded)}
+                {toggle("Unplayed", |f| f.unplayed, |f| f.unplayed = !f.unplayed)}
+            </div>
+        </div>
+        {move || match data.get() {
             None => loading("Reading your podcasts…"),
             Some(Err(e)) => failed(e),
-            Some(Ok(all)) => {
-                let (categories, languages) = choices(&all.episodes);
-                let empty = all.episodes.is_empty();
-                let all = StoredValue::new(all.episodes);
+            Some(Ok(v)) => {
+                let empty = v.total == 0;
+                let none = v.groups.is_empty() && !empty;
                 view! {
                     {empty
                         .then(|| {
@@ -180,125 +285,24 @@ fn Browse() -> impl IntoView {
                                 </p>
                             }
                         })}
-                    <div class="pad" role="group" aria-label="Filters">
-                        <label class="muted">
-                            "Group by "
-                            <select
-                                class="inp"
-                                aria-label="Group by"
-                                on:change=move |e| {
-                                    grouping.set(pick(&Grouping::ALL, &event_target_value(&e), Grouping::label))
-                                }
-                            >
-                                {Grouping::ALL
-                                    .iter()
-                                    .map(|g| view! { <option>{g.label()}</option> })
-                                    .collect_view()}
-                            </select>
-                        </label>
-                        <select
-                            class="inp"
-                            aria-label="Category"
-                            on:change=move |e| {
-                                let v = event_target_value(&e);
-                                filters.update(|f| f.category = v)
+                    {none.then(|| view! { <p class="muted pad">"Nothing matches."</p> })}
+                    {v
+                        .groups
+                        .into_iter()
+                        .map(|grp| {
+                            let title = grp.title.clone();
+                            view! {
+                                <h2 class="sub">{grp.title}</h2>
+                                <ul class="list" aria-label=title>
+                                    {grp
+                                        .items
+                                        .into_iter()
+                                        .map(|item| browse_row(item, st, load))
+                                        .collect_view()}
+                                </ul>
                             }
-                        >
-                            <option value="">"Any category"</option>
-                            {categories.into_iter().map(|c| view! { <option>{c}</option> }).collect_view()}
-                        </select>
-                        <select
-                            class="inp"
-                            aria-label="Language"
-                            on:change=move |e| {
-                                let v = event_target_value(&e);
-                                filters.update(|f| f.language = v)
-                            }
-                        >
-                            <option value="">"Any language"</option>
-                            {languages.into_iter().map(|c| view! { <option>{c}</option> }).collect_view()}
-                        </select>
-                        <select
-                            class="inp"
-                            aria-label="Length"
-                            on:change=move |e| {
-                                let v = pick(&Length::ALL, &event_target_value(&e), Length::label);
-                                filters.update(|f| f.length = v)
-                            }
-                        >
-                            {Length::ALL.iter().map(|l| view! { <option>{l.label()}</option> }).collect_view()}
-                        </select>
-                        <select
-                            class="inp"
-                            aria-label="Last published"
-                            on:change=move |e| {
-                                let v = pick(&Recent::ALL, &event_target_value(&e), Recent::label);
-                                filters.update(|f| f.recent = v)
-                            }
-                        >
-                            {Recent::ALL.iter().map(|l| view! { <option>{l.label()}</option> }).collect_view()}
-                        </select>
-                        <div class="chips">
-                            <button
-                                class="chip"
-                                type="button"
-                                aria-pressed=move || filters.with(|f| f.hide_explicit).to_string()
-                                on:click=move |_| filters.update(|f| f.hide_explicit = !f.hide_explicit)
-                            >
-                                "Hide explicit"
-                            </button>
-                            <button
-                                class="chip"
-                                type="button"
-                                aria-pressed=move || filters.with(|f| f.downloaded).to_string()
-                                on:click=move |_| filters.update(|f| f.downloaded = !f.downloaded)
-                            >
-                                "Downloaded"
-                            </button>
-                            <button
-                                class="chip"
-                                type="button"
-                                aria-pressed=move || filters.with(|f| f.unplayed).to_string()
-                                on:click=move |_| filters.update(|f| f.unplayed = !f.unplayed)
-                            >
-                                "Unplayed"
-                            </button>
-                        </div>
-                    </div>
-                    {move || {
-                        let now = crate::auto::now_ms();
-                        let f = filters.get();
-                        let g = grouping.get();
-                        let groups = all
-                            .with_value(|all| {
-                                let shown: Vec<LibraryEpisode> = all
-                                    .iter()
-                                    .filter(|i| f.keeps(i, now))
-                                    .cloned()
-                                    .collect();
-                                groups(g, &shown, all)
-                            });
-                        let none = groups.is_empty() && !empty;
-                        view! {
-                            {none.then(|| view! { <p class="muted pad">"Nothing matches."</p> })}
-                            {groups
-                                .into_iter()
-                                .map(|grp| {
-                                    let title = grp.title.clone();
-                                    view! {
-                                        <h2 class="sub">{grp.title}</h2>
-                                        <ul class="list" aria-label=title>
-                                            {grp
-                                                .items
-                                                .into_iter()
-                                                .map(|item| browse_row(item, st, load))
-                                                .collect_view()}
-                                        </ul>
-                                    }
-                                })
-                                .collect_view()}
-                        }
-                    }}
+                        })
+                        .collect_view()}
                 }
                     .into_any()
             }

@@ -109,25 +109,35 @@ test.describe("podcasts", () => {
 
   test("episodes of every show can be filtered and grouped", async ({ page }) => {
     test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
-    const entry = (feed_id: number, show: string, id: string, over: Record<string, unknown>, categories: string[]) => ({
+    const entry = (feed_id: number, show: string, id: string, over: Record<string, unknown>) => ({
       feed_id,
       show,
-      language: "en",
-      categories,
-      episode: { id, title: `${show} ${id}`, published_ms: Date.now() - 86_400_000, duration_s: 1200, state: "remote", ...over },
+      episode: { id, title: `${show} ${id}`, published_ms: 1749520800000, duration_s: 1200, state: "remote", ...over },
     });
-    const episodes = [
-      entry(1, "Studio Notes", "0123456789abcdef", { state: "downloaded", position_ms: 61000, listened_ms: 5 }, ["Music"]),
-      entry(1, "Studio Notes", "1123456789abcdef", { duration_s: 4000 }, ["Music"]),
-      entry(2, "Long Drive", "2123456789abcdef", { duration_s: 300 }, ["Travel"]),
-    ];
-    await page.route("**/api/podcasts/library", (route) => route.fulfill({ json: { episodes } }));
+    const resumed = entry(1, "Studio Notes", "0123456789abcdef", { state: "downloaded", position_ms: 61000 });
+    const long = entry(1, "Studio Notes", "1123456789abcdef", { duration_s: 4000 });
+    const short = entry(2, "Long Drive", "2123456789abcdef", { duration_s: 300 });
+    const asked: string[] = [];
+    await page.route("**/api/podcasts/browse*", (route) => {
+      const url = new URL(route.request().url());
+      asked.push(url.search);
+      const p = url.searchParams;
+      let groups = [{ title: "Continue listening", items: [resumed] }];
+      if (p.get("group") === "topic") {
+        groups = [
+          { title: "Music", items: [resumed, long] },
+          { title: "Travel", items: [short] },
+        ];
+      }
+      if (p.get("length") === "short") groups = [{ title: "Travel", items: [short] }];
+      if (p.get("downloaded") === "1") groups = [{ title: "Music", items: [resumed] }];
+      return route.fulfill({ json: { groups, categories: ["Music", "Travel"], languages: ["en"], total: 3 } });
+    });
     await gotoReady(page, `${target.url}/#/podcasts`);
     await page.getByRole("button", { name: "Episodes", exact: true }).click();
 
     await expect(page.getByRole("heading", { name: "Continue listening" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Resume: Studio Notes 0123456789abcdef" })).toBeVisible();
-    await expect(page.getByText("Studio Notes 2123456789abcdef")).toHaveCount(0);
 
     await page.getByLabel("Group by").selectOption("By topic");
     await expect(page.getByRole("heading", { name: "Music" })).toBeVisible();
@@ -141,5 +151,9 @@ test.describe("podcasts", () => {
     await page.getByRole("button", { name: "Downloaded", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Travel" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Resume: Studio Notes 0123456789abcdef" })).toBeVisible();
+    const last = new URLSearchParams(asked[asked.length - 1]);
+    expect(last.get("group")).toBe("topic");
+    expect(last.get("downloaded")).toBe("1");
+    expect(last.get("length")).toBe("any");
   });
 });

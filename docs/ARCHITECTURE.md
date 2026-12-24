@@ -1829,11 +1829,14 @@ lazy chunk, `views/podcasts.rs`).
   length or the player moves on after that point. Position is stored by Tonearm, not in the player's
   stickers. The −30/−15/+15/+30 buttons in the player seek relative to the current time and show only
   for `Podcasts/` entries. Each save also stamps the episode's `listened_ms`, as does starting it.
-- **Browsing.** `GET /api/podcasts/library` returns the saved episodes of every subscription, newest
-  first (at most 3000), each with its show's name, author, language, categories and explicit flag and
-  the same episode view as the show page. It reads only saved data and makes no outside request. The
-  **Episodes** switch of the tab filters and groups that list in the page (`views/podcast_browse.rs`,
-  inside the podcasts chunk). Filters: category, language (the part before `-`), length (under 15
+- **Browsing.** `GET /api/podcasts/browse` takes `group` (`continue`, `new`, `topic`, `length`, `host`,
+  `because`) and the filters `category`, `language`, `length` (`any`, `short`, `medium`, `long`),
+  `recent` (`any`, `week`, `month`, `year`), `hide_explicit`, `downloaded` and `unplayed` (`1` to turn on).
+  It works on the saved episodes of every subscription, newest first (at most 3000), each with its show's
+  name, author, language, categories and explicit flag and the same episode view as the show page, and
+  answers `{groups, categories, languages, total}`; it makes no outside request. The rules are pure
+  functions in `tonearm-proto/src/podcast_browse.rs`, run by the server so the page carries none of them;
+  the **Episodes** switch of the tab only asks and draws. Filters: category, language (the part before `-`), length (under 15
   minutes, 15 to 45, over 45; an unknown length matches none of them), last published (week, month,
   year), hide explicit, downloaded, unplayed. Groupings: Continue listening (started, not played,
   latest listened first), New since you last listened (unplayed, published after that show's latest

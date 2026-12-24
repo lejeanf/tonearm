@@ -328,9 +328,13 @@ async fn episodes_are_listed_downloaded_checked_and_removed() -> TestResult {
         done = state_of(first.clone()).await;
     }
     assert_eq!(done["state"], "downloaded", "{done}");
-    let (status, library) = call(&h, "GET", "/api/podcasts/library", None).await;
+    let (status, library) = call(&h, "GET", "/api/podcasts/browse?group=topic", None).await;
     assert_eq!(status, 200, "{library}");
-    let entries = library["episodes"].as_array().unwrap();
+    assert_eq!(library["total"], 2);
+    let groups = library["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["title"], "Other");
+    let entries = groups[0]["items"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert!(
         entries
@@ -343,6 +347,15 @@ async fn episodes_are_listed_downloaded_checked_and_removed() -> TestResult {
             .any(|e| e["episode"]["id"] == first && e["episode"]["state"] == "downloaded")
     );
     assert!(!library.to_string().contains("ep1.mp3"));
+    let (_, narrowed) = call(
+        &h,
+        "GET",
+        "/api/podcasts/browse?group=topic&downloaded=1",
+        None,
+    )
+    .await;
+    assert_eq!(narrowed["groups"][0]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(narrowed["total"], 2);
     let file = music.join(format!(
         "Podcasts/studio-notes/first-one-{}.mp3",
         &first[..8]

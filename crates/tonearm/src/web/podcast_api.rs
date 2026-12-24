@@ -3,6 +3,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use tonearm_proto::podcast_browse::{Filters, Grouping, Length, Recent};
 use tonearm_proto::podcasts::{EpisodeRef, FeedRef, KeysRequest, PlayEpisode};
 
 use super::guard::{self, Gate, MAX_JSON, no_store};
@@ -28,8 +29,8 @@ pub(super) fn routes(app: &AppState) -> Router<AppState> {
             guard::origin_layer(app, get(episodes)),
         )
         .route(
-            "/api/podcasts/library",
-            guard::origin_layer(app, get(library)),
+            "/api/podcasts/browse",
+            guard::origin_layer(app, get(browse)),
         )
         .route("/api/podcasts/download", gated(post(download)))
         .route(
@@ -102,8 +103,20 @@ async fn episodes(State(app): State<AppState>, uri: Uri) -> Response {
     }
 }
 
-async fn library(State(app): State<AppState>) -> Response {
-    no_store(Json(app.podcasts.library()).into_response())
+async fn browse(State(app): State<AppState>, uri: Uri) -> Response {
+    let text = |key: &str| query_param(&uri, key).unwrap_or_default();
+    let flag = |key: &str| text(key) == "1";
+    let filters = Filters {
+        category: text("category"),
+        language: text("language"),
+        length: Length::from_key(&text("length")).unwrap_or_default(),
+        recent: Recent::from_key(&text("recent")).unwrap_or_default(),
+        hide_explicit: flag("hide_explicit"),
+        downloaded: flag("downloaded"),
+        unplayed: flag("unplayed"),
+    };
+    let grouping = Grouping::from_key(&text("group")).unwrap_or_default();
+    no_store(Json(app.podcasts.browse(&filters, grouping)).into_response())
 }
 
 async fn download(State(app): State<AppState>, req: Request) -> Response {

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tonearm_proto::podcast_browse::{BrowseView, Filters, Grouping, browse};
 use tonearm_proto::podcasts::{
     Episode, EpisodeState, KeysRequest, KeysStatus, Library, LibraryEpisode, MAX_LIBRARY_EPISODES,
     MAX_SEARCH_LEN, PodcastList, PodcastSearch, Show, ShowEpisodes, is_podcast_uri,
@@ -327,6 +328,10 @@ impl Podcasts {
             })
             .await?;
         feed::parse(&fetched.body, self.upgrade_http)
+    }
+
+    pub fn browse(&self, filters: &Filters, grouping: Grouping) -> BrowseView {
+        browse(filters, grouping, &self.library().episodes, now_ms())
     }
 
     pub fn library(&self) -> Library {
