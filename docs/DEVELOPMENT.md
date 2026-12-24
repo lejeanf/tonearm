@@ -502,3 +502,30 @@ included: a required check that never reports blocks the merge, and a renamed on
 reported. So `ci.yml` has no `on.paths` filter. The job fails when a job fails, or is skipped
 without `ci-changes.sh` having said so; a new heavy job goes into its `needs` and its list of
 skippable jobs. The security jobs are not part of it.
+
+### Weekly mutation scan
+
+`mutants.yml` runs [cargo-mutants](https://mutants.rs) over the workspace (`tonearm`,
+`tonearm-proto`, `tonearm-ui`) on Saturdays and on a manual run. It is not a required check and
+no release waits for it. `fuzz/` is outside the workspace and has no tests to run. The
+interface is tested by its native unit tests only, so what only the browser tests catch shows
+as a survivor.
+
+The result is one issue, **Mutation scan**, updated in place: counts, survivors by file and
+timed out mutants. An issue body is limited in size, so a long list is cut there and whole in
+the run's `mutation-report` artifact. Survivors leave the run green. A shard that has no
+result, runs out of time, fails its unmutated tests or stops on a tool error is named in the
+issue and turns the run red.
+
+A scheduled run scans only when a Rust source, a file under a crate's `tests/`, a Cargo
+manifest, `Cargo.lock` or `.cargo/` differs from the commit on the issue's
+`Last completed scan:` line. An incomplete scan writes no such line, and without a readable
+one the next run scans. A manual run always scans:
+
+```sh
+gh workflow run mutants.yml
+```
+
+The work is split into `SHARDS` jobs (in `mutants.yml`), each with a limit inside the six
+hours a job may run; raise it when a shard reports its time limit. The logic is in
+`scripts/mutation-scan.sh`, tested by `scripts/test-mutation-scan.sh`.
