@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeArt {
@@ -312,6 +312,7 @@ struct Model {
     cuts_in: Option<(String, Vec<String>)>,
     ends_with: Option<usize>,
     taken_over: Option<(usize, String)>,
+    held: watch::Sender<Option<String>>,
 }
 
 impl Model {
@@ -649,6 +650,7 @@ impl FakeMpd {
                 cuts_in: None,
                 ends_with: None,
                 taken_over: None,
+                held: watch::Sender::new(None),
             })),
             events,
         }
@@ -732,6 +734,10 @@ impl FakeMpd {
 
     pub fn output(&self, plugin: &str, enabled: bool) {
         self.lock().output = (plugin.to_owned(), enabled);
+    }
+
+    pub fn hold(&self, command: Option<&str>) {
+        self.lock().held.send_replace(command.map(str::to_owned));
     }
 
     pub fn refuse(&self, part_of_path: Option<&str>) {
@@ -1038,6 +1044,11 @@ impl FakeMpd {
                     return;
                 }
                 continue;
+            }
+            let mut held = self.lock().held.subscribe();
+            tokio::select! {
+                _ = kill.recv() => return,
+                _ = held.wait_for(|h| h.as_deref() != Some(name.as_str())) => {}
             }
             let out = match self.execute(&cmd, &mut authed) {
                 Ok(text) => format!("{text}OK\n"),

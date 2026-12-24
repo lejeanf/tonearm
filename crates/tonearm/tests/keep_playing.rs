@@ -91,8 +91,10 @@ async fn serve(
     let seen = Arc::new(Mutex::new(KeepPlaying::default()));
     let (mut watcher, latest) = (connect(&web).await?, seen.clone());
     tokio::spawn(async move {
-        while let Some(Ok(Message::Text(t))) = watcher.next().await {
-            if let Ok(ServerMsg::KeepPlaying(k)) = serde_json::from_str(t.as_ref()) {
+        while let Some(Ok(message)) = watcher.next().await {
+            if let Message::Text(t) = message
+                && let Ok(ServerMsg::KeepPlaying(k)) = serde_json::from_str(t.as_ref())
+            {
                 *latest.lock().unwrap() = k;
             }
         }
@@ -231,6 +233,21 @@ impl Rig {
 
     async fn unhurried(&mut self) -> TestResult {
         self.next_song().await?;
+        self.three_to_come().await
+    }
+
+    async fn play_on(&mut self) -> TestResult {
+        let before = self.playing().await?;
+        let ids = self.ids().await?;
+        let at = ids.iter().position(|id| Some(*id) == before);
+        let after = at.and_then(|at| ids.get(at + 1));
+        let id = *after.ok_or("the queue ended")?;
+        self.tell(Command::PlayFrom { id }).await?;
+        self.moved_from(before).await?;
+        self.three_to_come().await
+    }
+
+    async fn three_to_come(&self) -> TestResult {
         for _ in 0..1000 {
             let snap = self.mpd.player.subscribe().await.ok_or("no player")?.0;
             let at = snap.player.position.ok_or("the music stopped")? as usize;
@@ -242,11 +259,21 @@ impl Rig {
         Err("three to come: never happened".into())
     }
 
-    async fn saved(&self, key: &str) -> Result<serde_json::Value, Failed> {
-        tokio::time::sleep(SETTLED).await;
+    fn on_disk(&self, key: &str) -> serde_json::Value {
         let file = self.dir.join("state").join(FILE_NAME);
-        let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
-        Ok(all[key].clone())
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let all: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        all[key].clone()
+    }
+
+    async fn saved(&self, key: &str, wanted: impl Fn(&serde_json::Value) -> bool) -> TestResult {
+        let mut last = serde_json::Value::Null;
+        let done = eventually("the file", LONG, || {
+            last = self.on_disk(key);
+            wanted(&last)
+        })
+        .await;
+        done.map_err(|_| format!("{key} on disk: {last}").into())
     }
 
     fn tries(&self) -> usize {
@@ -643,8 +670,7 @@ async fn a_suggestion_you_take_out_is_not_offered_again() -> TestResult {
     let id = rig.ids().await?[1];
     rig.tell(Command::QueueRemove { id }).await?;
     for _ in 0..25 {
-        rig.tell(Command::Next).await?;
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        rig.play_on().await?;
         assert!(!rig.queue().contains(&taken), "{taken} came back");
     }
     assert!(rig.queue().len() > 12, "the others do come back");
@@ -688,7 +714,6 @@ async fn an_artist_you_skip_twice_is_left_out() -> TestResult {
     let mut known = 11;
     for at in 1..60 {
         rig.next_song().await?;
-        tokio::time::sleep(Duration::from_millis(60)).await;
         eventually("the queue is settled", LONG, || {
             let (q, view) = (rig.queue().len(), rig.view());
             view.songs.len() + 1 == q && (q > at + 3 || view.quiet == Some(Quiet::FewSongs))
@@ -713,6 +738,29 @@ async fn an_artist_you_skip_twice_is_left_out() -> TestResult {
 }
 
 #[tokio::test]
+async fn skips_made_while_it_is_adding_are_all_counted() -> TestResult {
+    let mut rig = Rig::start("busy").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    for _ in 0..7 {
+        rig.next_song().await?;
+    }
+    let before = rig.tries();
+    rig.mpd.mpd.hold(Some("addid"));
+    rig.next_song().await?;
+    eventually("the adding", LONG, || rig.tries() > before).await?;
+    for _ in 0..2 {
+        rig.next_song().await?;
+    }
+    rig.mpd.mpd.hold(None);
+    rig.saved("skips", |skips| {
+        let counts = skips.as_object().into_iter().flat_map(|s| s.values());
+        counts.filter_map(serde_json::Value::as_u64).sum::<u64>() == 9
+    })
+    .await
+}
+
+#[tokio::test]
 async fn fast_taps_count_one_skip_for_a_song() -> TestResult {
     let mut rig = Rig::start("taps").await?;
     rig.play(&path(0, 1)).await?;
@@ -720,11 +768,12 @@ async fn fast_taps_count_one_skip_for_a_song() -> TestResult {
     rig.tell(Command::Next).await?;
     tokio::time::sleep(SETTLED).await;
     rig.burst(&[const { Command::Next }; 5]).await?;
-    tokio::time::sleep(SETTLED).await;
-    let file = rig.dir.join("state").join(FILE_NAME);
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
-    let skips = saved["skips"].as_object().ok_or("no skips")?;
-    assert!(!skips.is_empty(), "a skip was counted");
+    rig.saved("skips", |skips| {
+        skips.as_object().is_some_and(|s| !s.is_empty())
+    })
+    .await?;
+    let saved = rig.on_disk("skips");
+    let skips = saved.as_object().ok_or("no skips")?;
     for (name, n) in skips {
         let passed = q[1..6]
             .iter()
@@ -794,7 +843,13 @@ async fn the_three_hours_begin_at_the_first_start_and_outlast_a_restart() -> Tes
     rig.act(KeepAct::On).await?;
     rig.queue_of(12).await?;
     rig.mpd.client.run("pause 1").await?;
-    tokio::time::sleep(SETTLED).await;
+    let suggested = rig.ids().await?.split_off(2);
+    rig.saved("songs", |songs| {
+        let kept = songs.as_array().into_iter().flatten();
+        let kept = kept.filter_map(|song| song["id"].as_u64());
+        kept.eq(suggested.iter().map(|&id| u64::from(id)))
+    })
+    .await?;
     rig.clock.set(START_MS + THREE_HOURS_MS);
     rig.restart().await?;
     for _ in 0..9 {
@@ -1068,8 +1123,7 @@ async fn your_songs_guide_the_choice_and_its_own_do_not() -> TestResult {
     rig.next_song().await?;
     rig.next_song().await?;
     let yours = serde_json::json!([path(0, 1), path(20, 1)]);
-    assert_eq!(rig.saved("recent").await?, yours);
-    Ok(())
+    rig.saved("recent", |recent| *recent == yours).await
 }
 
 #[tokio::test]
