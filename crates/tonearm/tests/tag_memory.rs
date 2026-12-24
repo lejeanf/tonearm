@@ -78,3 +78,21 @@ fn a_write_holds_a_small_part_of_the_file_in_memory() {
         );
     }
 }
+
+#[test]
+fn a_written_file_is_not_left_in_the_page_cache() {
+    let dir = std::env::temp_dir().join(format!("tonearm-tag-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    for (name, bytes) in [("a.flac", flac_of(SIZE)), ("a.mp3", mp3())] {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write");
+        tags::write(&path, &vec![(Field::Title, vec!["A new title".to_owned()])]).expect("written");
+        let held = support::resident(&path);
+        println!("{name}: {held:?} of {SIZE} bytes are in memory after the write");
+        assert!(
+            held.is_none_or(|h| h <= 2 << 20),
+            "{name} left in memory: {held:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

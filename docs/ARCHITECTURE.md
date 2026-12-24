@@ -1000,7 +1000,11 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   (a search match also needs the same track count), and no other confident release would give
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
-  `<state>/tidy-lookups.json` and dropped when the album's tags change.
+  `<state>/tidy-lookups.json` and dropped when the album's tags change. In memory an album's
+  candidates are held as gzip of their JSON (`Found::packed`, about a tenth of the text) next
+  to the summary the album list shows (`Sure`), and are unpacked for the one album that is
+  opened or fixed. The file is written by streaming on a blocking thread and read by
+  streaming, so neither holds its text.
 - **Titles that repeat the number and artist** (`parse::embedded`) are an issue of their own.
   When every track of an album has one, the artist is one its tags or folders know and the
   numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
@@ -1253,7 +1257,13 @@ server"), which leaves every preview working.
   anything is copied, a file in a folder the server may not enter is `NoAccess`, and a file whose size, time or inode changed while the copy was made is
   left alone (`Changed`, which wins over any other failure of that write). A real I/O error
   while `lofty` saves is passed on as such, so the file is offered for retry. MP3 and FLAC are spliced in 64 KiB pieces and allowed up to 4 GiB; the other
-  types are held once in memory by `lofty` and allowed up to 64 MiB (`TooLarge`). Before
+  types are held once in memory by `lofty` and allowed up to 64 MiB (`TooLarge`). Every
+  write to the copy (`fsutil::copy_paced`, `tags::Behind`) is sent to the disk each 8 MiB
+  (`fsutil::Pace`: `sync_data`, then `posix_fadvise(DONTNEED)`), and what the copy and the
+  check read is released the same way (`fsutil::forget`), so the page cache a write holds
+  stays near 8 MiB whatever the file's size and however slow the share: on a network
+  filesystem the kernel does not slow a writer down for the service's memory limit, and
+  unwritten pages count against it. Before
   anything is read, a file whose content `lofty` takes for MPEG only by finding a frame after
   other bytes, under a name of another type (a damaged AIFF or WAV), is `Unreadable`, and
   a file whose type only its name tells is `Unsupported`, unless that name says MP3 and it
@@ -1559,7 +1569,12 @@ finder's walk, the music-folder probe).
   that never returns keeps that job waiting for as long as it runs. A restart meanwhile drops
   what had not begun. A folder copied across filesystems that fails halfway is put back whole
   (`mover::carry`). In debug builds `fsutil::must_be_off` panics when file work runs on a
-  thread that serves requests, which the tests rely on.
+  thread that serves requests, which the tests rely on. A panic inside file work fails that
+  one piece of work as interrupted; a panic anywhere else ends the process, as the service
+  restarts it (`fsutil::contain_panics`, the hook `main` installs: the release build unwinds).
+  `<state>/running` exists while the server runs (`fsutil::Running`); finding it at start
+  means the last run ended without shutting down, and Activity gets the warning
+  `server.cut_short`.
 - **Job status on the socket.** The server sends `Job { of: Trash }` (`ServerMsg`) when a
   client connects and as the job changes, as it does for Tags & names (at most one message
   every 250 ms while only the counts move).
@@ -2807,6 +2822,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `lidarr-requests.json` | Followed requests. |
 | `lidarr-monitoring.json` | Albums Tonearm stopped in Lidarr, and what Lidarr has still to be told. |
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
+| `running` | Present while the server runs; left behind by a kill, which the next start reports in Activity. |
 | `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
 | `duplicates.json`, `duplicates-followed.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the last rename batch the flags followed; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |

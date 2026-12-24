@@ -20,6 +20,130 @@ thread_local! {
     static OFF: Cell<bool> = const { Cell::new(false) };
 }
 
+struct Marked;
+
+impl Marked {
+    fn new() -> Self {
+        OFF.with(|o| o.set(true));
+        Self
+    }
+}
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        OFF.with(|o| o.set(false));
+    }
+}
+
+pub fn in_file_work() -> bool {
+    OFF.with(Cell::get)
+}
+
+pub fn ends_the_server(in_file_work: bool) -> bool {
+    !in_file_work
+}
+
+pub fn contain_panics() {
+    let earlier = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        earlier(info);
+        if ends_the_server(in_file_work()) {
+            std::process::abort();
+        }
+        tracing::error!("file work panicked: {info}");
+    }));
+}
+
+const RUNNING_FILE: &str = "running";
+
+pub struct Running(PathBuf);
+
+impl Running {
+    pub fn start(state: &Path) -> (bool, Self) {
+        let mark = state.join(RUNNING_FILE);
+        let cut_short = there(&mark);
+        if let Err(e) = std::fs::write(&mark, std::process::id().to_string()) {
+            tracing::warn!(error = %e, "cannot note that the server runs");
+        }
+        (cut_short, Self(mark))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub const WINDOW: u64 = 8 << 20;
+pub const PIECE: usize = 1 << 20;
+
+pub fn forget(file: &std::fs::File) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: the descriptor is open for as long as `file` is borrowed; the call only advises.
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = file;
+}
+
+#[cfg(test)]
+thread_local! {
+    static FLUSHES: Cell<u32> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn flushes() -> u32 {
+    FLUSHES.with(Cell::get)
+}
+
+#[derive(Default)]
+pub struct Pace(u64);
+
+impl Pace {
+    pub fn wrote(&mut self, file: &std::fs::File, bytes: usize) -> std::io::Result<()> {
+        self.0 += bytes as u64;
+        if self.0 >= WINDOW {
+            self.0 = 0;
+            file.sync_data()?;
+            forget(file);
+            #[cfg(test)]
+            FLUSHES.with(|f| f.set(f.get() + 1));
+        }
+        Ok(())
+    }
+}
+
+pub fn copy_paced(
+    from: &mut std::fs::File,
+    most: Option<u64>,
+    to: &mut std::fs::File,
+) -> std::io::Result<u64> {
+    use std::io::{Read as _, Write as _};
+    let mut buf = vec![0; PIECE];
+    let (mut pace, mut done, mut read) = (Pace::default(), 0u64, Pace::default());
+    loop {
+        let want = most.map_or(PIECE as u64, |m| (m - done).min(PIECE as u64)) as usize;
+        let got = match from.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        to.write_all(&buf[..got])?;
+        done += got as u64;
+        pace.wrote(to, got)?;
+        read.0 += got as u64;
+        if read.0 >= WINDOW {
+            read.0 = 0;
+            forget(from);
+        }
+    }
+    Ok(done)
+}
+
 #[derive(Default)]
 pub struct Late(watch::Sender<usize>);
 
@@ -60,10 +184,8 @@ where
     E: From<FileError> + Send + 'static,
 {
     let mut task = tokio::task::spawn_blocking(move || {
-        OFF.with(|o| o.set(true));
-        let done = work();
-        OFF.with(|o| o.set(false));
-        done
+        let _off = Marked::new();
+        work()
     });
     match tokio::time::timeout(limit, &mut task).await {
         Ok(Ok(done)) => done,
@@ -114,6 +236,14 @@ pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> 
 
 pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write as _;
+    written_atomic(path, mode, |file| file.write_all(data))
+}
+
+fn written_atomic(
+    path: &Path,
+    mode: u32,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));
@@ -127,7 +257,7 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Resu
     #[cfg(not(unix))]
     let _ = mode;
     let mut file = options.open(&tmp)?;
-    file.write_all(data)
+    fill(&mut file)
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);
@@ -147,16 +277,24 @@ pub(crate) fn save_json<T: Serialize + ?Sized>(
     value: &T,
     mode: u32,
 ) -> std::io::Result<()> {
-    let json = serde_json::to_vec(value).map_err(std::io::Error::other)?;
-    write_atomic(path, &json, mode)
+    written_atomic(path, mode, |file| {
+        use std::io::Write as _;
+        let mut out = std::io::BufWriter::new(file);
+        serde_json::to_writer(&mut out, value).map_err(std::io::Error::other)?;
+        out.flush()
+    })
 }
 
 pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = std::fs::read(path) else {
+    let Ok(file) = std::fs::File::open(path) else {
         return T::default();
     };
-    match serde_json::from_slice(&text) {
+    match serde_json::from_reader(std::io::BufReader::new(file)) {
         Ok(v) => v,
+        Err(e) if e.is_io() => {
+            tracing::warn!(error = %e, file = %path.display(), "state file cannot be read");
+            T::default()
+        }
         Err(e) => {
             let aside = sibling(path, "", ".damaged");
             tracing::warn!(error = %e, file = %path.display(), kept = %aside.display(), "state file is damaged");
@@ -325,6 +463,155 @@ pub(crate) fn take_request(path: &Path, max: usize) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+
+    const BIG: usize = 40 << 20;
+    const LITTLE: u64 = 12 << 20;
+
+    fn big_file(path: &Path) -> Vec<u8> {
+        let bytes: Vec<u8> = (0..BIG).map(|i| (i % 251) as u8).collect();
+        let file = std::fs::File::create(path).unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+        file.sync_all().unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_paced_copy_keeps_little_of_either_file_in_memory() {
+        let d = TempDir::new("paced");
+        let (old, new) = (d.join("old"), d.join("new"));
+        let bytes = big_file(&old);
+        let mut from = std::fs::File::open(&old).unwrap();
+        let mut to = std::fs::File::create(&new).unwrap();
+        let before = flushes();
+        assert_eq!(copy_paced(&mut from, None, &mut to).unwrap(), BIG as u64);
+        assert_eq!(flushes() - before, 5, "flushes of a 40 MiB copy");
+        let (read, written) = (
+            crate::testing::resident(&old),
+            crate::testing::resident(&new),
+        );
+        println!("of {BIG} bytes: {read:?} read and {written:?} written are in memory");
+        assert!(written.is_none_or(|w| w <= LITTLE), "written: {written:?}");
+        assert!(read.is_none_or(|r| r <= LITTLE), "read: {read:?}");
+        drop(to);
+        assert!(
+            std::fs::read(&new).unwrap() == bytes,
+            "the copy is the file"
+        );
+    }
+
+    #[test]
+    fn a_paced_copy_stops_where_it_is_told() {
+        let d = TempDir::new("paced-part");
+        let (old, new) = (d.join("old"), d.join("new"));
+        std::fs::write(&old, vec![7u8; 3 * PIECE + 5]).unwrap();
+        let mut from = std::fs::File::open(&old).unwrap();
+        let mut to = std::fs::File::create(&new).unwrap();
+        let part = PIECE as u64 + 3;
+        assert_eq!(copy_paced(&mut from, Some(part), &mut to).unwrap(), part);
+        assert_eq!(
+            copy_paced(&mut from, None, &mut to).unwrap(),
+            2 * PIECE as u64 + 2
+        );
+        assert_eq!(std::fs::read(&new).unwrap(), vec![7u8; 3 * PIECE + 5]);
+        assert_eq!(copy_paced(&mut from, Some(0), &mut to).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_server_that_ended_without_shutting_down_is_noticed_at_the_next_start() {
+        let d = TempDir::new("running");
+        let (cut_short, first) = Running::start(&d);
+        assert!(!cut_short, "the first start");
+        drop(first);
+        let (cut_short, killed) = Running::start(&d);
+        assert!(!cut_short, "after a clean stop");
+        std::mem::forget(killed);
+        let (cut_short, third) = Running::start(&d);
+        assert!(cut_short, "after a kill");
+        drop(third);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_a_panic_outside_file_work_ends_the_server() {
+        assert!(ends_the_server(false));
+        assert!(!ends_the_server(true));
+        assert!(!in_file_work());
+        {
+            let _off = Marked::new();
+            assert!(in_file_work());
+        }
+        assert!(!in_file_work());
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_file_work_fails_that_work_and_leaves_its_thread_unmarked() {
+        let marked = Arc::new(std::sync::Mutex::new(None));
+        let seen = marked.clone();
+        let done: Result<(), FileError> = off(move || {
+            let thread = std::thread::current().id();
+            *seen.lock().unwrap() = Some(thread);
+            assert!(in_file_work());
+            panic!("a file the tag library cannot take");
+        })
+        .await;
+        assert_eq!(
+            done,
+            Err(FileError::Other("the work was interrupted".to_owned()))
+        );
+        let panicked = marked.lock().unwrap().expect("ran");
+        for _ in 0..64 {
+            let (thread, off_now) =
+                tokio::task::spawn_blocking(|| (std::thread::current().id(), in_file_work()))
+                    .await
+                    .unwrap();
+            if thread == panicked {
+                assert!(!off_now, "the thread that panicked is still marked");
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn the_release_build_unwinds_so_file_work_can_fail_alone() {
+        let manifest = include_str!("../../../Cargo.toml");
+        let release = manifest
+            .split("[profile.")
+            .find(|p| p.starts_with("release]"))
+            .expect("a release profile");
+        assert!(!release.contains("panic"), "{release}");
+    }
+
+    #[test]
+    fn a_state_file_is_written_and_read_without_holding_its_text() {
+        let d = TempDir::new("streamed");
+        let f = d.join("big.json");
+        let value: BTreeMap<String, String> = (0..2000)
+            .map(|i| (format!("key {i}"), "v".repeat(100)))
+            .collect();
+        save_json(&f, &value, 0o640).unwrap();
+        assert_eq!(
+            std::fs::read_dir(&d).unwrap().count(),
+            1,
+            "no temp file left"
+        );
+        let back: BTreeMap<String, String> = load_json(&f);
+        assert_eq!(back, value);
+        std::fs::write(&f, b"{\"a\": \"b\"} trailing").unwrap();
+        let none: BTreeMap<String, String> = load_json(&f);
+        assert!(none.is_empty(), "text after the value is damage");
+        assert!(d.join("big.json.damaged").exists());
+    }
+
+    #[test]
+    fn a_state_file_that_cannot_be_read_is_left_where_it_is() {
+        let d = TempDir::new("unread");
+        let f = d.join("state.json");
+        std::fs::create_dir(&f).unwrap();
+        let none: BTreeMap<String, String> = load_json(&f);
+        assert!(none.is_empty());
+        assert!(f.is_dir(), "left in place");
+        assert!(!d.join("state.json.damaged").exists(), "not set aside");
+    }
 
     #[test]
     fn atomic_writes_replace_and_limited_reads_refuse_big_files() {

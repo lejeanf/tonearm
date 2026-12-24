@@ -475,8 +475,12 @@ impl Tidy {
     pub async fn fix_confident(self: &Arc<Self>, picks: &[Pick]) -> Result<(), TidyError> {
         let ready = self.ready().await?;
         let s = self.scan().await?;
-        let found = lock(&self.found).clone();
         let picked: HashMap<&str, u32> = picks.iter().map(|p| (p.id.as_str(), p.version)).collect();
+        let found: HashMap<String, super::Found> = {
+            let all = lock(&self.found);
+            let asked = picked.keys().filter_map(|id| all.get_key_value(*id));
+            asked.map(|(id, f)| (id.clone(), f.clone())).collect()
+        };
         let mut left_out = Vec::new();
         let albums: Vec<(&Group, Vec<Change>)> = s
             .groups
@@ -2424,22 +2428,24 @@ mod tests {
         async fn a_saved_suggestion_that_could_not_be_typed_is_forgotten() {
             let rig = Rig::new(songs(1));
             let state = rig.tidy.cfg.state_dir.clone().expect("state folder");
-            let found = |new: &str| crate::tidy::Found {
-                tags: 1,
-                state: tonearm_proto::tidy::Lookup::Confident,
-                candidates: vec![tonearm_proto::tidy::FixCandidate {
-                    source: "search".into(),
-                    label: "Record".into(),
-                    release: None,
-                    confident: true,
-                    changes: vec![Change {
-                        file: "Band/Record/001.flac".into(),
-                        field: "Title".into(),
-                        old: String::new(),
-                        new: new.into(),
+            let found = |new: &str| {
+                crate::tidy::Found::new(
+                    1,
+                    tonearm_proto::tidy::Lookup::Confident,
+                    vec![tonearm_proto::tidy::FixCandidate {
+                        source: "search".into(),
+                        label: "Record".into(),
+                        release: None,
+                        confident: true,
+                        changes: vec![Change {
+                            file: "Band/Record/001.flac".into(),
+                            field: "Title".into(),
+                            old: String::new(),
+                            new: new.into(),
+                        }],
                     }],
-                }],
-                note: None,
+                    None,
+                )
             };
             let saved: std::collections::BTreeMap<&str, crate::tidy::Found> = [
                 ("good", found("Song")),
