@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -2041,13 +2042,17 @@ MUTATIONS = [
 ]
 
 
-def run(name):
-    target, _, name = name.rpartition("|")
+def placed(test):
+    target, _, name = test.rpartition("|")
     lib = target == "lib" or name.startswith("tidy::")
-    where = ["--lib"] if lib else ["--test", target or "guards"]
+    return ("lib" if lib else target or "guards"), name
+
+
+def run_in(target, names):
+    where = ["--lib"] if target == "lib" else ["--test", target]
     out = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "tonearm", *where, name,
-         "--", "--nocapture", "--test-threads=1"],
+        ["cargo", "test", "--locked", "-p", "tonearm", *where,
+         "--", *names, "--nocapture", "--test-threads=1"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -2056,17 +2061,39 @@ def run(name):
     return out.returncode, out.stdout + out.stderr
 
 
+def run(test):
+    target, name = placed(test)
+    return run_in(target, [name])
+
+
+def baseline(chosen):
+    by_target = {}
+    for case in chosen:
+        target, name = placed(case[1])
+        by_target.setdefault(target, set()).add(name)
+    examined = 0
+    for target, names in sorted(by_target.items()):
+        code, out = run_in(target, sorted(names))
+        if code != 0:
+            return None, out[-4000:]
+        for name in sorted(names):
+            if not re.search(rf"^test \S*{re.escape(name)}\S* \.\.\. ", out, re.M):
+                return None, f"no test named {name} ran in {target}"
+            examined += 1
+    return examined, ""
+
+
 def main():
     wanted = sys.argv[1:]
     chosen = [m for m in MUTATIONS if not wanted or any(w in m[0] for w in wanted)]
     if not chosen:
         print("no mutation matches")
         return 2
-    code, out = run("")
-    if code != 0:
-        print("baseline is RED:\n" + out[-4000:])
+    examined, why = baseline(chosen)
+    if examined is None:
+        print("baseline is RED:\n" + why)
         return 2
-    print("baseline green")
+    print(f"baseline green: {examined} test(s) examined")
     missed = 0
     for what, test, expected, file, old, new in chosen:
         path = ROOT / SRC / file
