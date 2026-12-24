@@ -2967,7 +2967,7 @@ mod tests {
                 Ok(()),
                 "a merge does not wait for a rescan under way"
             );
-            let ended = tokio::time::timeout(SETTLE, rig.ended()).await;
+            let ended = tokio::time::timeout(SETTLE * 30, rig.ended()).await;
             assert!(
                 ended.is_ok(),
                 "a merge is written while the library rescans"

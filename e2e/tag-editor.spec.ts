@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { startServer } from "./start-server.mjs";
 import { doneOf, flac, titlesAudio, trackFile } from "./tag-jobs.mjs";
-import { expectNoSeriousAxe, useServer } from "./helpers";
+import { expectNoSeriousAxe, logged, useServer } from "./helpers";
 
 const small = flac();
 
@@ -46,8 +46,10 @@ test("titles are offered as a fix, and an album page edits its tags", async ({ p
   await expect(change).toContainText("undone");
   await expect(page.getByRole("status").filter({ hasText: "Undid the tag changes in 2 tracks" })).toBeVisible();
 
+  await page.clock.setFixedTime(Date.now() + 86_400_000);
   await page.goto(`${target.url}/#/settings/activity`);
-  await expect(page.getByRole("list", { name: "Today" })).toContainText("Wrote tags in 2 tracks: Edit: Adem · Unknown Album");
+  await expect(logged(page, "Wrote tags in 2 tracks: Edit: Adem · Unknown Album")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Today" })).toHaveCount(0);
 });
 
 async function openEditor(page: Page, url: string, album: RegExp) {
