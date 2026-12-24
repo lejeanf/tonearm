@@ -21,10 +21,10 @@ lto = "thin"
 codegen-units = 1
 strip = true
 opt-level = 3
-panic = "abort"
 
 [profile.wasm-release]
 inherits = "release"
+panic = "abort"
 strip = false
 opt-level = "z"
 lto = true

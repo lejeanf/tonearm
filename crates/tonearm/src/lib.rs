@@ -19,6 +19,7 @@ pub mod engine;
 pub mod fileerror;
 pub mod fixes;
 mod fsutil;
+pub use fsutil::{Running, contain_panics};
 pub mod headphones;
 pub mod host;
 pub mod inline_hashes;

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{files, id3, sound};
 use crate::fileerror::FileError;
-use crate::fsutil::must_be_off;
+use crate::fsutil::{PIECE, Pace, copy_paced, forget, must_be_off};
 
 const STREAMED: u64 = 4 << 30;
 const BUFFERED: u64 = 64 << 20;
@@ -273,6 +273,17 @@ impl Kind for lofty::flac::FlacFile {
 struct Behind<'a> {
     file: &'a mut File,
     lead: u64,
+    pace: Pace,
+}
+
+impl<'a> Behind<'a> {
+    fn new(file: &'a mut File, lead: u64) -> Self {
+        Self {
+            file,
+            lead,
+            pace: Pace::default(),
+        }
+    }
 }
 
 impl Read for Behind<'_> {
@@ -283,7 +294,11 @@ impl Read for Behind<'_> {
 
 impl Write for Behind<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.file.write(buf)
+        for piece in buf.chunks(PIECE) {
+            self.file.write_all(piece)?;
+            self.pace.wrote(self.file, piece.len())?;
+        }
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -624,10 +639,7 @@ fn through(
     {
         return look(tagged.kind, &mut Cursor::new(beside), junk, fields, true);
     }
-    let mut behind = Behind {
-        file,
-        lead: tagged.lead,
-    };
+    let mut behind = Behind::new(file, tagged.lead);
     look(tagged.kind, &mut behind, junk, fields, forgiving)
 }
 
@@ -734,7 +746,7 @@ fn copy_beside(path: &Path, source: &mut Source) -> Result<(Copy, File), FileErr
         from = head.bytes.len() as u64;
     }
     source.file.seek(SeekFrom::Start(from))?;
-    std::io::copy(&mut source.file, &mut to)?;
+    copy_paced(&mut source.file, None, &mut to)?;
     step("copy")?;
     Ok((guard, to))
 }
@@ -755,15 +767,27 @@ pub(super) fn same_values(a: &Values, b: &Values) -> bool {
 }
 
 fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Result<(), FileError> {
-    let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let mut again = File::open(copy)?;
+    let held = holds(source, &mut again, before, edits);
+    forget(&again);
+    forget(&source.file);
+    held
+}
+
+fn holds(
+    source: &mut Source,
+    again: &mut File,
+    before: &Seen,
+    edits: &Values,
+) -> Result<(), FileError> {
+    let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let after = match source.kind {
-        FileType::Mpeg => id3::head(&mut again).map_err(|_| FileError::NotBack)?,
+        FileType::Mpeg => id3::head(again).map_err(|_| FileError::NotBack)?,
         _ => None,
     };
     let chunk = match source.kind {
         FileType::Wav | FileType::Aiff => {
-            id3::held(&mut again, source.kind).map_err(|_| FileError::NotBack)?
+            id3::held(again, source.kind).map_err(|_| FileError::NotBack)?
         }
         _ => None,
     };
@@ -773,7 +797,7 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
         head: after.as_ref(),
         chunk: chunk.as_ref().map(|c| &c.1),
     };
-    let now = through(&mut again, &tagged, strict(source.kind), &fields, false)
+    let now = through(again, &tagged, strict(source.kind), &fields, false)
         .map_err(|_| FileError::NotBack)?;
     if !same_values(&now.values, edits) {
         return Err(FileError::NotBack);
@@ -784,12 +808,12 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
     if now.pictures() != before.pictures() {
         return Err(FileError::Unsaved);
     }
-    if !sound::same_start(&mut source.file, &mut again, source.lead)? {
+    if !sound::same_start(&mut source.file, again, source.lead)? {
         return Err(FileError::OthersLost(
             "the ID3 tag before the sound".to_owned(),
         ));
     }
-    if source.kind == FileType::Mpeg && !sound::same_lyrics3(&mut source.file, &mut again)? {
+    if source.kind == FileType::Mpeg && !sound::same_lyrics3(&mut source.file, again)? {
         return Err(FileError::OthersLost("its Lyrics3 block".to_owned()));
     }
     if source.kind == FileType::Mpeg
@@ -805,7 +829,7 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
     }
     if source.kind == FileType::Mp4 {
         let edited: Vec<&[u8]> = fields.iter().flat_map(|f| f.atoms()).copied().collect();
-        if !sound::keeps_atoms(&mut source.file, &mut again, &edited)? {
+        if !sound::keeps_atoms(&mut source.file, again, &edited)? {
             return Err(FileError::OthersLost("an item of the tag list".to_owned()));
         }
     }
@@ -816,11 +840,11 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
             .flatten()
             .filter_map(|k| k.map_key(TagType::Ape))
             .collect();
-        if !sound::keeps_ape(&mut source.file, &mut again, &edited)? {
+        if !sound::keeps_ape(&mut source.file, again, &edited)? {
             return Err(FileError::OthersLost("an item of the APE tag".to_owned()));
         }
     }
-    if !sound::same(source.kind, &mut source.file, &mut again)? {
+    if !sound::same(source.kind, &mut source.file, again)? {
         return Err(FileError::SoundChanged);
     }
     Ok(())
@@ -831,10 +855,7 @@ fn check_files(old: &Path, new: &Path, edits: &Values) -> Result<(), FileError> 
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let mut source = open(old)?;
     let (_guard, mut copy) = copy_beside(old, &mut source)?;
-    let mut behind = Behind {
-        file: &mut copy,
-        lead: source.lead,
-    };
+    let mut behind = Behind::new(&mut copy, source.lead);
     let before = pass_any(
         source.kind,
         &mut behind,
@@ -923,10 +944,7 @@ fn rewritten(
         FileType::Mpeg => sound::cut_lyrics3(&mut copy)?,
         _ => None,
     };
-    let mut behind = Behind {
-        file: &mut copy,
-        lead: source.lead,
-    };
+    let mut behind = Behind::new(&mut copy, source.lead);
     let before = pass_any(
         source.kind,
         &mut behind,
@@ -987,6 +1005,48 @@ mod tests {
 
     use super::*;
     use crate::testing::TempDir;
+
+    #[test]
+    fn what_the_tag_library_writes_is_paced() {
+        const BIG: usize = 40 << 20;
+        let d = TempDir::new("paced-write");
+        let path = d.join("a.bin");
+        let mut file = File::create(&path).expect("create");
+        let bytes: Vec<u8> = (0..BIG).map(|i| (i % 249) as u8).collect();
+        let mut behind = Behind::new(&mut file, 0);
+        behind.write_all(&bytes).expect("write");
+        let held = crate::testing::resident(&path);
+        println!("of {BIG} bytes written, {held:?} are in memory");
+        assert!(
+            held.is_none_or(|h| h <= 12 << 20),
+            "left in memory: {held:?}"
+        );
+        drop(file);
+        assert!(std::fs::read(&path).expect("read") == bytes);
+    }
+
+    #[test]
+    fn the_copy_a_write_makes_and_what_is_spliced_into_it_are_both_paced() {
+        let d = TempDir::new("paced-tags");
+        let path = d.join("a.flac");
+        let mut big = flac();
+        big.resize(20 << 20, 0x55);
+        std::fs::write(&path, &big).expect("write");
+        let before = crate::fsutil::flushes();
+        write(&path, &vec![(Field::Title, vec!["Paced".to_owned()])]).expect("written");
+        let flushes = crate::fsutil::flushes() - before;
+        println!("a 20 MiB file written with {flushes} flushes on the way");
+        assert_eq!(
+            flushes, 4,
+            "flushes on the way: two for the copy, two for the splice"
+        );
+        let held = crate::testing::resident(&path);
+        println!("after the write {held:?} of it are in memory");
+        assert!(
+            held.is_none_or(|h| h <= 2 << 20),
+            "left in memory: {held:?}"
+        );
+    }
 
     fn flac() -> Vec<u8> {
         let mut v = b"fLaC".to_vec();

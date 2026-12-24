@@ -55,12 +55,76 @@ struct Scan {
     spellings: Vec<SpellingGroup>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 struct Found {
+    tags: u32,
+    state: Lookup,
+    sure: Option<Sure>,
+    packed: Vec<u8>,
+    note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
     tags: u32,
     state: Lookup,
     candidates: Vec<FixCandidate>,
     note: Option<String>,
+}
+
+impl Found {
+    fn new(tags: u32, state: Lookup, candidates: Vec<FixCandidate>, note: Option<String>) -> Self {
+        let sure = candidates
+            .first()
+            .filter(|_| state == Lookup::Confident)
+            .and_then(|c| Tidy::summed(tags, c.changes.clone()))
+            .map(|s| s.0);
+        Self {
+            tags,
+            state,
+            sure,
+            packed: Self::pack(&candidates),
+            note,
+        }
+    }
+
+    fn pack(candidates: &[FixCandidate]) -> Vec<u8> {
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        match serde_json::to_writer(&mut out, candidates) {
+            Ok(()) => out.finish().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn candidates(&self) -> Vec<FixCandidate> {
+        if self.packed.is_empty() {
+            return Vec::new();
+        }
+        serde_json::from_reader(flate2::read::GzDecoder::new(self.packed.as_slice()))
+            .unwrap_or_default()
+    }
+}
+
+impl Serialize for Found {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        Stored {
+            tags: self.tags,
+            state: self.state,
+            candidates: self.candidates(),
+            note: self.note.clone(),
+        }
+        .serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for Found {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let s = Stored::deserialize(from)?;
+        Ok(Self::new(s.tags, s.state, s.candidates, s.note))
+    }
 }
 
 pub struct Tidy {
@@ -132,7 +196,7 @@ impl Tidy {
             .map(|d| crate::fsutil::load_json(&d.join(LOOKUPS_FILE)))
             .unwrap_or_default();
         found.retain(|_, f| {
-            f.candidates
+            f.candidates()
                 .iter()
                 .all(|c| c.changes.iter().all(edit::fits))
         });
@@ -280,8 +344,20 @@ impl Tidy {
 
     fn sure_of(g: &Group, f: &Found) -> Option<(Sure, Vec<Change>)> {
         (f.state == Lookup::Confident && f.tags == tags_of(g)).then_some(())?;
-        let changes = f.candidates.first()?.changes.clone();
+        let changes = f.candidates().into_iter().next()?.changes;
         Self::summed(f.tags, changes)
+    }
+
+    fn sure(g: &Group, found: Option<&Found>) -> Option<Sure> {
+        if let Some(c) = suggest::from_titles(g) {
+            return Self::summed(tags_of(g), c.changes).map(|s| s.0);
+        }
+        match suggest::from_garbled(g) {
+            Some(c) if c.confident => Self::summed(tags_of(g), c.changes).map(|s| s.0),
+            _ => found
+                .filter(|f| f.state == Lookup::Confident && f.tags == tags_of(g))
+                .and_then(|f| f.sure.clone()),
+        }
     }
 
     fn certain(g: &Group, found: Option<&Found>) -> Option<(Sure, Vec<Change>)> {
@@ -330,7 +406,7 @@ impl Tidy {
             folder: g.dir.clone(),
             tracks: count(g.songs.len()),
             issues: g.issues.iter().copied().collect(),
-            sure: Self::certain(g, found.as_ref()).map(|s| s.0),
+            sure: Self::sure(g, found.as_ref()),
             lookup: found.map(|f| f.state).unwrap_or_default(),
         }
     }
@@ -393,10 +469,7 @@ impl Tidy {
             .find(|g| g.id == id)
             .ok_or(TidyError::NotFound)?;
         let found = self.lookup_of(g);
-        let mut candidates = found
-            .as_ref()
-            .map(|f| f.candidates.clone())
-            .unwrap_or_default();
+        let mut candidates = found.as_ref().map(Found::candidates).unwrap_or_default();
         candidates.extend(suggest::from_garbled(g));
         candidates.extend(suggest::from_contact(g));
         candidates.extend(suggest::from_names(g));
@@ -412,15 +485,7 @@ impl Tidy {
     async fn look_up(&self, g: &Group) {
         let tags = tags_of(g);
         let put = |state, candidates, note| {
-            lock(&self.found).insert(
-                g.id.clone(),
-                Found {
-                    tags,
-                    state,
-                    candidates,
-                    note,
-                },
-            );
+            lock(&self.found).insert(g.id.clone(), Found::new(tags, state, candidates, note));
         };
         put(Lookup::Searching, Vec::new(), None);
         match suggest::online(&self.cfg.http, &self.cfg.musicbrainz, g).await {
@@ -445,15 +510,18 @@ impl Tidy {
         }
     }
 
-    fn save(&self) {
+    async fn save(&self) {
         let Some(dir) = &self.cfg.state_dir else {
             return;
         };
         let mut found = lock(&self.found).clone();
         found.retain(|_, f| !matches!(f.state, Lookup::Searching | Lookup::Not));
-        if let Ok(json) = serde_json::to_vec(&found)
-            && let Err(e) = crate::fsutil::write_atomic(&dir.join(LOOKUPS_FILE), &json, 0o640)
-        {
+        let file = dir.join(LOOKUPS_FILE);
+        let saved = crate::fsutil::off(move || {
+            crate::fsutil::save_json(&file, &found, 0o640).map_err(FileError::from)
+        })
+        .await;
+        if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot save the tag suggestions");
         }
     }
@@ -477,7 +545,7 @@ impl Tidy {
         let this = self.clone();
         tokio::spawn(async move {
             this.look_up(&s.groups[i]).await;
-            this.save();
+            this.save().await;
             this.bell.ring();
         });
         Ok(())
@@ -524,10 +592,10 @@ impl Tidy {
                 let done = count(n + 1);
                 lock(&this.job).done = done;
                 if done.is_multiple_of(SAVE_EVERY) {
-                    this.save();
+                    this.save().await;
                 }
             }
-            this.save();
+            this.save().await;
             {
                 let mut job = lock(&this.job);
                 job.running = false;
@@ -677,39 +745,118 @@ mod tests {
             old: old.into(),
             new: "new".into(),
         };
-        let mut found = Found {
-            tags: tags_of(&g),
-            state: Lookup::Confident,
-            candidates: vec![FixCandidate {
-                source: String::new(),
-                label: String::new(),
-                release: None,
-                confident: true,
-                changes: vec![
-                    change("Genre", ""),
-                    change("Year", "1998"),
-                    change("MusicBrainz album id", ""),
-                ],
-            }],
-            note: None,
+        let with = |state: Lookup, changes: Vec<Change>| {
+            Found::new(
+                tags_of(&g),
+                state,
+                vec![FixCandidate {
+                    source: String::new(),
+                    label: String::new(),
+                    release: None,
+                    confident: true,
+                    changes,
+                }],
+                None,
+            )
         };
+        let all = vec![
+            change("Genre", ""),
+            change("Year", "1998"),
+            change("MusicBrainz album id", ""),
+        ];
+        let found = with(Lookup::Confident, all.clone());
         let (sure, changes) = Tidy::sure_of(&g, &found).expect("sure");
         assert_eq!(
-            (sure.adds, sure.replaces),
+            (sure.adds.clone(), sure.replaces.clone()),
             (vec!["Genre".to_owned()], vec!["Year".to_owned()])
         );
         assert_eq!(changes.len(), 3);
+        assert_eq!(
+            Tidy::sure(&g, Some(&found)),
+            Some(sure.clone()),
+            "the list and the fix agree"
+        );
 
-        found.candidates[0].changes[0].new = "other".into();
-        let again = Tidy::sure_of(&g, &found).expect("sure").0;
+        let mut other = all.clone();
+        other[0].new = "other".into();
+        let again = Tidy::sure_of(&g, &with(Lookup::Confident, other))
+            .expect("sure")
+            .0;
         assert_ne!(
             again.version, sure.version,
             "another answer is another version"
         );
 
-        found.candidates[0].changes.clear();
-        assert!(Tidy::sure_of(&g, &found).is_none(), "nothing to write");
-        found.state = Lookup::Choose;
-        assert!(Tidy::sure_of(&g, &found).is_none());
+        let nothing = with(Lookup::Confident, Vec::new());
+        assert!(Tidy::sure_of(&g, &nothing).is_none(), "nothing to write");
+        assert_eq!(Tidy::sure(&g, Some(&nothing)), None);
+        let choose = with(Lookup::Choose, all);
+        assert!(Tidy::sure_of(&g, &choose).is_none());
+        assert_eq!(Tidy::sure(&g, Some(&choose)), None);
+        let mut stale = found.clone();
+        stale.tags = stale.tags.wrapping_add(1);
+        assert_eq!(Tidy::sure(&g, Some(&stale)), None, "the tags changed since");
+    }
+
+    fn looked_up(tracks: usize) -> Found {
+        let candidates = (0..3)
+            .map(|c| FixCandidate {
+                source: "MusicBrainz search".into(),
+                label: format!("An Album Title Of Usual Length ({}, CD)", 2000 + c),
+                release: None,
+                confident: c == 0,
+                changes: (1..=tracks)
+                    .flat_map(|t| {
+                        ["Title", "Artist", "Album", "Album artist", "Year"].map(|field| Change {
+                            file: format!("Some Artist/An Album Title/{t:02} - A Song.flac"),
+                            field: field.into(),
+                            old: "an older value".into(),
+                            new: format!("A Value Of Usual Length {c}"),
+                        })
+                    })
+                    .collect(),
+            })
+            .collect();
+        Found::new(7, Lookup::Confident, candidates, Some("a note".into()))
+    }
+
+    #[test]
+    fn a_stored_lookup_is_held_in_a_small_part_of_its_text() {
+        let found = looked_up(12);
+        let text = serde_json::to_vec(&found).expect("text").len();
+        assert!(
+            found.packed.len() * 8 < text,
+            "{} bytes held for {text} bytes of text",
+            found.packed.len()
+        );
+        assert!(
+            Found::new(1, Lookup::Nothing, Vec::new(), None)
+                .packed
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_stored_lookup_is_saved_as_it_was_found() {
+        let found = looked_up(3);
+        let text = serde_json::to_string(&found).expect("text");
+        let read: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(read["tags"], 7);
+        assert_eq!(read["state"], "confident");
+        assert_eq!(read["note"], "a note");
+        assert_eq!(read["candidates"].as_array().map(Vec::len), Some(3));
+        assert_eq!(
+            read["candidates"][1]["changes"][0]["new"],
+            "A Value Of Usual Length 1"
+        );
+        let back: Found = serde_json::from_str(&text).expect("back");
+        assert_eq!(back.candidates(), found.candidates());
+        assert_eq!(back.candidates().len(), 3);
+        assert_eq!(
+            (back.tags, back.state, &back.note),
+            (7, found.state, &found.note)
+        );
+        assert_eq!(back.sure, found.sure);
+        assert!(back.sure.is_some());
     }
 }

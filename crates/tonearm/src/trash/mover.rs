@@ -78,8 +78,15 @@ fn sync_dir(dir: Option<&Path>) {
 }
 
 fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
-    use std::io::Read as _;
     let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let same = same_read(&mut a, &mut b);
+    crate::fsutil::forget(&a);
+    crate::fsutil::forget(&b);
+    same
+}
+
+fn same_read(a: &mut std::fs::File, b: &mut std::fs::File) -> std::io::Result<bool> {
+    use std::io::Read as _;
     let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
     loop {
         let n = a.read(&mut x)?;
@@ -101,7 +108,7 @@ fn copy_file(source: &Path, target: &Path, meta: &Metadata) -> Result<(), FileEr
             .write(true)
             .create_new(true)
             .open(&part)?;
-        std::io::copy(&mut from, &mut to)?;
+        crate::fsutil::copy_paced(&mut from, None, &mut to)?;
         if let Ok(at) = meta.modified() {
             let _ = to.set_modified(at);
         }
@@ -264,6 +271,24 @@ mod tests {
         let f = root.join(rel);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, body).unwrap();
+    }
+
+    #[test]
+    fn a_file_copied_across_disks_is_paced_and_not_left_in_memory() {
+        let root = TempDir::new("mover-paced");
+        let body: Vec<u8> = (0..24 << 20).map(|i: u32| (i % 247) as u8).collect();
+        write(&root, "A/big.flac", &body);
+        std::fs::create_dir_all(root.join("T")).unwrap();
+        let before = crate::fsutil::flushes();
+        copy_across(&root.join("A/big.flac"), &root.join("T/big.flac"), 0).unwrap();
+        assert_eq!(crate::fsutil::flushes() - before, 3, "flushes on the way");
+        let held = crate::testing::resident(&root.join("T/big.flac"));
+        println!("after the copy {held:?} of 24 MiB are in memory");
+        assert!(
+            held.is_none_or(|h| h <= 2 << 20),
+            "left in memory: {held:?}"
+        );
+        assert!(std::fs::read(root.join("T/big.flac")).unwrap() == body);
     }
 
     #[test]

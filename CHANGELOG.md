@@ -10,6 +10,16 @@ means nothing has been released yet.
 
 ### Fixed
 
+- **Fix albums no longer runs the server out of memory.** On a music folder that is a network
+  share, the files being rewritten filled the service's 256 MiB and the system ended it:
+  the server came back after a few seconds and nothing was fixed. What is written is now sent
+  to the disk every 8 MiB and released, in tag writes, in the checks after them and in moves
+  to the trash across disks. The stored MusicBrainz answers take about a tenth of the memory
+  they did, and fixing a few albums no longer copies all of them.
+- **A server that stopped without warning says so.** After such a stop, Activity shows a
+  warning at the next start that points to the system journal.
+- **A file the tag library fails on costs that file, not the server.** The write is reported
+  as interrupted and the job goes on.
 - **Tags & names writes more files it used to refuse.** An MP3, WAV or AIFF whose year is not
   one year ("2007/2008", "unknown"): that year stays as it is until you change it. An MP3
   whose tag has an extended header. A WAV or AIFF whose tag has text without a byte order

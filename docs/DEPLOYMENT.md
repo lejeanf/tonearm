@@ -282,6 +282,7 @@ and `tonearm X.Y.Z running`.
 | A play command does nothing, or MPD logs `Failed to open ALSA device` | Another player holds the sound card (stop it, section 12), the device name is wrong (`aplay -L`, `MPD_ALSA_DEVICE`), or the card is not passed through (`SOUND=1` and `ls -l /dev/snd` in the container). |
 | `cannot bind HTTP on ...` in the journal | Port in use, or below 1024 (the service has no capabilities). Use a port of 1024 or higher and a reverse proxy for 80 or 443. |
 | `Address already in use` after changing the port | Another process holds it: `ss -ltnp` in the container. |
+| Activity says Tonearm stopped without warning and started again | `journalctl -u tonearm -n 50` in the container. `oom-kill` means the service reached its 256 MiB (`MemoryMax` in `tonearm.service`): report it with what was running. |
 | `/api/health` does not answer within 30 s | `journalctl -u tonearm -n 50`. A config error is printed at the start. Typos in `config.toml` keys are warnings, bad values are errors. |
 | The SHA-256 or signature check fails (`--version`) | Do not install it. Re-download; if it repeats, report it ([SECURITY.md](../SECURITY.md)). |
 | "minisign is not installed" or "not a release key" (`--version`) | `apt install minisign` on the host, and use a checkout whose `deploy/minisign.pub` is the release key. For a binary you built yourself, use `--binary`. |

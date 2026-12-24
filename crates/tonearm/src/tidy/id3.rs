@@ -720,7 +720,6 @@ pub fn rechunked(
     tag: &[u8],
     big: bool,
 ) -> std::io::Result<()> {
-    use std::io::Read as _;
     let size = |n: u64| {
         let n = u32::try_from(n).unwrap_or(u32::MAX);
         if big {
@@ -739,14 +738,14 @@ pub fn rechunked(
     });
     let after = (tag_at + old + (old & 1)).min(end);
     from.seek(SeekFrom::Start(0))?;
-    std::io::copy(&mut from.take(tag_at - 4), to)?;
+    crate::fsutil::copy_paced(from, Some(tag_at - 4), to)?;
     to.write_all(&size(tag.len() as u64))?;
     to.write_all(tag)?;
     if tag.len() % 2 == 1 {
         to.write_all(&[0])?;
     }
     from.seek(SeekFrom::Start(after))?;
-    std::io::copy(from, to)?;
+    crate::fsutil::copy_paced(from, None, to)?;
     let whole = to.stream_position()?;
     to.seek(SeekFrom::Start(4))?;
     to.write_all(&size(whole - 8))
