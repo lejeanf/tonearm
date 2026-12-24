@@ -540,7 +540,10 @@ fn open(path: &Path) -> Result<Source, FileError> {
     })?;
     let like = file.metadata()?;
     let named = FileType::from_path(path);
-    let head = id3::head(&mut file).map_err(|_| FileError::TooLarge)?;
+    let head = id3::head(&mut file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::Other => FileError::TooLarge,
+        _ => e.into(),
+    })?;
     let lead = sound::flac_after(&mut file, head.as_ref().map_or(0, |h| h.bytes.len() as u64))?;
     file.rewind()?;
     let kind = match lead {
@@ -1220,6 +1223,20 @@ mod tests {
             Err(FileError::Unsaved),
             "one picture more"
         );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_called_too_large() {
+        let d = TempDir::new("tags-folder");
+        for name in ["a.flac", "a.mp3", "a.m4a"] {
+            let path = d.join(name);
+            std::fs::create_dir(&path).expect("folder");
+            let seen = read(&path, &[Field::Title]);
+            assert!(
+                seen.is_err() && seen != Err(FileError::TooLarge),
+                "{name}: a folder is reported as {seen:?}"
+            );
+        }
     }
 
     #[test]
