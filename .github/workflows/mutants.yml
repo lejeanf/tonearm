@@ -2,8 +2,20 @@ name: Mutation scan
 
 on:
   schedule:
+    - cron: "43 2 * * 1"
+    - cron: "43 2 * * 2"
+    - cron: "43 2 * * 3"
+    - cron: "43 2 * * 4"
+    - cron: "43 2 * * 5"
     - cron: "43 2 * * 6"
+    - cron: "43 2 * * 0"
   workflow_dispatch:
+    inputs:
+      chunk:
+        description: Chunk to scan (1 is Monday's, 7 Sunday's)
+        type: choice
+        required: true
+        options: ["1", "2", "3", "4", "5", "6", "7", all]
 
 permissions:
   contents: read
@@ -15,7 +27,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   SCAN_TITLE: Mutation scan
-  SHARDS: 128
+  SHARDS: 24
 
 jobs:
   changes:
@@ -26,7 +38,8 @@ jobs:
       issues: read
     outputs:
       scan: ${{ steps.decide.outputs.scan }}
-      shards: ${{ steps.decide.outputs.shards }}
+      chunks: ${{ steps.decide.outputs.chunks }}
+      matrix: ${{ steps.decide.outputs.matrix }}
       count: ${{ env.SHARDS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,23 +49,23 @@ jobs:
       - id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          PICK: ${{ github.event_name == 'schedule' && github.event.schedule || inputs.chunk }}
         run: |
           set -euo pipefail
-          scripts/mutation-scan.sh decide "${GITHUB_EVENT_NAME}" | tee -a "$GITHUB_OUTPUT"
-          echo "shards=$(jq -nc --argjson n "${SHARDS}" '[range($n)]')" >> "$GITHUB_OUTPUT"
+          scripts/mutation-scan.sh decide "${GITHUB_EVENT_NAME}" "${PICK}" | tee -a "$GITHUB_OUTPUT"
           grep '^reason=' "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
 
   scan:
-    name: Shard ${{ matrix.shard }}
+    name: Chunk ${{ matrix.chunk }}, shard ${{ matrix.shard }}
     needs: changes
     if: needs.changes.outputs.scan == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 6
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+        include: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,13 +82,14 @@ jobs:
           CARGO_INCREMENTAL: "1"
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
+          CHUNK: ${{ matrix.chunk }}
           SHARD: ${{ matrix.shard }}
           COUNT: ${{ needs.changes.outputs.count }}
-        run: scripts/mutation-scan.sh run "${SHARD}" "${COUNT}" mutants-result
+        run: scripts/mutation-scan.sh run "${CHUNK}" "${SHARD}" "${COUNT}" mutants-result
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mutation-shard-${{ matrix.shard }}
+          name: mutation-shard-${{ matrix.chunk }}-${{ matrix.shard }}
           path: |
             mutants-result/*/status
             mutants-result/*/expected
@@ -103,13 +117,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COUNT: ${{ needs.changes.outputs.count }}
+          CHUNKS: ${{ needs.changes.outputs.chunks }}
         run: |
           set -euo pipefail
           status=0
+          read -ra chunks <<< "${CHUNKS}"
           SCAN_FULL=mutation-report.md scripts/mutation-scan.sh report mutants-result "${COUNT}" "${GITHUB_SHA}" \
-            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > issue.md || status=$?
-          cat issue.md >> "$GITHUB_STEP_SUMMARY"
-          scripts/mutation-scan.sh publish issue.md
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" sections "${chunks[@]}" || status=$?
+          cat sections/*.md | head -c 1000000 >> "$GITHUB_STEP_SUMMARY"
+          scripts/mutation-scan.sh publish sections
           exit "${status}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
