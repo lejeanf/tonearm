@@ -1468,7 +1468,9 @@ adding again when fewer than 3 are left. With random on it adds only when MPD na
 
 **The listener's songs come first.** The task knows every queue id. A new id it did not add is
 the listener's: when it lands after suggestions that were not played, the suggestions move behind
-it, whichever app added it. A suggestion moved in front of the listener's song becomes the
+it, whichever app added it. When that song is one of the suggestions ahead, the suggestion is
+taken out, so the song plays once, as the listener's. Songs before the current one do not count:
+a small library suggests them again. A suggestion moved in front of the listener's song becomes the
 listener's. With random on there is no "behind", so the suggestions leave instead; turning
 random or repeat on removes them too. Play commands run inside `playing()`, which keeps the task
 from reading a half-made queue.

@@ -187,6 +187,12 @@ impl Rig {
         self.mpd.mpd.queue_uris()
     }
 
+    fn not_queued(&self, n: usize) -> Vec<String> {
+        let there = self.queue();
+        let all = (0..30).flat_map(|a| (1..=3).map(move |s| path(a, s)));
+        all.filter(|u| !there.contains(u)).take(n).collect()
+    }
+
     fn view(&self) -> KeepPlaying {
         self.seen.lock().unwrap().clone()
     }
@@ -573,16 +579,18 @@ async fn a_song_put_first_leaves_the_suggestions_where_they_are() -> TestResult 
 async fn a_suggestion_moved_among_your_songs_becomes_yours() -> TestResult {
     let mut rig = Rig::start("adopt").await?;
     rig.play(&path(0, 1)).await?;
-    rig.append(&path(1, 1), false).await?;
+    rig.queue_of(11).await?;
+    let mine = rig.not_queued(1).remove(0);
+    rig.append(&mine, false).await?;
     rig.queue_of(12).await?;
-    eventually("yours first", LONG, || rig.queue()[1] == path(1, 1)).await?;
+    eventually("yours first", LONG, || rig.queue()[1] == mine).await?;
     rig.stays(12).await?;
     let ids = rig.ids().await?;
     rig.tell(Command::QueueMove { id: ids[2], to: 1 }).await?;
     let left = rig.suggested(9).await?;
     assert!(left.why(ids[2]).is_none());
     rig.act(KeepAct::NotThisTime).await?;
-    assert_eq!(rig.queue_of(3).await?[2], path(1, 1));
+    assert_eq!(rig.queue_of(3).await?[2], mine);
     Ok(())
 }
 
@@ -616,8 +624,8 @@ async fn turning_shuffle_on_takes_the_suggestions_out() -> TestResult {
     let mut rig = Rig::start("mixing").await?;
     rig.play(&path(0, 1)).await?;
     rig.queue_of(11).await?;
-    for n in 1..4 {
-        rig.append(&path(n, 1), false).await?;
+    for mine in rig.not_queued(3) {
+        rig.append(&mine, false).await?;
     }
     rig.queue_of(14).await?;
     rig.options(Some(true), None).await?;
@@ -1257,8 +1265,8 @@ async fn shuffle_and_a_skip_at_once_still_take_the_suggestions_out() -> TestResu
         rig.play(&path(round, 1)).await?;
         rig.queue_of(11).await?;
         rig.suggested(10).await?;
-        for n in 1..4 {
-            rig.append(&path(round + n, 2), false).await?;
+        for mine in rig.not_queued(3) {
+            rig.append(&mine, false).await?;
         }
         rig.queue_of(14).await?;
         rig.suggested(10).await?;
@@ -1333,5 +1341,113 @@ async fn songs_you_queued_guide_the_choice_before_they_play() -> TestResult {
     rig.queue_of(12).await?;
     let view = rig.suggested(10).await?;
     assert!(jazzy(&view), "none like the song you queued: {view:?}");
+    Ok(())
+}
+
+fn queued_first(before: &[String], yours: &[String]) -> Vec<String> {
+    let mut all = vec![before[0].clone()];
+    all.extend_from_slice(yours);
+    all.extend(before[1..].iter().filter(|u| !yours.contains(u)).cloned());
+    all
+}
+
+#[tokio::test]
+async fn a_suggested_song_you_queue_plays_once() -> TestResult {
+    let mut rig = Rig::start("twice").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    let yours = [before[4].clone(), before[2].clone(), before[7].clone()];
+    rig.append(&yours[0], false).await?;
+    let one = queued_first(&before, &yours[..1]);
+    let done = eventually("once, before the others", LONG, || rig.queue() == one).await;
+    done.map_err(|_| format!("queued last: {:?}", rig.queue()))?;
+    let view = rig.suggested(9).await?;
+    let ids = rig.ids().await?;
+    assert!(view.why(ids[1]).is_none(), "yours: {view:?}");
+    assert!(rig.mpd.mpd.add_from_outside(&yours[1]));
+    let two = queued_first(&before, &yours[..2]);
+    let done = eventually("another app's once", LONG, || rig.queue() == two).await;
+    done.map_err(|_| format!("from another app: {:?}", rig.queue()))?;
+    rig.stays(11).await
+}
+
+#[tokio::test]
+async fn a_suggested_song_you_put_next_plays_once() -> TestResult {
+    let mut rig = Rig::start("twice-next").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    let yours = [before[6].clone()];
+    rig.append(&yours[0], true).await?;
+    let wanted = queued_first(&before, &yours);
+    let done = eventually("once, next", LONG, || rig.queue() == wanted).await;
+    done.map_err(|_| format!("put next: {:?}", rig.queue()))?;
+    rig.suggested(9).await?;
+    rig.stays(11).await
+}
+
+#[tokio::test]
+async fn an_undo_does_not_double_a_song_you_queued_meanwhile() -> TestResult {
+    let mut rig = Rig::start("twice-undo").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    rig.suggested(10).await?;
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.queue_of(1).await?;
+    let yours = [before[3].clone()];
+    rig.append(&yours[0], false).await?;
+    rig.queue_of(2).await?;
+    rig.act(KeepAct::Undo).await?;
+    let wanted = queued_first(&before, &yours);
+    let done = eventually("once after undo", LONG, || rig.queue() == wanted).await;
+    done.map_err(|_| format!("after undo: {:?}", rig.queue()))?;
+    rig.stays(11).await
+}
+
+#[tokio::test]
+async fn a_suggestion_that_plays_can_be_queued_again() -> TestResult {
+    let mut rig = Rig::start("again").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    rig.end_song().await?;
+    rig.append(&before[1], false).await?;
+    let mut wanted = before.clone();
+    wanted.insert(2, before[1].clone());
+    let done = eventually("again after it", LONG, || rig.queue() == wanted).await;
+    done.map_err(|_| format!("played and queued: {:?}", rig.queue()))?;
+    rig.stays(12).await?;
+    assert!(rig.mpd.mpd.is_playing());
+    Ok(())
+}
+
+#[tokio::test]
+async fn songs_you_already_heard_may_be_suggested_in_a_small_library() -> TestResult {
+    for shuffle in [false, true] {
+        let mut rig = Rig::with("heard", songs(12, 1), Values::new()).await?;
+        rig.options(Some(shuffle), None).await?;
+        for n in 0..12 {
+            assert!(rig.mpd.mpd.add_from_outside(&path(n, 1)));
+        }
+        rig.tell(Command::Play).await?;
+        rig.stays(12).await?;
+        for _ in 0..11 {
+            rig.next_song().await?;
+        }
+        eventually("suggestions", LONG, || rig.queue().len() > 12).await?;
+        tokio::time::sleep(SETTLED).await;
+        if shuffle {
+            let (first, before) = (rig.ids().await?[0], rig.playing().await?);
+            if before != Some(first) {
+                rig.tell(Command::PlayFrom { id: first }).await?;
+                rig.moved_from(before).await?;
+            }
+            tokio::time::sleep(SETTLED).await;
+        }
+        let there = rig.queue().len();
+        assert!(there > 12, "shuffle {shuffle}: taken out again");
+        let removed = rig.mpd.mpd.commands_seen();
+        let removed = removed.iter().filter(|c| c.starts_with("deleteid")).count();
+        assert_eq!(removed, 0, "shuffle {shuffle}");
+        rig.stays(there).await?;
+    }
     Ok(())
 }

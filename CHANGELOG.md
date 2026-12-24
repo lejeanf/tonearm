@@ -45,6 +45,8 @@ means nothing has been released yet.
   with an ID3 tag ("its layout cannot be rewritten"): that tag is kept as it is. A FLAC whose
   cover sits among its comments ("rewriting it would lose a tag it holds (a picture)"): the
   cover moves to a picture block of its own.
+- **Keep playing: a suggested song you queue yourself plays once.** It takes its place among your
+  songs and leaves the suggestions. It stayed in both before.
 
 ## [1.0.0] - 2026-12-23
 
