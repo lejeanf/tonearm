@@ -1775,6 +1775,14 @@ MUTATIONS = [
         "            _ => kept.push((kind, hashed(f, at + 4..at - 4 + len)?)),",
     ),
     (
+        "garbled text read back to a refused value called certain",
+        "lib|tidy::suggest::tests::garbled_text_read_back_to_a_value_that_is_refused",
+        "a value that may not be written",
+        "tidy/suggest.rs",
+        "        confident: whole && !out.refused,",
+        "        confident: whole || !out.refused,",
+    ),
+    (
         "half a Lyrics3 block taken for a whole one",
         "lib|tidy::sound::tests::half_a_lyrics3_block_is_sound",
         "no beginning",
