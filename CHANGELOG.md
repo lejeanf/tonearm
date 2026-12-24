@@ -8,16 +8,6 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-### Changed
-
-- **Tags can be fixed on a disk that is almost full.** A tag change may use the 2 GB that are
-  kept free: it needs room for a copy of the file while it writes, and 64 MB more. Covers and
-  downloads keep the 2 GB as before.
-- **Characters nobody can see are left out of tags and names.** Zero-width spaces and marks
-  that change the direction of text are taken out of what you type in the tag editor, of what
-  MusicBrainz suggests and of the file and folder names Tonearm makes. Joiners that Persian,
-  Indic scripts or emoji need stay.
-
 ### Fixed
 
 - **Tags & names writes more files it used to refuse.** An MP3, WAV or AIFF whose year is not
@@ -35,6 +25,23 @@ means nothing has been released yet.
 - **Clearer reasons.** A file in a folder Tonearm may not enter is reported as "no
   permission to read", not as a read-only library; text named `.mp3` or `.wv` is reported as
   a file type that cannot be tagged, not as a layout that cannot be rewritten.
+- **Keep playing: a suggested song you queue yourself plays once.** It takes its place among your
+  songs and leaves the suggestions. It stayed in both before.
+
+## [1.0.1] - 2026-12-24
+
+### Changed
+
+- **Tags can be fixed on a disk that is almost full.** A tag change may use the 2 GB that are
+  kept free: it needs room for a copy of the file while it writes, and 64 MB more. Covers and
+  downloads keep the 2 GB as before.
+- **Characters nobody can see are left out of tags and names.** Zero-width spaces and marks
+  that change the direction of text are taken out of what you type in the tag editor, of what
+  MusicBrainz suggests and of the file and folder names Tonearm makes. Joiners that Persian,
+  Indic scripts or emoji need stay.
+
+### Fixed
+
 - **A MusicBrainz value follows the rules of a typed one.** A suggested value with a line
   break, another control character or more than 300 characters is not offered, and its album
   is not fixed without you looking.
@@ -45,8 +52,6 @@ means nothing has been released yet.
   with an ID3 tag ("its layout cannot be rewritten"): that tag is kept as it is. A FLAC whose
   cover sits among its comments ("rewriting it would lose a tag it holds (a picture)"): the
   cover moves to a picture block of its own.
-- **Keep playing: a suggested song you queue yourself plays once.** It takes its place among your
-  songs and leaves the suggestions. It stayed in both before.
 
 ## [1.0.0] - 2026-12-23
 
@@ -79,8 +84,6 @@ means nothing has been released yet.
 
 ### Changed
 
-- **Counts of a thousand or more are grouped** everywhere they are said with a word, for example
-  "1,500 stations" in the import preview and "1,500 songs" in the trash.
 - **Room dials follow a fade.** The dial and its number sweep with the level and turn grey only
   once the channel is off, as in CueDesk; an off channel reads **Off** and the level it returns
   to. Turning a dial during a fade sets the level and ends the fade.

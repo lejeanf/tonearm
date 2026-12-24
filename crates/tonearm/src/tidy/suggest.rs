@@ -808,6 +808,30 @@ mod tests {
     }
 
     #[test]
+    fn garbled_text_read_back_to_a_value_that_is_refused_is_not_certain() {
+        use crate::mpd::fake::wrong_byte_order as scrambled;
+        let album = |title: &str| {
+            let artist = scrambled("Piet Stevens");
+            analyze(vec![
+                song("A/a.mp3", &artist, "Warm Rooms", 1, title),
+                song("A/b.mp3", &artist, "Warm Rooms", 2, "Second"),
+            ])
+            .0
+            .remove(0)
+        };
+        let long = "Long title ".repeat(30);
+        assert!(super::super::edit::value("Title", &long).is_err());
+        let c = from_garbled(&album(&scrambled(&long))).expect("read back");
+        assert!(!c.confident, "a value that may not be written");
+        assert!(c.changes.iter().all(|c| c.new == "Piet Stevens"));
+        assert_eq!(c.changes.len(), 4, "the refused title is left out");
+
+        let c = from_garbled(&album(&scrambled("First"))).expect("read back");
+        assert!(c.confident, "every value may be written");
+        assert_eq!(c.changes.len(), 5, "the title too");
+    }
+
+    #[test]
     fn a_contact_album_name_takes_the_folders_name_and_is_never_certain() {
         let g = analyze(vec![
             song(

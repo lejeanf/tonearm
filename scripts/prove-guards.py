@@ -2119,6 +2119,14 @@ MUTATIONS = [
         ".filter(|t| !options.random && !ours",
         ".filter(|t| !ours",
     ),
+    (
+        "garbled text read back to a refused value called certain",
+        "lib|tidy::suggest::tests::garbled_text_read_back_to_a_value_that_is_refused",
+        "a value that may not be written",
+        "tidy/suggest.rs",
+        "        confident: whole && !out.refused,",
+        "        confident: whole || !out.refused,",
+    ),
 ]
 
 
