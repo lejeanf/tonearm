@@ -551,3 +551,124 @@ pub fn same(kind: FileType, a: &mut File, b: &mut File) -> Result<bool> {
         _ => Ok(false),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+
+    fn held(dir: &TempDir, name: &str, bytes: &[u8]) -> File {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write");
+        File::open(path).expect("open")
+    }
+
+    fn mpeg() -> Vec<u8> {
+        let mut frame = vec![0xFF, 0xFB, 0x90, 0x64];
+        frame.resize(417, 0);
+        frame.repeat(2)
+    }
+
+    #[test]
+    fn half_a_lyrics3_block_is_sound() {
+        let dir = TempDir::new("sound-lyrics3");
+        let footed = |words: &[u8], foot: &[u8]| {
+            let size = format!("{:06}", words.len());
+            [&mpeg()[..], words, size.as_bytes(), foot].concat()
+        };
+        for (name, begin, foot) in [
+            ("no beginning", &b"lyricsbegin"[..], &b"LYRICS200"[..]),
+            ("another end", &b"LYRICSBEGIN"[..], &b"LYRICSEND"[..]),
+        ] {
+            let one = footed(&[begin, b"IND00002001"].concat(), foot);
+            let other = footed(&[begin, b"IND00002000"].concat(), foot);
+            let mut a = held(&dir, "a.mp3", &one);
+            let mut b = held(&dir, "b.mp3", &other);
+            assert_eq!(lyrics3(&mut a).expect("read"), None, "{name}");
+            assert!(
+                !same(FileType::Mpeg, &mut a, &mut b).expect("same"),
+                "{name}"
+            );
+        }
+        let whole = footed(b"LYRICSBEGININD00002001", b"LYRICS200");
+        let mut a = held(&dir, "a.mp3", &whole);
+        assert!(lyrics3(&mut a).expect("read").is_some(), "a whole block");
+    }
+
+    fn flac(picture: &[u8], padding: &[u8]) -> Vec<u8> {
+        flac_of(&[0; 34], &[5; 20], picture, padding)
+    }
+
+    fn flac_of(info: &[u8], application: &[u8], picture: &[u8], padding: &[u8]) -> Vec<u8> {
+        let block = |kind: u8, body: &[u8]| {
+            let len = u32::try_from(body.len()).expect("size").to_be_bytes();
+            [&[kind, len[1], len[2], len[3]][..], body].concat()
+        };
+        [
+            b"fLaC".to_vec(),
+            block(0, info),
+            block(2, application),
+            block(6, picture),
+            block(0x81, padding),
+            vec![0xFF, 0xF8, 0xC4, 0x08],
+            vec![7; 64],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_flac_block_that_is_kept_is_held_to_all_its_bytes() {
+        let dir = TempDir::new("sound-flac-kept");
+        let whole =
+            |info: &[u8], application: &[u8]| flac_of(info, application, &[1; 16], &[0; 96]);
+        let changed = |len: usize, at: usize| {
+            let mut body = vec![5; len];
+            body[at] = 6;
+            body
+        };
+        let mut a = held(&dir, "a.flac", &whole(&[5; 34], &[5; 20]));
+        for (name, bytes) in [
+            (
+                "the first byte of the first block",
+                whole(&changed(34, 0), &[5; 20]),
+            ),
+            (
+                "the last byte of the first block",
+                whole(&changed(34, 33), &[5; 20]),
+            ),
+            (
+                "the first byte of a later block",
+                whole(&[5; 34], &changed(20, 0)),
+            ),
+            (
+                "the last byte of a later block",
+                whole(&[5; 34], &changed(20, 19)),
+            ),
+        ] {
+            let mut b = held(&dir, "b.flac", &bytes);
+            assert!(
+                !same(FileType::Flac, &mut a, &mut b).expect("same"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_flac_picture_is_held_to_its_own_bytes() {
+        let dir = TempDir::new("sound-flac");
+        let cases = [
+            ("the same", flac(&[1; 16], &[0; 96]), true),
+            ("other padding", flac(&[1; 16], &[9; 96]), true),
+            ("another picture", flac(&[2; 16], &[0; 96]), false),
+        ];
+        let mut a = held(&dir, "a.flac", &flac(&[1; 16], &[0; 96]));
+        for (name, bytes, kept) in cases {
+            let mut b = held(&dir, "b.flac", &bytes);
+            assert_eq!(
+                same(FileType::Flac, &mut a, &mut b).expect("same"),
+                kept,
+                "{name}"
+            );
+        }
+    }
+}
