@@ -135,7 +135,7 @@ async fn remove_download(State(app): State<AppState>, req: Request) -> Response 
         Ok(b) => b,
         Err(r) => return r,
     };
-    match app.podcasts.remove_download(body.feed_id, &body.id) {
+    match app.podcasts.remove_download(body.feed_id, &body.id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error(e),
     }

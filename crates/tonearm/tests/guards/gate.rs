@@ -27,6 +27,7 @@ const TIDY: &str = "tag and file name changes need";
 const DUPLICATES: &str = "duplicate changes need";
 const TRASH: &str = "trash changes need";
 const HOST: &str = "folder and audio output changes need";
+const PODCASTS: &str = "podcasts need";
 
 const ALBUM: &str = "a1";
 const MB: &str = "0f3a1c64-1f0a-4b8e-9a52-6f0f3e1d2c11";
@@ -513,8 +514,74 @@ fn file_routes() -> Vec<Row> {
     ]
 }
 
+fn podcast_routes() -> Vec<Row> {
+    use Body::Json;
+    use Guard::{Open, Origin, Paired};
+    let episode = r#"{"feed_id":1,"id":"0123456789abcdef"}"#;
+    vec![
+        get("/api/podcasts", "/api/podcasts", Open, 200),
+        get("/api/podcasts/keys", "/api/podcasts/keys", Open, 200),
+        get(
+            "/api/podcasts/search",
+            "/api/podcasts/search?q=a",
+            Origin,
+            200,
+        ),
+        get(
+            "/api/podcasts/episodes",
+            "/api/podcasts/episodes?feed=1",
+            Origin,
+            404,
+        ),
+        get("/api/podcasts/browse", "/api/podcasts/browse", Origin, 200),
+        post(
+            "/api/podcasts/keys",
+            "/api/podcasts/keys",
+            Paired(PODCASTS),
+            Json("{}"),
+            200,
+        ),
+        post(
+            "/api/podcasts/subscribe",
+            "/api/podcasts/subscribe",
+            Paired(PODCASTS),
+            Json(r#"{"feed_id":1}"#),
+            409,
+        ),
+        post(
+            "/api/podcasts/unsubscribe",
+            "/api/podcasts/unsubscribe",
+            Paired(PODCASTS),
+            Json(r#"{"feed_id":1}"#),
+            404,
+        ),
+        post(
+            "/api/podcasts/download",
+            "/api/podcasts/download",
+            Paired(PODCASTS),
+            Json(episode),
+            404,
+        ),
+        post(
+            "/api/podcasts/remove-download",
+            "/api/podcasts/remove-download",
+            Paired(PODCASTS),
+            Json(episode),
+            404,
+        ),
+        post(
+            "/api/podcasts/play",
+            "/api/podcasts/play",
+            Paired(PODCASTS),
+            Json(episode),
+            503,
+        ),
+    ]
+}
+
 fn table() -> Vec<Row> {
     let mut rows = open_routes();
+    rows.extend(podcast_routes());
     rows.extend(radio_and_cover_routes());
     rows.extend(lidarr_routes());
     rows.extend(file_routes());

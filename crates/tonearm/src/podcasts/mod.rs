@@ -531,7 +531,19 @@ impl Podcasts {
         }
     }
 
-    pub fn remove_download(&self, feed_id: u64, id: &str) -> Result<(), PodcastError> {
+    pub async fn remove_download(
+        self: &Arc<Self>,
+        feed_id: u64,
+        id: &str,
+    ) -> Result<(), PodcastError> {
+        let this = self.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || this.remove_download_now(feed_id, &id))
+            .await
+            .map_err(|_| PodcastError::Invalid("the removal was interrupted".into()))?
+    }
+
+    fn remove_download_now(&self, feed_id: u64, id: &str) -> Result<(), PodcastError> {
         let stored = self
             .episodes
             .get(feed_id, id)
