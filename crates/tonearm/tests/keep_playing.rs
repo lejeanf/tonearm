@@ -803,6 +803,39 @@ async fn fast_taps_count_one_skip_for_a_song() -> TestResult {
 }
 
 #[tokio::test]
+async fn taps_before_the_song_changes_count_one_skip() -> TestResult {
+    let mut rig = Rig::start("held").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.next_song().await?;
+    rig.mpd.mpd.hold(Some("next"));
+    let tap = serde_json::to_string(&ClientMsg::Command {
+        id: 1,
+        cmd: Command::Next,
+    })?;
+    let mut taps = Vec::new();
+    for _ in 0..3 {
+        let mut ws = connect(&rig.web).await?;
+        ws.send(Message::text(tap.clone())).await?;
+        taps.push(ws);
+    }
+    let counted = |skips: &serde_json::Value| {
+        let counts = skips.as_object().into_iter().flat_map(|s| s.values());
+        counts.filter_map(serde_json::Value::as_u64).sum::<u64>()
+    };
+    rig.saved("skips", |skips| counted(skips) >= 1).await?;
+    tokio::time::sleep(SETTLED).await;
+    let skips = rig.on_disk("skips");
+    rig.mpd.mpd.hold(None);
+    assert_eq!(
+        counted(&skips),
+        1,
+        "skips counted for one song tapped three times: {skips}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn three_hours_without_you_end_it() -> TestResult {
     let mut rig = Rig::start("away").await?;
     for n in 0..4 {
