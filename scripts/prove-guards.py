@@ -202,9 +202,9 @@ MUTATIONS = [
         "tidy::work::tests::jobs::a_bulk_fix_counts",
         "one track has nothing to change",
         "tidy/mod.rs",
-        "sure: Self::certain(g, found.as_ref()).map(|s| s.0),",
-        "sure: Self::certain(g, found.as_ref())\n"
-        "                .map(|s| Sure { files: count(g.songs.len()), ..s.0 }),",
+        "sure: Self::sure(g, found.as_ref()),",
+        "sure: Self::sure(g, found.as_ref())\n"
+        "                .map(|s| Sure { files: count(g.songs.len()), ..s }),",
     ),
     (
         "a bulk fix that counts an album as done at its first file",
@@ -1481,11 +1481,11 @@ MUTATIONS = [
     ),
     (
         "Keep playing: fast taps count a song as skipped twice",
-        "keep_playing|fast_taps",
-        "skips of",
+        "keep_playing|taps_before_the_song_changes_count_one_skip",
+        "skips counted for one song tapped three times",
         "autofill/mod.rs",
-        "self.current.as_mut().filter(|c| !c.skipped)",
-        "self.current.as_mut()",
+        "if self.skipped.replace(id) == Some(id) {",
+        "if self.skipped.replace(id) == Some(id) && false {",
     ),
     (
         "Keep playing: an undo at once brings back other songs",
@@ -1892,8 +1892,8 @@ MUTATIONS = [
         "tag_quirks|ape_flag_bits_that_mean_nothing_are_never_dropped_without_a_word",
         "panicked",
         "tidy/tags.rs",
-        "        if !sound::keeps_ape(&mut source.file, &mut again, &edited)? {",
-        "        if !sound::keeps_ape(&mut source.file, &mut again, &edited)? && false {",
+        "        if !sound::keeps_ape(&mut source.file, again, &edited)? {",
+        "        if !sound::keeps_ape(&mut source.file, again, &edited)? && false {",
     ),
     (
         "M4A tags beside udta not shown",
@@ -2020,7 +2020,7 @@ MUTATIONS = [
         "lib|tidy::work::tests::jobs::a_saved_suggestion_that_could_not_be_typed_is_forgotten",
         "left: [",
         "tidy/mod.rs",
-        "        found.retain(|_, f| {\n            f.candidates\n                .iter()\n                .all(|c| c.changes.iter().all(edit::fits))\n        });\n",
+        "        found.retain(|_, f| {\n            f.candidates()\n                .iter()\n                .all(|c| c.changes.iter().all(edit::fits))\n        });\n",
         "",
     ),
     (
