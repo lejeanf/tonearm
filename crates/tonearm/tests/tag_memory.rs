@@ -1,39 +1,43 @@
 mod support;
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use support::flac_of;
 use tonearm::tidy::tags::{self, Field};
 
 struct Counting;
 
-static NOW: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static NOW: Cell<isize> = const { Cell::new(0) };
+    static PEAK: Cell<isize> = const { Cell::new(0) };
+}
+
+fn counted(by: isize) {
+    let _ = NOW.try_with(|now| {
+        now.set(now.get() + by);
+        let _ = PEAK.try_with(|peak| peak.set(peak.get().max(now.get())));
+    });
+}
 
 // SAFETY: every call goes to the system allocator unchanged; only sizes are counted.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let now = NOW.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-        PEAK.fetch_max(now, Ordering::Relaxed);
+        counted(layout.size().cast_signed());
         // SAFETY: the caller's contract is passed on as it is.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        NOW.fetch_sub(layout.size(), Ordering::Relaxed);
+        counted(-layout.size().cast_signed());
         // SAFETY: the caller's contract is passed on as it is.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if new_size > layout.size() {
-            let more = new_size - layout.size();
-            let now = NOW.fetch_add(more, Ordering::Relaxed) + more;
-            PEAK.fetch_max(now, Ordering::Relaxed);
-        } else {
-            NOW.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
-        }
+        counted(new_size.cast_signed() - layout.size().cast_signed());
         // SAFETY: the caller's contract is passed on as it is.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -55,10 +59,10 @@ fn peak_of(name: &str, bytes: Vec<u8>) -> usize {
     std::fs::create_dir_all(&dir).expect("dir");
     let path = dir.join(name);
     std::fs::write(&path, bytes).expect("write");
-    let before = NOW.load(Ordering::Relaxed);
-    PEAK.store(before, Ordering::Relaxed);
+    let before = NOW.get();
+    PEAK.set(before);
     let done = tags::write(&path, &vec![(Field::Title, vec!["A new title".to_owned()])]);
-    let peak = PEAK.load(Ordering::Relaxed) - before;
+    let peak = (PEAK.get() - before).cast_unsigned();
     assert!(done.is_ok(), "{name}: {done:?}");
     let now = tags::read(&path, &[Field::Title]).expect("read");
     assert_eq!(now[0].1, ["A new title"], "{name}");
@@ -68,6 +72,15 @@ fn peak_of(name: &str, bytes: Vec<u8>) -> usize {
 
 #[test]
 fn a_write_holds_a_small_part_of_the_file_in_memory() {
+    let busy = Arc::new(AtomicBool::new(true));
+    let (others, started) = (busy.clone(), std::sync::mpsc::channel());
+    let elsewhere = std::thread::spawn(move || {
+        while others.load(Ordering::Relaxed) {
+            let held = std::hint::black_box(vec![1u8; SIZE]);
+            let _ = started.0.send(held.len());
+        }
+    });
+    started.1.recv().expect("another thread allocates");
     for (name, bytes) in [("a.flac", flac_of(SIZE)), ("a.mp3", mp3())] {
         let peak = peak_of(name, bytes);
         assert!(
@@ -77,6 +90,8 @@ fn a_write_holds_a_small_part_of_the_file_in_memory() {
             SIZE >> 20
         );
     }
+    busy.store(false, Ordering::Relaxed);
+    elsewhere.join().expect("the other thread");
 }
 
 #[test]
