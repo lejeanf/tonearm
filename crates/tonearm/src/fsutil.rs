@@ -516,6 +516,23 @@ mod tests {
         assert_eq!(copy_paced(&mut from, Some(0), &mut to).unwrap(), 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_paced_copy_gives_back_a_read_that_fails() {
+        let d = TempDir::new("paced-unreadable");
+        let mut from = std::fs::File::open(&*d).unwrap();
+        let mut to = std::fs::File::create(d.join("new")).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ended = copy_paced(&mut from, None, &mut to).map_err(|e| e.raw_os_error());
+            let _ = tell.send(ended);
+        });
+        let ended = told
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a read that fails is read again without end");
+        assert_eq!(ended, Err(Some(libc::EISDIR)));
+    }
+
     #[test]
     fn a_server_that_ended_without_shutting_down_is_noticed_at_the_next_start() {
         let d = TempDir::new("running");
@@ -541,6 +558,58 @@ mod tests {
             assert!(in_file_work());
         }
         assert!(!in_file_work());
+    }
+
+    const PANICS_IN: &str = "TONEARM_TEST_PANICS_IN";
+    const OUTLIVED: &str = "the process outlived a panic in";
+
+    #[test]
+    fn a_child_process_panics_where_it_is_told() {
+        let Ok(place) = std::env::var(PANICS_IN) else {
+            return;
+        };
+        contain_panics();
+        let inside = place == "file work";
+        let ended = std::thread::spawn(move || {
+            let _off = inside.then(Marked::new);
+            panic!("on purpose");
+        })
+        .join();
+        assert!(ended.is_err());
+        println!("{OUTLIVED} {place}");
+    }
+
+    #[cfg(unix)]
+    fn child_panicking_in(place: &str) -> (std::process::ExitStatus, String) {
+        let tests = module_path!().split_once("::").expect("a module").1;
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{tests}::a_child_process_panics_where_it_is_told"),
+                "--exact",
+                "--nocapture",
+            ])
+            .env(PANICS_IN, place)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        println!("a child panicking in {place}: {:?}", out.status);
+        (out.status, said)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_panic_outside_file_work_ends_the_process_and_one_inside_does_not() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let (status, said) = child_panicking_in("file work");
+        assert!(status.success(), "a panic in file work: {status:?}");
+        assert!(said.contains(&format!("{OUTLIVED} file work")), "{said}");
+        let (status, said) = child_panicking_in("a request");
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGABRT),
+            "a panic outside file work left the process running: {said}"
+        );
+        assert!(!said.contains(OUTLIVED), "{said}");
     }
 
     #[tokio::test]
