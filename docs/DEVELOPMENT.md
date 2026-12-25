@@ -524,6 +524,15 @@ size, so a long list is cut there and whole in the run's `mutation-report` artif
 leave the run green. A shard that has no result, runs out of time, fails its unmutated tests or
 stops on a tool error is named in its chunk's section and turns the run red.
 
+Each test process, and what it starts, runs under `prlimit --data` of 4 GiB, set as cargo's
+target runner, so that neither rustc nor the linker has it. A mutant that allocates without end
+aborts there and counts as caught, instead of exhausting the runner's memory. The suite's
+largest test process holds about 500 MiB. `SCAN_DATA_LIMIT`, in bytes, overrides the limit.
+
+A shard whose runner dies (`The runner has received a shutdown signal`) uploads no artifact:
+all its results are lost to the report, which shows it as `no result`. The survivors and timed
+out mutants it had found remain in the job's log.
+
 A scheduled run scans its chunk only when a Rust source, a file under a crate's `tests/`, a
 Cargo manifest, `Cargo.lock` or `.cargo/` differs from the commit on that section's
 `Last completed scan:` line. An incomplete chunk records no new commit there, and without a

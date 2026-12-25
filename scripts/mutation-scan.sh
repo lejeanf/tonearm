@@ -7,6 +7,7 @@ salt=475
 chunks=(1 2 3 4 5 6 7)
 days=(Monday Tuesday Wednesday Thursday Friday Saturday Sunday)
 section_limit=8500
+data_limit="${SCAN_DATA_LIMIT:-4294967296}"
 
 find_issue() {
 	gh api --paginate "repos/${GITHUB_REPOSITORY}/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" |
@@ -111,7 +112,8 @@ run_shard() {
 		--timeout-multiplier 2 --minimum-test-timeout 60 "${only[@]}" "${extra[@]}")
 	cargo "${select[@]}" --list >"${out}/list"
 	wc -l <"${out}/list" | tr -d ' ' >"${out}/expected"
-	timeout --signal=INT --kill-after=60 "${SCAN_LIMIT:-320m}" \
+	CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --data=${data_limit}" \
+		timeout --signal=INT --kill-after=60 "${SCAN_LIMIT:-320m}" \
 		cargo "${select[@]}" --in-place --output "${out}" || status=$?
 	((status != 137)) || status=124
 	echo "${status}" >"${out}/status"
