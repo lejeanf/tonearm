@@ -31,6 +31,7 @@ pub mod mpd;
 pub mod net;
 pub mod playback;
 pub mod playlists;
+pub mod podcasts;
 pub mod radio;
 pub mod ratings;
 pub mod room;

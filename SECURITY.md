@@ -85,6 +85,8 @@ except for links you follow.
 | **You might like** (needs Lidarr) | MusicBrainz, ListenBrainz | MusicBrainz ids of your artists | On. Two switches under **Settings > Advanced > Requests (Lidarr)** |
 | A link you give in **Requests** | The host of a file or zip address; for a torrent link, whatever your Lidarr does with it; for a Soulseek folder, your slskd | A request for the file | Only when you give a link |
 | **Find elsewhere** in Requests | Bandcamp or Qobuz, from your browser | The artist and album name | Only when you follow the link |
+| Searching in **Podcasts** or subscribing | Podcast Index (api.podcastindex.org) | The search words or the show's directory id, and your Podcast Index key, signed with the secret (the secret itself is not sent) | Only when you search or subscribe, and only with a key. Remove the key in **Settings > Advanced > Podcasts** |
+| Opening a subscribed show, **Download** in **Podcasts** | The show's feed host, and the host of each episode you download (after any redirects) | A request for the feed or the audio file, with the Tonearm name; your key is not sent | Only when you open a show or tap **Download** |
 | Station search and pasted addresses | radio-browser; the host you pasted | The search text and filters, or the address | Only on request. Nothing about what you play is reported |
 | Station logos | The logo's host and the station's website | A request for the picture | For favourites that have a logo or website |
 | Playing a station | The station (MPD connects to it) | What any radio player sends | Only when you play it |

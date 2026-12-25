@@ -1,16 +1,18 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Radios,
+    Podcasts,
     Music,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Radios, Tab::Music, Tab::Settings];
+    pub const ALL: [Tab; 4] = [Tab::Radios, Tab::Podcasts, Tab::Music, Tab::Settings];
 
     pub fn href(self) -> &'static str {
         match self {
             Tab::Radios => "#/radios",
+            Tab::Podcasts => "#/podcasts",
             Tab::Music => "#/music",
             Tab::Settings => "#/settings",
         }
@@ -19,6 +21,7 @@ impl Tab {
     pub fn label(self) -> &'static str {
         match self {
             Tab::Radios => "Radios",
+            Tab::Podcasts => "Podcasts",
             Tab::Music => "Music",
             Tab::Settings => "Settings",
         }
@@ -27,6 +30,7 @@ impl Tab {
     pub fn icon(self) -> &'static str {
         match self {
             Tab::Radios => "#i-radio",
+            Tab::Podcasts => "#i-podcast",
             Tab::Music => "#i-disc",
             Tab::Settings => "#i-settings",
         }
@@ -41,6 +45,7 @@ pub enum Section {
     Requests,
     CoverSources,
     Radios,
+    Podcasts,
     Devices,
     Automations,
     Activity,
@@ -49,13 +54,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 12] = [
         Section::Playback,
         Section::Library,
         Section::RoomAudio,
         Section::Requests,
         Section::CoverSources,
         Section::Radios,
+        Section::Podcasts,
         Section::Devices,
         Section::Automations,
         Section::Activity,
@@ -71,6 +77,7 @@ impl Section {
             Section::Requests => "requests",
             Section::CoverSources => "cover-sources",
             Section::Radios => "radios",
+            Section::Podcasts => "podcasts",
             Section::Devices => "devices",
             Section::Automations => "automations",
             Section::Activity => "activity",
@@ -87,6 +94,7 @@ impl Section {
             Section::Requests => "Requests (Lidarr)",
             Section::CoverSources => "Cover sources",
             Section::Radios => "Radios",
+            Section::Podcasts => "Podcasts",
             Section::Devices => "Devices",
             Section::Automations => "Automations",
             Section::Activity => "Activity log",
@@ -103,6 +111,7 @@ impl Section {
             Section::Requests => "download",
             Section::CoverSources => "image",
             Section::Radios => "radio",
+            Section::Podcasts => "podcast",
             Section::Devices => "plug",
             Section::Automations => "zap",
             Section::Activity => "list",
@@ -120,6 +129,7 @@ impl Section {
 pub enum Route {
     Radios,
     RadiosDiscover,
+    Podcasts,
     Player,
     Queue,
     Artists,
@@ -190,6 +200,7 @@ impl Route {
             ["settings", "automations", n] => id(n).map_or(Route::Settings, Route::Automation),
             ["settings", s] => Section::from_slug(s).map_or(Route::Settings, Route::Section),
             ["radios", "discover"] => Route::RadiosDiscover,
+            ["podcasts"] => Route::Podcasts,
             ["player"] => Route::Player,
             ["queue"] => Route::Queue,
             _ => Route::Radios,
@@ -200,6 +211,7 @@ impl Route {
         match self {
             Route::Radios => "#/radios".into(),
             Route::RadiosDiscover => "#/radios/discover".into(),
+            Route::Podcasts => "#/podcasts".into(),
             Route::Player => "#/player".into(),
             Route::Queue => "#/queue".into(),
             Route::Artists => "#/music/artists".into(),
@@ -229,6 +241,7 @@ impl Route {
     pub fn tab(self) -> Tab {
         match self {
             Route::Radios | Route::RadiosDiscover => Tab::Radios,
+            Route::Podcasts => Tab::Podcasts,
             Route::Settings | Route::Section(_) | Route::Device(_) | Route::Automation(_) => {
                 Tab::Settings
             }
@@ -261,6 +274,7 @@ impl Route {
     pub fn label(self) -> &'static str {
         match self {
             Route::Radios | Route::RadiosDiscover => "Radios",
+            Route::Podcasts => "Podcasts",
             Route::Artists | Route::Playlists | Route::Requests => "Music",
             Route::Artist(_) => "Artist",
             Route::Album(_) => "Album",
@@ -335,6 +349,7 @@ mod tests {
     fn all_routes() -> Vec<Route> {
         let mut v = vec![
             Route::Radios,
+            Route::Podcasts,
             Route::Artists,
             Route::Artist(7),
             Route::Album(123),

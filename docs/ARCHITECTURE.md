@@ -79,6 +79,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `library/` | `scan` reads MPD, `model` groups albums and artists, `snapshot` saves the index, `art` makes thumbnails, `photos` finds artist photos ([Artist images](#artist-images)), `play` turns library items into MPD commands. |
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
 | `covers/` | Cover finder. `mod` holds `Covers` (overview, keys, saving, undo, marks); its other methods are in `search` (one album: ask the sources, keep, pick the best), `bulk` (many albums, approval, the weekly re-check, the job file) and `saved` (`cover-suggestions.json`). `candidates` keeps the pictures, `sources` asks the online sources, `image` decodes, `write` writes `cover.jpg` safely, `store` keeps the marks, `album` is the library trait, `custom` the admin's sources. |
+| `podcasts/` | [Podcasts](#podcasts): `directory` (Podcast Index: signing, search, lookup), `store` (`podcasts.json`), and `Podcasts` (`mod`: the key and secret, search, subscribe). |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy. |
 | `lidarr/` | `api` (the keyed request on `net::http`), HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads), `daily` (a value kept in a file and refreshed in the background). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
@@ -127,7 +128,7 @@ Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 | Module | Role |
 |---|---|
 | `lib.rs` | `ServerMsg`, `ClientMsg`, `Command`, `Snapshot`, `Patch`, `PROTOCOL_VERSION`, setting keys, room and Activity types. |
-| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `unstick.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs`, `ratings.rs`, `host.rs` | The types of that feature, with the pure rules both sides use. |
+| `library.rs`, `playlist.rs`, `radio.rs`, `podcasts.rs`, `covers.rs`, `lidarr.rs`, `unstick.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs`, `ratings.rs`, `host.rs` | The types of that feature, with the pure rules both sides use. |
 | `validate.rs` | Checks the server enforces and the interface shows before sending. |
 
 ## Data flows
@@ -336,7 +337,7 @@ What `tonearm-proto` means beyond its names. Each feature section below has the 
 
 ## Interface
 
-- **Shell:** three tabs (Radios, Music, Settings), a now-playing bar (previous, play/pause,
+- **Shell:** four tabs (Radios, Podcasts, Music, Settings), a now-playing bar (previous, play/pause,
   next, queue), a Queue page and a full player. Hash routes (`#/music/album/12`,
   `#/settings/updates`, ...), so deep links work without server routing.
 - **Look:** Apple-friendly: system fonts, large titles, inset grouped lists, switches,
@@ -1794,6 +1795,77 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
   description), editable; saving sends the usual `radio_add`, which the server validates
   again.
 
+## Podcasts
+
+The Podcasts tab searches your subscriptions first, then the [Podcast Index](https://podcastindex.org)
+directory (`podcasts/`, `web/podcast_api.rs`, `tonearm-proto/src/podcasts.rs`; the page is its own
+lazy chunk, `views/podcasts.rs`).
+
+- **Key.** Podcast Index needs a free key and secret. They are stored as the secrets
+  `podcast_index_key` and `podcast_index_secret` (`secrets.json`, 0600), can be provided as systemd
+  credentials, are never logged and never sent to the browser: `GET /api/podcasts/keys` says only
+  whether each is set. `POST /api/podcasts/keys` (paired devices) sets or clears them. Without a
+  key the search still answers from your subscriptions and the page says where to add one.
+- **Search.** `GET /api/podcasts/search?q=` returns `{key_set, subscriptions, web}`. Subscriptions
+  match the title or author. The web part calls `search/byterm` with `max=30`, through the shared
+  guarded fetcher (`net::Fetcher`: public addresses only, https only, a 2 MiB cap, one request a
+  second to the host). Each request carries `X-Auth-Key`, `X-Auth-Date` and
+  `Authorization: sha1(key + secret + date)`. The directory sees the search words, the key, your
+  public address and the client name, nothing else. A feed is kept only with an https address, an
+  id and a title, and not when the directory marks it dead or not a podcast; an image address that is
+  not https is dropped.
+- **Subscriptions.** `POST /api/podcasts/subscribe` and `/unsubscribe` (paired devices) take
+  `{feed_id}`. Subscribing asks the directory for that feed (`podcasts/byfeedid`) and keeps the
+  answer in `podcasts.json` (at most 500 shows, written atomically). A file that cannot be read is
+  never overwritten: the list stays read-only and says which file to fix.
+- **Episodes.** `GET /api/podcasts/episodes?feed=` reads the show's feed (`podcasts/feed.rs`, through
+  the shared fetcher, https only, 6 MiB cap, refreshed at most every 10 minutes unless
+  `&refresh=1`, which is rate-limited to once in 20 seconds) and merges it into
+  `podcast-episodes.json` (`episodes.rs`: at most 200 episodes per show, plus any downloaded or
+  started; written atomically; a damaged file is never overwritten). The feed is read by a small strict
+  XML reader: DOCTYPE and entity declarations are refused, nesting is capped at 32, 300 items, text
+  clipped; only `title`, `guid`, `pubDate`, `itunes:duration` and the `enclosure` address and length
+  are taken. Enclosure addresses stay on the server; the page sees an episode id (the first 8 bytes of
+  the SHA-1 of the guid, hex).
+- **Downloads.** `POST /api/podcasts/download` (paired devices, 202) streams the enclosure through
+  `Fetcher::download` (public addresses, https, up to 5 redirects, 1 GiB cap) into a hidden
+  `.tonearm-<pid>-<id>.part` file next to its final place, one download at a time. The first bytes must
+  look like audio (ID3, MPEG, MP4, Ogg, FLAC, WAV) or the file is refused. The file is set to mode 0640
+  (the service umask is 0077, the player reads through the group), renamed to
+  `Podcasts/<show>/<title>-<id8>.<ext>` (names are lowercase letters, digits and hyphens only), and
+  `update` is sent to the player for that folder; the episode is marked downloaded when the update
+  finishes. `POST /api/podcasts/remove-download` deletes the file. Progress is polled by the page
+  (`GET .../episodes`); a failure shows as a note on the episode.
+- **Apart from music.** `library::model::is_own` treats the top-level `Podcasts` folder like Tonearm's
+  other own folders: it is left out of the library index (artists, albums, search, shuffle, Keep
+  playing's picks), the cover and host probes. Keep playing adds nothing while a podcast is the
+  current or a later queue entry (`Quiet::Podcast`).
+- **Playing and resuming.** `POST /api/podcasts/play` clears the queue, adds the episode and the newer
+  downloaded, unplayed episodes of the show (oldest first), plays, and seeks to the saved position
+  minus 3 seconds when it is more than 5 seconds in and the episode is not played. A watcher reads the
+  player's `status` and `currentsong` every 5 seconds; for a `Podcasts/` file it saves the position
+  (when it moved by 10 seconds) and marks the episode played when it ends within 15 seconds of its
+  length or the player moves on after that point. Position is stored by Tonearm, not in the player's
+  stickers. The −30/−15/+15/+30 buttons in the player seek relative to the current time and show only
+  for `Podcasts/` entries. Each save also stamps the episode's `listened_ms`, as does starting it.
+- **Browsing.** `GET /api/podcasts/browse` takes `group` (`continue`, `new`, `topic`, `length`, `host`,
+  `because`) and the filters `category`, `language`, `length` (`any`, `short`, `medium`, `long`),
+  `recent` (`any`, `week`, `month`, `year`), `hide_explicit`, `downloaded` and `unplayed` (`1` to turn on).
+  It works on the saved episodes of every subscription, newest first (at most 3000), each with its show's
+  name, author, language, categories and explicit flag and the same episode view as the show page, and
+  answers `{groups, categories, languages, total}`; it makes no outside request. The rules are pure
+  functions in `tonearm-proto/src/podcast_browse.rs`, run by the server so the page carries none of them;
+  the **Episodes** switch of the tab only asks and draws. Filters: category, language (the part before `-`), length (under 15
+  minutes, 15 to 45, over 45; an unknown length matches none of them), last published (week, month,
+  year), hide explicit, downloaded, unplayed. Groupings: Continue listening (started, not played,
+  latest listened first), New since you last listened (unplayed, published after that show's latest
+  `listened_ms`), By topic (first category), By length, By network or host (author, else show name),
+  Because you listen to … (unplayed episodes of other shows sharing a category with the show listened
+  to last).
+- **Test seam.** `[podcasts] directory_url` (`TONEARM_PODCASTS_DIRECTORY_URL`) points the client at
+  a mirror or a fake directory the administrator chose; it skips the public-address rule and follows
+  no redirects, like the radio directory mirror.
+
 ### Radio HTTP routes
 
 Search and filters query the radio-browser directory; a pasted address in the search is resolved to a station through the SSRF guard. Import is two steps: upload returns a preview and saves nothing, commit saves the ticked stations. Both import routes are admin actions when the token is on, since they accept an upload and write state. The upload is the raw file as the body, with its name in `?name=`.
@@ -2492,6 +2564,7 @@ more than the C compiler that `musl-tools` provides.
 |---|---|---|
 | `hyper`, `hyper-util` | The accept loop | `axum::serve` has no header-read timeout; axum already depends on both. |
 | `tokio-tungstenite` | The WebSocket client to the room controller | Plain `ws` only, no TLS. |
+| `sha1` | Signing Podcast Index requests (`SHA-1(key + secret + date)` is the directory's scheme) | RustCrypto, pure Rust, same family as `sha2`. |
 | `sha2`, `base64` | The CSP hashes of the inline scripts and styles | Shared with `build.rs`. |
 | `rustls`, `tokio-rustls`, `webpki-roots` | Outbound HTTPS (`net/`) | The `ring` provider (C and assembly), and the Mozilla root list compiled in: the container has no CA bundle to rely on. |
 | `minisign-verify` | The updater's signature checks | Pure Rust, no dependencies of its own. |
@@ -2596,7 +2669,7 @@ numbered `chunk-N` files.
 | When it is fetched | Chunks |
 |---|---|
 | Before the app replaces the skeleton | the one the opening page needs |
-| Right after the first frame | `player` (full-screen player and queue), `pages` (an artist's page and an album's page, the likeliest tap from Music) and the other tabs: `radios`, `music` (the A-Z list, playlists, search), `settings` (the front page) |
+| Right after the first frame | `player` (full-screen player and queue), `pages` (an artist's page and an album's page, the likeliest tap from Music) and the other tabs: `radios`, `podcasts`, `music` (the A-Z list, playlists, search), `settings` (the front page) |
 | Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates` (with Liked & disliked, the trash and the removal sheet), `tidy` (Tags & names) |
 | On first use | `sections` (the Settings sub-pages), `room-card` or `volume` (the top of Settings), `automations` (devices and the automations editor) |
 

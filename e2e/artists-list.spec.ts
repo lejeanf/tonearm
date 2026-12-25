@@ -389,7 +389,7 @@ for (const c of insets) {
         };
       });
       console.log(c.name, JSON.stringify(m));
-      expect(m.parts.length, "tab icons and labels found").toBe(6);
+      expect(m.parts.length, "tab icons and labels found").toBe(8);
       for (const p of m.parts) {
         expect(p.left, `${p.what} inside the screen`).toBeGreaterThanOrEqual(0);
         expect(p.right, `${p.what} inside the screen`).toBeLessThanOrEqual(m.vw);

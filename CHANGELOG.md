@@ -8,6 +8,17 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Podcasts tab.** Search shows in the Podcast Index directory (free key and secret in
+  **Settings > Advanced > Podcasts**) and subscribe to them. Your subscriptions are searched first.
+  Open a show to download episodes, play them, resume where you stopped and skip 15 or 30 seconds.
+  The `Podcasts` folder stays out of the music library, and nothing is added after a podcast.
+  The **Episodes** switch lists every show's episodes, filtered by category, language, length, age,
+  explicit, downloaded and unplayed, and grouped as Continue listening, New since you last listened,
+  By topic, By length, By network or host, or Because you listen to….
+  The tab loads on demand; the first load gains only its button and the player's skip buttons.
+
 ### Fixed
 
 - **Fix albums no longer runs the server out of memory.** On a music folder that is a network
