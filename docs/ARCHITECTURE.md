@@ -1500,7 +1500,8 @@ once the mirror has caught up, so a song that has just started is never removed.
 only those that are not in the queue any more. A short song counts as one that did not play only
 when no command of the listener accounts for the change: each command heard accounts for one,
 and the count starts anew once a song has played. However many *Next* commands arrive before
-the song changes, that song counts as skipped once.
+the song changes, that song counts as skipped once. A skip belongs to the song the engine shows
+as current when the command arrives, so it counts however far behind the task is.
 
 **The choice** (`pick.rs`) is a pure function of the prepared index, the queue, the ratings and a
 seed. Seeds are the last 20 songs the listener chose, liked suggestions and the listener's songs

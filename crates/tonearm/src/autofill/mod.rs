@@ -52,7 +52,7 @@ pub struct Config {
 
 enum Msg {
     Touch,
-    Skipped,
+    Skipped(u32),
     Removed(u32),
     Starting,
     Started { ok: bool, rule: bool },
@@ -63,6 +63,7 @@ enum Msg {
 pub struct KeepPlaying {
     tx: Option<mpsc::Sender<Msg>>,
     view: Arc<watch::Sender<View>>,
+    player: Option<engine::Handle>,
 }
 
 impl KeepPlaying {
@@ -74,8 +75,13 @@ impl KeepPlaying {
         };
         let view = Arc::new(watch::channel(first).0);
         let (Some(player), Some(library)) = (cfg.player, cfg.library) else {
-            return Self { tx: None, view };
+            return Self {
+                tx: None,
+                view,
+                player: None,
+            };
         };
+        let heard = Some(player.clone());
         let path = cfg.state_dir.map(|d| d.join(FILE_NAME));
         let mut saved: Saved = path
             .as_deref()
@@ -102,6 +108,7 @@ impl KeepPlaying {
             wait: 0,
             starting: None,
             current: None,
+            skipped: None,
             had_songs: false,
             random: false,
             touches: 0,
@@ -116,7 +123,11 @@ impl KeepPlaying {
             few: Weak::new(),
         };
         tokio::spawn(keeper.run(rx));
-        Self { tx: Some(tx), view }
+        Self {
+            tx: Some(tx),
+            view,
+            player: heard,
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<View> {
@@ -134,7 +145,9 @@ impl KeepPlaying {
     }
 
     pub fn skipped(&self) {
-        self.tell(Msg::Skipped);
+        if let Some(id) = self.player.as_ref().and_then(engine::Handle::playing_id) {
+            self.tell(Msg::Skipped(id));
+        }
     }
 
     pub fn removed(&self, id: u32) {
@@ -170,7 +183,6 @@ impl KeepPlaying {
 struct Current {
     id: u32,
     ours: bool,
-    skipped: bool,
     since: Instant,
 }
 
@@ -197,6 +209,7 @@ struct Keeper {
     wait: u32,
     starting: Option<Instant>,
     current: Option<Current>,
+    skipped: Option<u32>,
     had_songs: bool,
     random: bool,
     touches: u64,
@@ -319,12 +332,10 @@ impl Keeper {
     async fn hear(&mut self, msg: Msg) {
         match msg {
             Msg::Touch => self.touched(),
-            Msg::Skipped => {
-                let Some(last) = self.current.as_mut().filter(|c| !c.skipped) else {
+            Msg::Skipped(id) => {
+                if self.skipped.replace(id) == Some(id) {
                     return;
-                };
-                last.skipped = true;
-                let id = last.id;
+                }
                 let song = self.st.songs.iter().find(|k| k.id == id);
                 let artist = song.and_then(|k| self.artist_of(&k.uri));
                 if let Some(artist) = artist {
@@ -363,6 +374,7 @@ impl Keeper {
         self.restore = None;
         self.explained = self.touches;
         self.current = None;
+        self.skipped = None;
         if let Ok(st) = status(&mut self.player.client().lease().await).await {
             self.wait = st.playlist;
         }
@@ -519,6 +531,7 @@ impl Keeper {
             return;
         }
         if let Some(last) = self.current.take() {
+            self.skipped = self.skipped.filter(|id| *id != last.id);
             if last.since.elapsed() >= PLAYED_AT_LEAST {
                 (self.failures, self.explained) = (0, self.touches);
             } else if self.explained < self.touches {
@@ -544,7 +557,6 @@ impl Keeper {
         self.current = Some(Current {
             id: playing.id,
             ours,
-            skipped: false,
             since: Instant::now(),
         });
     }

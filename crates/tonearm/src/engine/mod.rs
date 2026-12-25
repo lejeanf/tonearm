@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tonearm_proto::{
     Command, Patch, PlayState, ServerMsg, Severity, Single, Snapshot, Source, Track,
 };
@@ -49,6 +49,7 @@ pub struct Handle {
     tx: mpsc::Sender<Req>,
     client: Client,
     connected: Arc<AtomicBool>,
+    playing: watch::Receiver<Option<u32>>,
 }
 
 impl std::fmt::Debug for Handle {
@@ -62,6 +63,7 @@ pub fn spawn(cfg: EngineConfig) -> Handle {
     let connected = Arc::new(AtomicBool::new(false));
     let idle = spawn_idle(cfg.client.clone());
     let (fanout, _) = broadcast::channel(FANOUT_CAPACITY);
+    let (song, playing) = watch::channel(None);
     let log = cfg
         .state_dir
         .as_deref()
@@ -73,6 +75,7 @@ pub fn spawn(cfg: EngineConfig) -> Handle {
         fanout,
         state_dir: cfg.state_dir,
         connected: connected.clone(),
+        song,
         have_queue: false,
         needs_refresh: false,
         ever_connected: false,
@@ -84,6 +87,7 @@ pub fn spawn(cfg: EngineConfig) -> Handle {
         tx,
         client: cfg.client,
         connected,
+        playing,
     }
 }
 
@@ -102,6 +106,10 @@ impl Handle {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Req::Player(tx)).await.ok()?;
         rx.await.ok()
+    }
+
+    pub fn playing_id(&self) -> Option<u32> {
+        *self.playing.borrow()
     }
 
     pub async fn has_next(&self) -> Option<bool> {
@@ -319,6 +327,7 @@ struct Actor {
     fanout: broadcast::Sender<ServerMsg>,
     state_dir: Option<PathBuf>,
     connected: Arc<AtomicBool>,
+    song: watch::Sender<Option<u32>>,
     have_queue: bool,
     needs_refresh: bool,
     ever_connected: bool,
@@ -467,6 +476,12 @@ impl Actor {
         match self.read(full).await {
             Ok(patch) => {
                 self.needs_refresh = false;
+                let player = &self.mirror.player;
+                let current = player
+                    .current
+                    .as_ref()
+                    .filter(|_| player.state != PlayState::Stop);
+                self.song.send_replace(current.map(|t| t.id));
                 self.send(patch);
             }
             Err(e) => {
