@@ -53,6 +53,8 @@ if [[ " $* " == *" --list "* ]]; then
 	((${#files[@]})) || mapfile -t files <"${CARGO_FILES}"
 	for file in "${files[@]}"; do printf '%s:1:1: a\n%s:2:1: b\n' "${file}" "${file}"; done
 else
+	printf '%s\n' "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER:-}" >"${RUNNER_LOG}"
+	ulimit -d >"${ULIMIT_LOG}"
 	sleep "${CARGO_SLEEP:-0}"
 	exit "${CARGO_EXIT:-0}"
 fi
@@ -60,6 +62,7 @@ STUB
 chmod +x "${work}/bin/gh" "${work}/bin/cargo"
 export PATH="${work}/bin:${PATH}"
 export GH_LOG="${work}/gh.log" GH_ISSUES="${work}/issues.json" GH_SENT="${work}/sent.md" CARGO_LOG="${work}/cargo.log" CARGO_FILES="${work}/files"
+export RUNNER_LOG="${work}/runner.log" ULIMIT_LOG="${work}/ulimit.log"
 
 issue() {
 	jq -n --arg body "$1" --arg state "${2:-open}" --arg title "${3:-Mutation scan}" \
@@ -352,6 +355,24 @@ check "run: asks for its own shard" has "${CARGO_LOG}" "--shard 1/4 --sharding r
 check "run: asks for its own files" has "${CARGO_LOG}" "--file crates/a/src/lib.rs"
 check "run: and not for those of another chunk" lacks "${CARGO_LOG}" "--file crates/a/build.rs"
 check "run: scans the whole workspace" has "${CARGO_LOG}" "mutants --workspace"
+
+under_runner() {
+	local runner
+	read -ra runner <"${RUNNER_LOG}"
+	"${runner[@]}" "$@" >/dev/null 2>&1
+}
+
+allocates() { under_runner python3 -c "bytearray($1 << 20)"; }
+refused() { ! allocates "$1"; }
+
+check "memory: test binaries get a data limit of 4 GiB" test "$(cat "${RUNNER_LOG}")" = "prlimit --data=4294967296"
+check "memory: cargo, rustc and the linker get none" test "$(cat "${ULIMIT_LOG}")" = "$(ulimit -d)"
+check "memory: an allocation well under the limit works" allocates 1024
+check "memory: one over the limit fails" refused 5120
+check "memory: arguments reach the test binary" test "$(read -ra runner <"${RUNNER_LOG}" && "${runner[@]}" printf '%s|' --exact -q --data=1)" = "--exact|-q|--data=1|"
+SCAN_DATA_LIMIT=$((256 << 20)) run_shard 7 1 4 "${work}/out" >/dev/null
+check "memory: the limit can be set" refused 512
+
 for code in 2 3; do
 	check "run: cargo mutants exit ${code} is green" test "$(CARGO_EXIT=${code} run_shard 7 0 1 "${work}/out")" = 0
 done
