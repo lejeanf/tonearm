@@ -67,10 +67,11 @@ pub fn LibraryList() -> impl IntoView {
         Signal::derive(move || status.with(|s| s.as_ref().map(f).unwrap_or_default()))
     };
     let named = move |f: fn(&ListStatus) -> Option<String>, without: &'static str| {
-        move || match status.with(|s| s.as_ref().and_then(f)) {
-            Some(name) => view! { <code>{name}</code> }.into_any(),
-            None => without.into_any(),
-        }
+        Signal::derive(move || {
+            status
+                .with(|s| s.as_ref().and_then(f))
+                .unwrap_or_else(|| without.to_owned())
+        })
     };
     let folder = named(
         |s| s.folder.clone(),
@@ -107,10 +108,10 @@ pub fn LibraryList() -> impl IntoView {
                 "A list of every album with its MusicBrainz ids, enough to request the library again if the music disk is lost. Saved after the library changes, one dated file per change."
             </p>
             <div class="setrow">
-                <span class="grow">"Folder"<small>{folder}</small></span>
+                <span class="grow">"Folder"<small class="path">{folder}</small></span>
             </div>
             <div class="setrow">
-                <span class="grow">"Latest file"<small>{file}</small></span>
+                <span class="grow">"Latest file"<small class="path">{file}</small></span>
             </div>
             <div class="setrow">
                 <span class="grow">
