@@ -186,7 +186,6 @@ fn open_routes() -> Vec<Row> {
             200,
         ),
         get("/api/host", "/api/host", Open, 200),
-        get("/api/library-list", "/api/library-list", Open, 200),
     ];
     rows.extend(origin_routes());
     rows
@@ -198,6 +197,7 @@ fn origin_routes() -> Vec<Row> {
     vec![
         get("/ws", "/ws", Origin, 101),
         get("/api/admin", "/api/admin", Origin, 200),
+        get("/api/library-list", "/api/library-list", Origin, 200),
         post(
             "/api/admin/pair",
             "/api/admin/pair",

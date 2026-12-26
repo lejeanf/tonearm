@@ -125,26 +125,36 @@ fn has_music(root: &Path) -> bool {
     std::fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_some())
 }
 
-fn dated(name: &str) -> bool {
-    let Some(day) = name
-        .strip_prefix(PREFIX)
-        .and_then(|rest| rest.strip_suffix(".json"))
-    else {
-        return false;
+fn dated(name: &str) -> Option<(&str, u32)> {
+    let rest = name.strip_prefix(PREFIX)?.strip_suffix(".json")?;
+    let (day, nth) = rest.split_at_checked(10)?;
+    let a_day = day.bytes().enumerate().all(|(i, b)| match i {
+        4 | 7 => b == b'-',
+        _ => b.is_ascii_digit(),
+    });
+    let nth = match nth.strip_prefix('-') {
+        None if nth.is_empty() => 1,
+        Some(n) if n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0') => {
+            n.parse().ok().filter(|n| *n > 1)?
+        }
+        _ => return None,
     };
-    day.len() == 10
-        && day.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            _ => b.is_ascii_digit(),
-        })
+    a_day.then_some((day, nth))
+}
+
+fn named(day: &str, nth: u32) -> String {
+    match nth {
+        1 => format!("{PREFIX}{day}.json"),
+        n => format!("{PREFIX}{day}-{n}.json"),
+    }
 }
 
 fn lists(folder: &Path) -> std::io::Result<Vec<String>> {
     let mut names: Vec<String> = std::fs::read_dir(folder)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| dated(n))
+        .filter(|n| dated(n).is_some())
         .collect();
-    names.sort();
+    names.sort_by(|a, b| dated(a).cmp(&dated(b)));
     Ok(names)
 }
 
@@ -187,14 +197,30 @@ fn into_folder(
             folder.display()
         )
     };
-    let last = latest(folder).map_err(cannot)?;
-    let before = last.as_ref().and_then(|name| read(&folder.join(name)));
-    if let (Some(name), Some(b)) = (&last, &before)
+    let names = lists(folder).map_err(cannot)?;
+    let last = names.last();
+    let before = last.and_then(|name| read(&folder.join(name)));
+    if let (Some(name), Some(b)) = (last, &before)
         && b.albums == list.albums
     {
         return Ok((name.clone(), false, None));
     }
-    let name = format!("{PREFIX}{day}.json");
+    let of_the_day = names
+        .iter()
+        .rev()
+        .find_map(|n| Some((n, dated(n).filter(|(d, _)| *d == day)?.1)));
+    let name = match of_the_day {
+        None => named(day, 1),
+        Some((kept, nth)) => {
+            let there = if last == Some(kept) {
+                before.as_ref().map(|b| b.albums.len())
+            } else {
+                read(&folder.join(kept)).map(|k| k.albums.len())
+            };
+            let fewer = there.is_none_or(|n| shrunk(count(list.albums.len()), count(n)));
+            named(day, if fewer { nth.saturating_add(1) } else { nth })
+        }
+    };
     crate::fsutil::save_json(&folder.join(&name), list, 0o644).map_err(cannot)?;
     prune(folder, KEEP);
     Ok((name, true, before.map(|b| count(b.albums.len()))))
@@ -615,6 +641,110 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_shrank_on_the_day_of_a_good_one_is_saved_beside_it() {
+        let rig = Rig::new("list-same-day");
+        write(&rig.places, &library(10), DAY, WHEN).unwrap();
+        let good = rig.on_the_nas();
+        let done = write(&rig.places, &library(4), DAY, WHEN).unwrap();
+        assert_eq!((done.saved, done.shrunk_from), (true, Some(10)));
+        assert_eq!(
+            done.file.as_deref(),
+            Some("tonearm-library-list-2026-12-26-2.json")
+        );
+        let now = rig.on_the_nas();
+        assert_eq!(now.len(), 2, "the good list and the shrunk one");
+        assert!(now.contains(&good[0]), "the good list is as it was");
+        assert_eq!(
+            latest(&rig.dir.join("nas")).unwrap().as_deref(),
+            Some("tonearm-library-list-2026-12-26-2.json"),
+            "the second list of a day is the later one"
+        );
+
+        let done = write(&rig.places, &library(1), DAY, WHEN).unwrap();
+        assert_eq!(
+            done.file.as_deref(),
+            Some("tonearm-library-list-2026-12-26-3.json"),
+            "a shrink never replaces a list"
+        );
+        let done = write(&rig.places, &library(10), DAY, WHEN).unwrap();
+        assert_eq!(
+            (done.file.as_deref(), done.shrunk_from),
+            (Some("tonearm-library-list-2026-12-26-3.json"), None),
+            "a list that did not shrink replaces the latest of its day"
+        );
+        let done = write(&rig.places, &library(9), "2026-12-27", WHEN).unwrap();
+        assert_eq!(
+            done.file.as_deref(),
+            Some("tonearm-library-list-2026-12-27.json")
+        );
+        assert_eq!(rig.on_the_nas().len(), 4);
+        assert!(rig.on_the_nas().contains(&good[0]));
+    }
+
+    #[test]
+    fn a_list_of_the_day_that_cannot_be_read_is_not_replaced() {
+        let rig = Rig::new("list-unread");
+        let torn = rig.dir.join("nas").join(named(DAY, 1));
+        std::fs::write(&torn, "{").unwrap();
+        let done = write(&rig.places, &library(3), DAY, WHEN).unwrap();
+        assert_eq!(
+            done.file.as_deref(),
+            Some("tonearm-library-list-2026-12-26-2.json")
+        );
+        assert_eq!(std::fs::read(&torn).unwrap(), b"{");
+    }
+
+    #[test]
+    fn only_a_date_and_a_count_from_two_name_a_list() {
+        let key = dated;
+        assert_eq!(
+            key("tonearm-library-list-2026-12-26.json"),
+            Some(("2026-12-26", 1))
+        );
+        assert_eq!(
+            key("tonearm-library-list-2026-12-26-2.json"),
+            Some(("2026-12-26", 2))
+        );
+        assert_eq!(
+            key("tonearm-library-list-2026-12-26-10.json"),
+            Some(("2026-12-26", 10))
+        );
+        for other in [
+            "tonearm-library-list-2026-12-26-1.json",
+            "tonearm-library-list-2026-12-26-0.json",
+            "tonearm-library-list-2026-12-26-02.json",
+            "tonearm-library-list-2026-12-26-.json",
+            "tonearm-library-list-2026-12-26-2x.json",
+            "tonearm-library-list-2026-12-26-+2.json",
+            "tonearm-library-list-2026-12-26-99999999999.json",
+            "tonearm-library-list-2026-12-2.json",
+            "tonearm-library-list-2026x12-26.json",
+            "tonearm-library-list-2026-12-26.json.tmp",
+            "library-list-2026-12-26.json",
+        ] {
+            assert_eq!(key(other), None, "{other}");
+        }
+        let dir = TempDir::new("list-order");
+        for name in [
+            "tonearm-library-list-2026-12-26-10.json",
+            "tonearm-library-list-2026-12-26.json",
+            "tonearm-library-list-2026-12-27.json",
+            "tonearm-library-list-2026-12-26-9.json",
+        ] {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        assert_eq!(
+            lists(&dir).unwrap(),
+            [
+                "tonearm-library-list-2026-12-26.json",
+                "tonearm-library-list-2026-12-26-9.json",
+                "tonearm-library-list-2026-12-26-10.json",
+                "tonearm-library-list-2026-12-27.json",
+            ]
+        );
+    }
+
+    #[test]
     fn a_list_that_shrank_is_saved_and_says_from_how_many() {
         let rig = Rig::new("list-shrunk");
         write(&rig.places, &library(10), DAY, WHEN).unwrap();
@@ -682,12 +812,15 @@ mod tests {
         let rig = Rig::new("list-failed");
         write(&rig.places, &library(4), DAY, WHEN).unwrap();
         let nas = rig.on_the_nas();
-        let blocked = rig.dir.join("nas").join(format!("{PREFIX}2026-12-27.json"));
-        std::fs::create_dir(&blocked).unwrap();
-        std::fs::write(blocked.join("in the way"), b"x").unwrap();
+        let folder = rig.dir.join("nas");
+        let closed = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        closed(0o555);
         let done = write(&rig.places, &library(5), "2026-12-27", WHEN).unwrap();
+        closed(0o755);
         assert!(done.problem.is_some(), "{done:?}");
-        std::fs::remove_dir_all(&blocked).unwrap();
         assert_eq!(rig.on_the_nas(), nas);
     }
 

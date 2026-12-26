@@ -4,14 +4,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
-use super::guard::{Gate, no_store};
+use super::guard::{self, Gate, no_store};
 use super::server::AppState;
 
 const GATE: Gate = Gate::new("saving the library list needs");
 
 pub(super) fn routes(app: &AppState) -> Router<AppState> {
     Router::new()
-        .route("/api/library-list", get(status))
+        .route("/api/library-list", guard::origin_layer(app, get(status)))
         .route("/api/library-list/save", GATE.layer(app, post(save)))
 }
 

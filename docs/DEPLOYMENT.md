@@ -443,7 +443,8 @@ lost. To have dated copies on a backup share:
    `systemctl restart tonearm`.
 
 Tonearm never creates the folder. Files are named `tonearm-library-list-YYYY-MM-DD.json`, a
-few megabytes each for a large library; a new one is written only when the library changed,
+few megabytes each for a large library (a list that shrank on the day of a bigger one is
+saved beside it with `-2`, `-3` before `.json`); a new one is written only when the library changed,
 and the 90 newest are kept (an older one is removed only if it is no bigger than the newest).
 **Settings > Library** shows the folder, the latest file and any problem.
 

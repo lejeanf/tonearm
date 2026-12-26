@@ -743,7 +743,10 @@ and folder, under a header with the format number (1), the time, the version and
   (`POST /api/library-list/save`, admin-gated) saves at once.
 - **Only on a change.** A place gets a new file only when the albums differ from its latest
   list; the time and version in the header are not compared. A second change on one day
-  replaces that day's file; files of earlier days are never touched.
+  replaces that day's latest file, unless the new list is under 80 % of it (or that file cannot
+  be read): then it is saved beside it as `...-YYYY-MM-DD-2.json`, `-3` and so on, so a shrink
+  never replaces a list. Files of earlier days are never touched. The state copy has no
+  history: it is the list of the library as it is now, the one the next save is compared with.
 - **Guards.** Nothing is written when the music folder is missing or empty, or when the index
   has no album. The folder in `list_dir` is never created: when it is not there (a share that
   is not mounted) the save fails, the state copy is still written, and Activity says so once
