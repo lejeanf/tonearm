@@ -115,6 +115,13 @@ pub struct Library {
     pub music_root: PathBuf,
     pub cover_sources: bool,
     pub musicbrainz_url: String,
+    pub list_dir: PathBuf,
+}
+
+impl Library {
+    pub fn list_folder(&self) -> Option<PathBuf> {
+        self.list_dir.is_absolute().then(|| self.list_dir.clone())
+    }
 }
 
 impl Default for Library {
@@ -123,6 +130,7 @@ impl Default for Library {
             music_root: PathBuf::from("/srv/music"),
             cover_sources: true,
             musicbrainz_url: String::new(),
+            list_dir: PathBuf::new(),
         }
     }
 }
@@ -278,6 +286,7 @@ impl Config {
         text(&mut self.room.cuemix_url, get("TONEARM_CUEMIX_URL"));
         path(&mut self.storage.state_dir, get("TONEARM_STATE_DIR"));
         path(&mut self.library.music_root, get("TONEARM_MUSIC_ROOT"));
+        path(&mut self.library.list_dir, get("TONEARM_LIST_DIR"));
         path(&mut self.mpd.mixer_socket, get("TONEARM_MIXER_SOCKET"));
         path(&mut self.mpd.socket, get("TONEARM_MPD_SOCKET"));
         if let Some(v) = get("TONEARM_MPD_TCP") {
@@ -378,6 +387,22 @@ mod tests {
         assert_eq!(
             Config::default().storage.state_dir,
             PathBuf::from("/var/lib/tonearm")
+        );
+    }
+
+    #[test]
+    fn the_list_folder_is_an_absolute_path_or_none() {
+        let mut library = Library::default();
+        assert_eq!(library.list_folder(), None);
+        library.list_dir = "backup".into();
+        assert_eq!(library.list_folder(), None);
+        library.list_dir = "/mnt/backup/tonearm".into();
+        assert_eq!(library.list_folder(), Some("/mnt/backup/tonearm".into()));
+        let text = "[library]\nlist_dir = \"/mnt/backup/tonearm\"\n";
+        let read: Config = toml::from_str(text).unwrap();
+        assert_eq!(
+            read.library.list_folder(),
+            Some("/mnt/backup/tonearm".into())
         );
     }
 
@@ -488,7 +513,7 @@ cuemix_url = \"HTTP://192.0.2.9:8080/\"
     #[test]
     fn every_variable_sets_its_field_and_no_other() {
         type Change = fn(&mut Config);
-        let cases: [(&str, &str, Change); 16] = [
+        let cases: [(&str, &str, Change); 17] = [
             ("TONEARM_BIND", " 127.0.0.1:9001 ", |c| {
                 c.web.bind = SocketAddr::from(([127, 0, 0, 1], 9001));
             }),
@@ -506,6 +531,9 @@ cuemix_url = \"HTTP://192.0.2.9:8080/\"
             }),
             ("TONEARM_MUSIC_ROOT", " /tmp/music ", |c| {
                 c.library.music_root = "/tmp/music".into();
+            }),
+            ("TONEARM_LIST_DIR", " /tmp/lists ", |c| {
+                c.library.list_dir = "/tmp/lists".into();
             }),
             ("TONEARM_MIXER_SOCKET", " /tmp/mixer.sock ", |c| {
                 c.mpd.mixer_socket = "/tmp/mixer.sock".into();

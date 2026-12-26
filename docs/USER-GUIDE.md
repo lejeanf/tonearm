@@ -853,6 +853,15 @@ and About. A few worth knowing:
   albums and tracks it holds, with how many albums have no cover or only a small one (under
   500 px). The library is also read again by itself whenever MPD's database changes.
   **Auto-rescan** is still a preview and changes nothing.
+- **Library list**: Tonearm keeps a list of every album with its MusicBrainz ids, enough to
+  request the library again if the music disk is lost. When the server has a folder for it on a
+  backup share (see [DEPLOYMENT.md](DEPLOYMENT.md#the-library-list-on-a-backup-share)), a dated
+  file is saved there each time the library changes, and the earlier files stay. The card shows
+  the folder, the latest file and when it was last saved; **Save now** saves at once. An empty
+  library or a missing music folder never replaces a list. If the library lost more than a fifth
+  of its albums the list is still saved, and Activity tells you. The 90 newest files are kept;
+  an older one goes only if it is no bigger than the newest. When the folder cannot be written
+  (a share that is not mounted), the card and Activity say the backup folder is not available.
 - **Requests (Lidarr)**: connects Tonearm to your [Lidarr](https://lidarr.audio/) (3.x). Set
   up Lidarr first: a **root folder** (Settings, Media Management) that is the same music
   folder Tonearm plays from (it may have another path in Lidarr, such as `/music`); a

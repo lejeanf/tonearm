@@ -84,6 +84,7 @@ pub fn table() -> Vec<(&'static str, Takes)> {
         ("/api/host/output", NoList),
         ("/api/host/refresh", NoList),
         ("/api/host/test", NoList),
+        ("/api/library-list/save", NoList),
         ("/api/lidarr/artist/{id}/add", NoList),
         ("/api/lidarr/blocklist", NoList),
         ("/api/lidarr/discover/add-artists", NoList),

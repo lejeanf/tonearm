@@ -26,6 +26,7 @@ RemoveIPC=yes
 UMask=0077
 
 ProtectSystem=strict
+ReadWritePaths=-/mnt/backup/tonearm
 ProtectHome=yes
 PrivateTmp=yes
 

@@ -66,6 +66,8 @@ pub struct WebConfig {
     #[doc(hidden)]
     pub lidarr_turn_limits: Option<crate::lidarr::TurnLimits>,
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
+    pub list_dir: Option<std::path::PathBuf>,
+    pub list_settle: Duration,
     #[doc(hidden)]
     pub discover_connect_to: Option<SocketAddr>,
     pub podcasts_base: Option<String>,
@@ -115,6 +117,8 @@ impl Default for WebConfig {
             lidarr_arrival_wait: None,
             lidarr_turn_limits: None,
             lidarr_import: None,
+            list_dir: None,
+            list_settle: crate::library::list::SETTLE,
             discover_connect_to: None,
             podcasts_base: None,
             listenbrainz_url: None,
@@ -149,6 +153,7 @@ impl WebConfig {
             cover_sources: cfg.library.cover_sources,
             musicbrainz_mirror: cfg.library.musicbrainz_url.trim().to_owned(),
             lidarr_import: cfg.lidarr.import(),
+            list_dir: cfg.library.list_folder(),
             settings,
             ..Self::default()
         })
@@ -181,6 +186,7 @@ pub(super) struct AppState {
     pub(super) ratings: Arc<crate::ratings::Ratings>,
     pub(super) trash: Arc<crate::trash::Trash>,
     pub(super) host: Arc<crate::host::Host>,
+    pub(super) library_list: crate::library::list::LibraryList,
     pub(super) headphones: crate::headphones::Headphones,
     pub(super) keep_playing: crate::autofill::KeepPlaying,
 }
@@ -382,8 +388,19 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         duplicates: duplicates.clone(),
         library: cfg.library.clone(),
     });
+    let library_list = crate::library::list::LibraryList::start(crate::library::list::Config {
+        places: crate::library::list::Places {
+            state: cfg.state_dir.clone(),
+            folder: cfg.list_dir.clone(),
+            music_root: cfg.music_root.clone(),
+        },
+        library: cfg.library.clone(),
+        player: cfg.player.clone(),
+        settle: cfg.list_settle,
+    });
     AppState {
         fixes,
+        library_list,
         headphones,
         keep_playing,
         host,
@@ -470,6 +487,7 @@ fn routes(state: AppState) -> Router {
         .merge(super::ratings_api::routes())
         .merge(super::trash_api::routes(&state))
         .merge(super::host_api::routes(&state))
+        .merge(super::list_api::routes(&state))
         .fallback(get(static_handler))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

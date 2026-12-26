@@ -18,6 +18,12 @@ means nothing has been released yet.
   explicit, downloaded and unplayed, and grouped as Continue listening, New since you last listened,
   By topic, By length, By network or host, or Because you listen to….
   The tab loads on demand; the first load gains only its button and the player's skip buttons.
+- **Library list.** Tonearm keeps a list of every album (artist, album, year, MusicBrainz ids,
+  folder), enough to request the library again if the music disk is lost. With `[library]
+  list_dir` set to a folder on a backup share, it saves a dated file there each time the library
+  changes and keeps the earlier ones (the 90 newest). An empty library or a missing music folder never replaces
+  a list; a library that lost more than a fifth of its albums is saved with a warning in Activity.
+  **Settings > Library** shows where the list is and when it was last saved, with **Save now**.
 
 ### Fixed
 

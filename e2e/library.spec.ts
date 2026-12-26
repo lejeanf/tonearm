@@ -13,7 +13,14 @@ test.describe("music folder", () => {
     await expect(page.getByLabel("Folder path")).toHaveValue(/tonearm-e2e-music/);
     await expect(page.getByText(/run the installer on the server once/)).toBeVisible();
     await page.getByLabel("Folder path").fill("/srv/elsewhere");
-    await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  });
+
+  test("the library list is saved on request and says how many albums it holds", async ({ page }) => {
+    await open(page);
+    await expect(page.getByRole("heading", { name: "Library list" })).toBeVisible();
+    await page.getByRole("button", { name: "Save now" }).click();
+    await expect(page.getByText(/· \d+ albums?$/)).toBeVisible();
   });
 
   test("Test says what is wrong with a folder", async ({ page }) => {
