@@ -37,6 +37,67 @@ pub struct PodcastSearch {
     pub web: Vec<Show>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoverKind {
+    #[default]
+    Trending,
+    Recent,
+}
+
+impl DiscoverKind {
+    pub const ALL: [Self; 2] = [Self::Trending, Self::Recent];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Trending => "trending",
+            Self::Recent => "recent",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Trending => "Trending",
+            Self::Recent => "New shows",
+        }
+    }
+}
+
+pub const DISCOVER_LANGUAGES: [(&str, &str); 12] = [
+    ("en", "English"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("es", "Spanish"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("sv", "Swedish"),
+    ("ja", "Japanese"),
+    ("zh", "Chinese"),
+    ("ru", "Russian"),
+    ("pl", "Polish"),
+];
+
+pub fn is_discover_language(code: &str) -> bool {
+    DISCOVER_LANGUAGES.iter().any(|(c, _)| *c == code)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discovery {
+    pub key_set: bool,
+    pub shows: Vec<Show>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoverCategories {
+    pub key_set: bool,
+    pub names: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PodcastList {
     pub key_set: bool,
@@ -145,8 +206,30 @@ pub struct PlayEpisode {
 
 pub const PODCASTS_DIR: &str = "Podcasts";
 
-pub fn is_podcast_uri(uri: &str) -> bool {
+pub const STREAM_PATH: &str = "/podcast-audio/";
+
+pub fn is_podcast_file(uri: &str) -> bool {
     uri.split('/').next() == Some(PODCASTS_DIR) && uri.len() > PODCASTS_DIR.len()
+}
+
+pub fn stream_ref(uri: &str) -> Option<(u64, String)> {
+    let rest = uri.strip_prefix("http://")?;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    if !matches!(host, "127.0.0.1" | "[::1]" | "localhost") {
+        return None;
+    }
+    let path = path.split('?').next()?;
+    let (feed, id) = path
+        .strip_prefix(STREAM_PATH.trim_start_matches('/'))?
+        .split_once('/')?;
+    let feed: u64 = feed.parse().ok().filter(|f| *f > 0)?;
+    (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| (feed, id.to_owned()))
+}
+
+pub fn is_podcast_uri(uri: &str) -> bool {
+    is_podcast_file(uri) || stream_ref(uri).is_some()
 }
 
 #[cfg(test)]
@@ -160,6 +243,45 @@ mod tests {
         assert!(!is_podcast_uri("Podcastsx/a.mp3"));
         assert!(!is_podcast_uri("Band/Podcasts/a.mp3"));
         assert!(!is_podcast_uri("https://x.example.com/Podcasts/a"));
+    }
+
+    #[test]
+    fn a_stream_of_this_server_is_a_podcast_but_another_address_is_not() {
+        let own = "http://127.0.0.1:8080/podcast-audio/21/0123456789abcdef?k=abc";
+        assert_eq!(stream_ref(own), Some((21, "0123456789abcdef".to_owned())));
+        assert!(is_podcast_uri(own));
+        assert!(is_podcast_uri("http://[::1]:80/podcast-audio/1/ab"));
+        assert!(!is_podcast_file(own));
+        for other in [
+            "http://radio.example.com/podcast-audio/21/ab",
+            "https://127.0.0.1/podcast-audio/21/ab",
+            "http://127.0.0.1/podcast-audio/0/ab",
+            "http://127.0.0.1/podcast-audio/x/ab",
+            "http://127.0.0.1/podcast-audio/1/",
+            "http://127.0.0.1/podcast-audio/1/a/b",
+            "http://127.0.0.1/other/1/ab",
+            "http://127.0.0.1",
+        ] {
+            assert_eq!(stream_ref(other), None, "{other}");
+            assert!(!is_podcast_uri(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn discover_kinds_round_trip_through_their_keys() {
+        for k in DiscoverKind::ALL {
+            assert_eq!(DiscoverKind::from_key(k.key()), Some(k));
+        }
+        assert_eq!(DiscoverKind::from_key("popular"), None);
+        assert_eq!(DiscoverKind::default(), DiscoverKind::Trending);
+    }
+
+    #[test]
+    fn only_listed_languages_are_asked_for() {
+        assert!(is_discover_language("fr"));
+        assert!(!is_discover_language(""));
+        assert!(!is_discover_language("en,fr"));
+        assert!(!is_discover_language("EN"));
     }
 
     #[test]

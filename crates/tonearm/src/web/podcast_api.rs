@@ -1,15 +1,17 @@
-use axum::extract::{Request, State};
-use axum::http::{StatusCode, Uri};
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::podcast_browse::{Filters, Grouping, Length, Recent};
-use tonearm_proto::podcasts::{EpisodeRef, FeedRef, KeysRequest, PlayEpisode};
+use tonearm_proto::podcasts::{DiscoverKind, EpisodeRef, FeedRef, KeysRequest, PlayEpisode};
 
 use super::guard::{self, Gate, MAX_JSON, no_store};
 use super::library_api::query_param;
 use super::server::AppState;
-use crate::podcasts::PodcastError;
+use crate::podcasts::{PodcastError, stream};
 
 const GATE: Gate = Gate::new("podcasts need");
 
@@ -29,6 +31,14 @@ pub(super) fn routes(app: &AppState) -> Router<AppState> {
             guard::origin_layer(app, get(episodes)),
         )
         .route(
+            "/api/podcasts/discover",
+            guard::origin_layer(app, get(discover)),
+        )
+        .route(
+            "/api/podcasts/discover/categories",
+            guard::origin_layer(app, get(discover_categories)),
+        )
+        .route(
             "/api/podcasts/browse",
             guard::origin_layer(app, get(browse)),
         )
@@ -38,6 +48,7 @@ pub(super) fn routes(app: &AppState) -> Router<AppState> {
             gated(post(remove_download)),
         )
         .route("/api/podcasts/play", gated(post(play)))
+        .route("/podcast-audio/{feed}/{id}", get(stream))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_JSON))
 }
 
@@ -47,7 +58,6 @@ fn error(e: PodcastError) -> Response {
         PodcastError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         PodcastError::Directory(_) => StatusCode::BAD_GATEWAY,
         PodcastError::NotFound => StatusCode::NOT_FOUND,
-        PodcastError::NotDownloaded => StatusCode::CONFLICT,
         PodcastError::Player(_) => StatusCode::SERVICE_UNAVAILABLE,
         PodcastError::Store(_) => StatusCode::INSUFFICIENT_STORAGE,
     };
@@ -99,6 +109,81 @@ async fn episodes(State(app): State<AppState>, uri: Uri) -> Response {
     let refresh = query_param(&uri, "refresh").is_some_and(|v| v == "1");
     match app.podcasts.show_episodes(feed_id, refresh).await {
         Ok(list) => no_store(Json(list).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+async fn discover(State(app): State<AppState>, uri: Uri) -> Response {
+    let text = |key: &str| query_param(&uri, key).unwrap_or_default();
+    let Some(kind) = DiscoverKind::from_key(&text("kind")) else {
+        return error(PodcastError::Invalid("that list is not offered".into()));
+    };
+    match app
+        .podcasts
+        .discover(kind, text("category").trim(), text("language").trim())
+        .await
+    {
+        Ok(found) => no_store(Json(found).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+async fn discover_categories(State(app): State<AppState>) -> Response {
+    match app.podcasts.discover_categories().await {
+        Ok(found) => no_store(Json(found).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+async fn stream(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((feed_id, id)): Path<(u64, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let key = query_param(&uri, "k").unwrap_or_default();
+    if !stream::local_caller(peer.ip(), &headers) || !app.podcasts.stream_allows(&key) {
+        return no_store(StatusCode::FORBIDDEN.into_response());
+    }
+    let range = stream::single_range(headers.get(header::RANGE).and_then(|v| v.to_str().ok()));
+    match app
+        .podcasts
+        .open_stream(feed_id, &id, range.as_deref())
+        .await
+    {
+        Ok((head, body)) => {
+            let partial = head.status == 206;
+            let mut resp = Response::new(stream::pipe(body));
+            *resp.status_mut() = if partial {
+                StatusCode::PARTIAL_CONTENT
+            } else {
+                StatusCode::OK
+            };
+            let out = resp.headers_mut();
+            let mut put = |name, value: &str| {
+                if let Ok(v) = HeaderValue::from_str(value) {
+                    out.insert(name, v);
+                }
+            };
+            put(
+                header::CONTENT_TYPE,
+                head.get("content-type")
+                    .filter(|t| t.starts_with("audio/"))
+                    .unwrap_or("audio/mpeg"),
+            );
+            put(header::ACCEPT_RANGES, "bytes");
+            put(header::CACHE_CONTROL, "no-store");
+            if head.get("transfer-encoding").is_none()
+                && let Some(n) = head.content_length()
+            {
+                put(header::CONTENT_LENGTH, &n.to_string());
+            }
+            if partial && let Some(r) = head.get("content-range") {
+                put(header::CONTENT_RANGE, r);
+            }
+            resp
+        }
         Err(e) => error(e),
     }
 }

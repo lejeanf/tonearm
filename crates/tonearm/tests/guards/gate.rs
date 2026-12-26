@@ -534,6 +534,24 @@ fn podcast_routes() -> Vec<Row> {
             404,
         ),
         get("/api/podcasts/browse", "/api/podcasts/browse", Origin, 200),
+        get(
+            "/podcast-audio/{feed}/{id}",
+            "/podcast-audio/1/0123456789abcdef",
+            Open,
+            403,
+        ),
+        get(
+            "/api/podcasts/discover",
+            "/api/podcasts/discover?kind=trending",
+            Origin,
+            200,
+        ),
+        get(
+            "/api/podcasts/discover/categories",
+            "/api/podcasts/discover/categories",
+            Origin,
+            200,
+        ),
         post(
             "/api/podcasts/keys",
             "/api/podcasts/keys",

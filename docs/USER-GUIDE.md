@@ -95,14 +95,18 @@ subscribed to first, then the web. Each result has a **Subscribe** button (**Sub
 already follow it; tap it again to unsubscribe).
 
 Searching the web needs a free [Podcast Index](https://api.podcastindex.org) key and secret: create
-them on that site, then enter them in **Settings > Advanced > Podcasts**. Tonearm sends only your
+them on that site, then enter them in **Settings > Advanced > Podcasts**. Until then the tab says so and lists the three steps. Tonearm sends only your
 search words, signed with the key, to the directory, and keeps the key on the server. Without a
 key you can still look through your subscriptions.
 
-Tap a subscribed show to see its episodes, newest first. **Download** fetches an episode onto the
-music share, in the `Podcasts` folder, one at a time; **Play** (or **Resume**, when you stopped
-part-way) plays it from where you left off, a few seconds earlier. The player shows **−30 −15 +15
-+30** buttons while an episode plays. When an episode ends, the next newer downloaded episode that
+The **Discover** switch lists what is trending and new shows in the Podcast Index. Pick a category
+or a language to narrow it. **Subscribe** adds the show and opens its episodes. With no subscriptions yet,
+the **Shows** view has a **Discover shows** button.
+
+Tap a subscribed show to see its episodes, newest first. **Play** (or **Resume**, when you stopped part-way) starts an episode at once, streamed, from where you
+left off, a few seconds earlier; nothing is saved. The download button also fetches it onto the music share, in
+the `Podcasts` folder, one at a time, so it plays without reaching the show's host. The player shows **−30 −15 +15
++30** buttons while an episode plays. When an episode ends, the next newer episode that
 you have not played follows; if there is none, playback stops and no music is added. The trash button
 removes a download. **Check for new episodes** reads the feed again. Unsubscribing keeps the downloaded files.
 

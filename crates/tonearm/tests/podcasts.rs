@@ -15,6 +15,8 @@ const FEEDS: &str = r#"{"status":"true","feeds":[
    "episodeCount":212,"newestItemPubdate":1700000000,"dead":0},
   {"id":12,"title":"Long Drive","url":"https://feeds.example.com/drive.xml","language":"fr","dead":0},
   {"id":13,"title":"Gone","url":"https://feeds.example.com/gone.xml","dead":1}]}"#;
+const CATEGORIES: &str =
+    r#"{"status":"true","feeds":[{"id":2,"name":"Music"},{"id":1,"name":"Arts"}]}"#;
 const ONE: &str = r#"{"status":"true","feed":{"id":11,"title":"Studio Notes","url":"https://feeds.example.com/notes.xml","author":"Ada","language":"en","dead":0}}"#;
 
 #[derive(Default)]
@@ -46,7 +48,12 @@ async fn mock() -> (SocketAddr, Arc<Mutex<Seen>>) {
                     })
                     .collect();
                 log.lock().unwrap().requests.push((path.clone(), headers));
-                let body = if path.starts_with("/search/byterm") {
+                let body = if path.starts_with("/categories/list") {
+                    CATEGORIES
+                } else if path.starts_with("/search/byterm")
+                    || path.starts_with("/podcasts/trending")
+                    || path.starts_with("/recent/feeds")
+                {
                     FEEDS
                 } else if path.starts_with("/podcasts/byfeedid?id=11") {
                     ONE
@@ -229,6 +236,14 @@ async fn files_mock() -> SocketAddr {
                 let req = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
                 let base = format!("http://feeds.example.com:{}", addr.port());
+                let range_from = req
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("range: bytes=")
+                            .map(str::to_owned)
+                    })
+                    .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
                 let body: Vec<u8> = match path.as_str() {
                     "/feed.xml" => format!(
                         r#"<?xml version="1.0"?><rss version="2.0" xmlns:itunes="x"><channel><title>Notes</title>
@@ -246,8 +261,23 @@ async fn files_mock() -> SocketAddr {
                     }
                     _ => b"<html>sign in to listen</html>".to_vec(),
                 };
+                let (status, body) = match range_from.filter(|_| path == "/ep1.mp3") {
+                    Some(from) if from < body.len() => {
+                        let total = body.len();
+                        let tail = body[from..].to_vec();
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            total - 1,
+                            tail.len()
+                        );
+                        let _ = s.write_all(head.as_bytes()).await;
+                        let _ = s.write_all(&tail).await;
+                        return;
+                    }
+                    _ => ("200 OK", body),
+                };
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = s.write_all(head.as_bytes()).await;
@@ -447,5 +477,241 @@ async fn episodes_are_listed_downloaded_checked_and_removed() -> TestResult {
     assert_eq!(status, 404);
     let (status, _) = call(&h, "GET", "/api/podcasts/episodes", None).await;
     assert_eq!(status, 400);
+    Ok(())
+}
+
+async fn with_keys(h: &Harness) {
+    let (status, _) = call(
+        h,
+        "POST",
+        "/api/podcasts/keys",
+        Some(json!({"key": "K123", "secret": "S456"})),
+    )
+    .await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn discover_without_a_key_asks_for_it_and_contacts_nobody() -> TestResult {
+    let (addr, seen) = mock().await;
+    let h = harness(addr).await;
+    let (status, found) = call(&h, "GET", "/api/podcasts/discover?kind=trending", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(found["key_set"], false);
+    assert!(found["shows"].as_array().unwrap().is_empty());
+    let (status, cats) = call(&h, "GET", "/api/podcasts/discover/categories", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(cats["key_set"], false);
+    assert!(seen.lock().unwrap().requests.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn discover_lists_trending_and_new_shows_filtered_and_marks_subscribed() -> TestResult {
+    let (addr, seen) = mock().await;
+    let h = harness(addr).await;
+    with_keys(&h).await;
+    call(
+        &h,
+        "POST",
+        "/api/podcasts/subscribe",
+        Some(json!({"feed_id": 11})),
+    )
+    .await;
+
+    let (status, found) = call(
+        &h,
+        "GET",
+        "/api/podcasts/discover?kind=trending&category=Music&language=en",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(found["key_set"], true);
+    let shows = found["shows"].as_array().unwrap();
+    assert_eq!(shows.len(), 2, "the dead feed is dropped");
+    assert_eq!(shows[0]["subscribed"], true);
+    assert!(shows[1].get("subscribed").is_none());
+
+    let (status, _) = call(&h, "GET", "/api/podcasts/discover?kind=recent", None).await;
+    assert_eq!(status, 200);
+    let (status, cats) = call(&h, "GET", "/api/podcasts/discover/categories", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(cats["names"], json!(["Arts", "Music"]));
+
+    let asked: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert!(
+        asked.contains(&"/podcasts/trending?max=30&lang=en&cat=Music".to_owned()),
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&"/recent/feeds?max=30".to_owned()),
+        "{asked:?}"
+    );
+    assert!(asked.contains(&"/categories/list".to_owned()), "{asked:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn discover_answers_repeats_from_memory_and_refuses_unknown_filters() -> TestResult {
+    let (addr, seen) = mock().await;
+    let h = harness(addr).await;
+    with_keys(&h).await;
+    let count = || {
+        seen.lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|(p, _)| p.starts_with("/podcasts/trending"))
+            .count()
+    };
+    for _ in 0..3 {
+        let (status, _) = call(&h, "GET", "/api/podcasts/discover?kind=trending", None).await;
+        assert_eq!(status, 200);
+    }
+    assert_eq!(count(), 1);
+    for bad in [
+        "/api/podcasts/discover?kind=popular",
+        "/api/podcasts/discover?kind=trending&language=xx",
+        "/api/podcasts/discover?kind=trending&language=en,fr",
+    ] {
+        let (status, _) = call(&h, "GET", bad, None).await;
+        assert_eq!(status, 422, "{bad}");
+    }
+    assert_eq!(count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_episode_streams_through_the_server_only_for_the_player_on_this_machine() -> TestResult {
+    let addr = files_mock().await;
+    let dir = TempDir::new("podcast-stream")?;
+    let (state, music) = (dir.join("state"), dir.join("music"));
+    std::fs::create_dir_all(&state)?;
+    std::fs::create_dir_all(&music)?;
+    let show = json!({
+        "feed_id": 21, "title": "Studio Notes",
+        "feed_url": format!("http://feeds.example.com:{}/feed.xml", addr.port()),
+    });
+    std::fs::write(
+        state.join("podcasts.json"),
+        json!({"version": 1, "shows": [show]}).to_string(),
+    )?;
+    let (s, m) = (state.clone(), music.clone());
+    let h = harness_tuned(None, fixture_assets(), move |c| {
+        c.podcasts_base = Some("http://api.example.com".into());
+        c.covers_connect_to = Some(addr);
+        c.state_dir = Some(s);
+        c.music_root = m;
+        c.podcast_stream_key = Some("sesame".into());
+    })
+    .await?;
+    let (_, page) = call(&h, "GET", "/api/podcasts/episodes?feed=21", None).await;
+    let id = page["episodes"][0]["id"].as_str().unwrap().to_owned();
+    let path = |key: &str| format!("/podcast-audio/21/{id}?k={key}");
+    let get = |path: String, extra: Vec<(&'static str, &'static str)>| {
+        let addr = h.addr;
+        async move {
+            http_request_within(
+                std::time::Duration::from_secs(5),
+                addr,
+                "GET",
+                &path,
+                &extra,
+                None,
+            )
+            .await
+        }
+    };
+
+    for (what, p, extra) in [
+        ("no key", format!("/podcast-audio/21/{id}"), vec![]),
+        ("a wrong key", path("open"), vec![]),
+        ("a longer key", path("sesame2"), vec![]),
+        (
+            "a forwarded request",
+            path("sesame"),
+            vec![("X-Forwarded-For", "203.0.113.9")],
+        ),
+        (
+            "a forwarded request",
+            path("sesame"),
+            vec![("Forwarded", "for=203.0.113.9")],
+        ),
+    ] {
+        let r = get(p, extra).await?;
+        assert_eq!(r.status, 403, "{what}");
+        assert!(r.body.is_empty(), "{what}");
+    }
+    assert_eq!(
+        get(
+            "/podcast-audio/21/0000000000000000?k=sesame".to_owned(),
+            vec![]
+        )
+        .await?
+        .status,
+        404
+    );
+    assert_eq!(
+        get(format!("/podcast-audio/99/{id}?k=sesame"), vec![])
+            .await?
+            .status,
+        404
+    );
+    assert_eq!(
+        get(
+            "/podcast-audio/21/not%20an%20id?k=sesame".to_owned(),
+            vec![]
+        )
+        .await?
+        .status,
+        404
+    );
+
+    let whole = get(path("sesame"), vec![]).await?;
+    assert_eq!(whole.status, 200);
+    assert_eq!(whole.body.len(), AUDIO_BYTES);
+    assert!(whole.body.starts_with(b"ID3"));
+    assert_eq!(whole.header("accept-ranges").as_deref(), Some("bytes"));
+    assert_eq!(whole.header("content-type").as_deref(), Some("audio/mpeg"));
+    assert_eq!(whole.header("content-length").as_deref(), Some("6000"));
+    assert_eq!(whole.header("cache-control").as_deref(), Some("no-store"));
+
+    let tail = get(path("sesame"), vec![("Range", "bytes=1000-")]).await?;
+    assert_eq!(tail.status, 206);
+    assert_eq!(tail.body.len(), AUDIO_BYTES - 1000);
+    assert_eq!(
+        tail.header("content-range").as_deref(),
+        Some("bytes 1000-5999/6000")
+    );
+
+    let odd = get(path("sesame"), vec![("Range", "bytes=0-1,5-9")]).await?;
+    assert_eq!(odd.status, 200, "a list of ranges is not passed on");
+    assert_eq!(odd.body.len(), AUDIO_BYTES);
+    assert!(
+        !String::from_utf8_lossy(&whole.body).contains("ep1.mp3"),
+        "the audio address is not repeated to the player"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn playing_an_episode_needs_the_player_and_a_known_episode() -> TestResult {
+    let (addr, _) = mock().await;
+    let h = harness(addr).await;
+    let (status, _) = call(
+        &h,
+        "POST",
+        "/api/podcasts/play",
+        Some(json!({"feed_id": 21, "id": "0123456789abcdef"})),
+    )
+    .await;
+    assert_eq!(status, 503);
     Ok(())
 }

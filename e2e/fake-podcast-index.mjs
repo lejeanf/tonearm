@@ -38,6 +38,17 @@ export function startFakePodcastIndex(port = 0, host = "127.0.0.1") {
       seen.push(req.url);
       const q = (url.searchParams.get("q") ?? "").toLowerCase();
       body = { status: "true", feeds: FEEDS.filter((f) => f.title.toLowerCase().includes(q)) };
+    } else if (url.pathname === "/podcasts/trending" || url.pathname === "/recent/feeds") {
+      seen.push(req.url);
+      const lang = url.searchParams.get("lang");
+      const cat = url.searchParams.get("cat");
+      body = {
+        status: "true",
+        feeds: FEEDS.filter((f) => (!lang || f.language === lang) && (!cat || Object.values(f.categories).includes(cat))),
+      };
+    } else if (url.pathname === "/categories/list") {
+      seen.push(req.url);
+      body = { status: "true", feeds: [{ id: 1, name: "Music" }, { id: 2, name: "Society" }] };
     } else if (url.pathname === "/podcasts/byfeedid") {
       seen.push(req.url);
       const found = FEEDS.find((f) => String(f.id) === url.searchParams.get("id"));

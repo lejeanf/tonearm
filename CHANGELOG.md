@@ -18,6 +18,12 @@ means nothing has been released yet.
   explicit, downloaded and unplayed, and grouped as Continue listening, New since you last listened,
   By topic, By length, By network or host, or Because you listen to….
   The tab loads on demand; the first load gains only its button and the player's skip buttons.
+- **Podcast Discover.** A **Discover** switch lists trending and new shows from the Podcast Index, by
+  category and language, and subscribing opens the show. Without a key, or without subscriptions, the
+  tab explains how to get a key and where to enter it.
+- **Stream an episode.** **Play** starts a podcast episode without downloading it. Position, played
+  marks and the skip buttons work as for downloads; the episode address stays on the server, which
+  fetches it through its public-address checks and hands the player a loopback-only address.
 
 ### Fixed
 
