@@ -420,6 +420,33 @@ pct exec <CTID> -- sh -c 'nsenter -t "$(systemctl show -p MainPID --value mpd)" 
 pct exec <CTID> -- systemctl restart mpd           # the interface reconnects within a few seconds, queue intact
 ```
 
+### The library list on a backup share
+
+Tonearm keeps a list of every album, enough to request the library again if the music disk is
+lost. To have dated copies on a backup share:
+
+1. Give the container one folder of the share, read-write, for example at
+   `/mnt/backup/tonearm` (`pct set <CTID> -mpN <host folder>,mp=/mnt/backup/tonearm`). Use a
+   folder that no job empties: one that a nightly mirror with deletion writes into would lose
+   the lists.
+2. Make it writable by the `tonearm` user, and leave the bare mount point in the container
+   owned by `root` and not writable, so a share that is not mounted fails the save instead of
+   filling the container's disk.
+3. The shipped `tonearm.service` already allows `/mnt/backup/tonearm`. For another folder, or
+   a unit installed before this version (an update from the interface replaces the program,
+   not the unit), allow it in a drop-in (`systemctl edit tonearm`):
+   ```ini
+   [Service]
+   ReadWritePaths=-/mnt/backup/tonearm
+   ```
+4. In `/etc/tonearm/config.toml`, under `[library]`: `list_dir = "/mnt/backup/tonearm"`, then
+   `systemctl restart tonearm`.
+
+Tonearm never creates the folder. Files are named `tonearm-library-list-YYYY-MM-DD.json`, a
+few megabytes each for a large library; a new one is written only when the library changed,
+and the 90 newest are kept (an older one is removed only if it is no bigger than the newest).
+**Settings > Library** shows the folder, the latest file and any problem.
+
 ## Direct links in Requests
 
 Optional. For **Use a link** with the address of an audio file or zip, Tonearm needs a folder it

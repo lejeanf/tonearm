@@ -27,6 +27,7 @@ const NOT_RUN: &[&str] = &[
     "/api/host/output",
     "/api/host/refresh",
     "/api/host/test",
+    "/api/library-list/save",
     "/api/lidarr/artist/{id}/add",
     "/api/lidarr/blocklist",
     "/api/lidarr/discover/add-artists",

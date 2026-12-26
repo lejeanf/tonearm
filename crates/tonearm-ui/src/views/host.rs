@@ -12,7 +12,7 @@ use crate::ui::{Choice, Info, store};
 const POLLS: u32 = 240;
 const POLL_MS: i32 = 500;
 
-async fn pause() {
+pub(super) async fn pause() {
     let promise = js_sys::Promise::new(&mut |resolve, _| {
         if let Some(w) = web_sys::window() {
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, POLL_MS);

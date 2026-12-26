@@ -207,6 +207,7 @@ fn LibraryPage() -> impl IntoView {
             <Info label="Missing covers" value=Signal::derive(move || conn.cover_counts.get().missing.to_string())/>
             <Info label="Low-res covers" value=Signal::derive(move || conn.cover_counts.get().low_res.to_string())/>
         </Group>
+        <super::library_list::LibraryList/>
         <Group title="Trash">
             <a class="row" href=Route::Trash.href()>
                 <span class="rt">"Trash"<small>"Removed albums and copies set aside, until you empty it"</small></span>

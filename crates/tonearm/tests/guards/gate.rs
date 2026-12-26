@@ -27,6 +27,7 @@ const TIDY: &str = "tag and file name changes need";
 const DUPLICATES: &str = "duplicate changes need";
 const TRASH: &str = "trash changes need";
 const HOST: &str = "folder and audio output changes need";
+const LIBRARY_LIST: &str = "saving the library list needs";
 const PODCASTS: &str = "podcasts need";
 
 const ALBUM: &str = "a1";
@@ -185,6 +186,7 @@ fn open_routes() -> Vec<Row> {
             200,
         ),
         get("/api/host", "/api/host", Open, 200),
+        get("/api/library-list", "/api/library-list", Open, 200),
     ];
     rows.extend(origin_routes());
     rows
@@ -511,6 +513,13 @@ fn file_routes() -> Vec<Row> {
         host("/api/host/folder", Json(r#"{"path":"/a"}"#), 422),
         host("/api/host/output", Json(r#"{"kind":"null"}"#), 422),
         host("/api/host/refresh", Nothing, 422),
+        post(
+            "/api/library-list/save",
+            "/api/library-list/save",
+            Guard::Paired(LIBRARY_LIST),
+            Nothing,
+            503,
+        ),
     ]
 }
 

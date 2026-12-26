@@ -728,6 +728,39 @@ albums with the same title are told apart; it asks again after a rescan. The mem
 album and artist links in lists and grids, and gives the full player its links: the cover,
 the album name and **Show album** open the album page, the artist name the artist page.
 
+### Library list
+
+`library/list.rs` keeps a list of the library for recovery: one entry per album of the
+published index (so albums in the trash are left out) with artist, artist MusicBrainz id,
+album, year, release MusicBrainz id, track count, format and folder, sorted by artist, album
+and folder, under a header with the format number (1), the time, the version and the counts.
+
+- **Where.** Always `<state>/library-list.json`. With `[library] list_dir` set, also
+  `tonearm-library-list-YYYY-MM-DD.json` in that folder (the local date). The folder is meant to
+  be a backup share off the music disk.
+- **When.** The keeper task follows the library status: once an index is published and no scan
+  runs, it waits a minute and saves; a failed save is tried again every hour. **Save now**
+  (`POST /api/library-list/save`, admin-gated) saves at once.
+- **Only on a change.** A place gets a new file only when the albums differ from its latest
+  list; the time and version in the header are not compared. A second change on one day
+  replaces that day's file; files of earlier days are never touched.
+- **Guards.** Nothing is written when the music folder is missing or empty, or when the index
+  has no album. The folder in `list_dir` is never created: when it is not there (a share that
+  is not mounted) the save fails, the state copy is still written, and Activity says so once
+  per distinct problem. Every file is written beside its place and renamed over it.
+- **A shrinking library.** A list with under 80 % of the albums of the one before it is saved
+  like any other, with a warning in Activity that names both counts.
+- **How many are kept.** After a save into `list_dir`, files past the 90 newest are removed,
+  oldest first, except any that is bigger than the newest: a bigger list may name albums lost
+  since. Only files named exactly `tonearm-library-list-YYYY-MM-DD.json` are read or removed.
+- **Off the request paths.** All file work runs on blocking threads under the file deadline, so
+  a share that stops answering delays nothing but the list; the status is served from memory.
+- **The unit.** `deploy/tonearm.service` allows `/mnt/backup/tonearm` (`ReadWritePaths=-…`,
+  ignored when absent). Another folder needs its own `ReadWritePaths=` drop-in.
+- **Status.** `GET /api/library-list` returns `ListStatus`: the folder, the latest file, when
+  the list was last saved, the album count, the last problem and the count a shrink came from.
+  **Settings > Library** shows it (`views/library_list.rs`).
+
 ### Library HTTP caching
 
 The browser copy of the index is served only under its current hash, so that response is immutable; any other hash is a 404 and the interface retries with the hash from the latest `Library` message. Album track lists are immutable when requested with the current hash in `v`. Covers are versioned the same way. Search covers track titles only (artists and albums are searched in the browser). A query of one letter matches nearly every title, so it returns no tracks. Artist photos are served only under the current photo's version or one offered to choose from.
@@ -2899,6 +2932,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `lidarr-requests.json` | Followed requests. |
 | `lidarr-monitoring.json` | Albums Tonearm stopped in Lidarr, and what Lidarr has still to be told. |
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
+| `library-list.json` | The latest library list (albums and their ids). Dated copies go to `[library] list_dir`. |
 | `running` | Present while the server runs; left behind by a kill, which the next start reports in Activity. |
 | `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
 | `duplicates.json`, `duplicates-followed.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the last rename batch the flags followed; the rebuildable audio keys. |
