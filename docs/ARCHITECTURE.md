@@ -1863,7 +1863,7 @@ lazy chunk, `views/podcasts.rs`).
 - **Streaming.** An episode that is not downloaded plays from the feed's address without being
   saved. The player never receives that address: the queue entry is
   `http://127.0.0.1:<port>/podcast-audio/<feed>/<id>?k=<key>` (the listening port, loopback form,
-  from `podcasts::stream::base_for`; a server bound to another specific address has no streaming).
+  from `podcasts::stream::base_for`; a server bound to another specific address has no streaming). The key comes from the system's randomness; without it no key exists and nothing is streamed. An MPD reached over `TONEARM_MPD_TCP` on another machine cannot use a loopback address, so streaming does not work there.
   `GET /podcast-audio/{feed}/{id}` answers only a caller whose peer address is loopback, that carries
   no `X-Forwarded-For`, `Forwarded` or `X-Real-IP` header and whose `k` equals the random key made at
   start (compared in constant time); anything else is a 403 with no body. It opens the stored

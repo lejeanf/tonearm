@@ -13,10 +13,14 @@ pub struct Point {
     key: String,
 }
 
-pub fn fresh_key() -> String {
+pub fn key_from<E>(random: Result<[u8; 16], E>) -> Option<String> {
+    let bytes = random.ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn fresh_key() -> Option<String> {
     let mut bytes = [0u8; 16];
-    let _ = getrandom::fill(&mut bytes);
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    key_from(getrandom::fill(&mut bytes).map(|()| bytes))
 }
 
 pub fn base_for(listening: std::net::SocketAddr) -> Option<String> {
@@ -78,10 +82,11 @@ pub fn from_forwarded(headers: &axum::http::HeaderMap) -> bool {
 
 impl Podcasts {
     pub fn set_stream(&self, base: String, key: Option<String>) {
-        *lock(&self.stream) = Some(Point {
-            base,
-            key: key.unwrap_or_else(fresh_key),
-        });
+        let Some(key) = key.or_else(fresh_key) else {
+            tracing::warn!("no system randomness: episodes are not streamed");
+            return;
+        };
+        *lock(&self.stream) = Some(Point { base, key });
     }
 
     pub fn stream_allows(&self, given: &str) -> bool {
@@ -136,9 +141,18 @@ mod tests {
         assert!(!same_key("abd", "abc"));
         assert!(!same_key("ab", "abc"));
         assert!(!same_key("", "abc"));
-        let (a, b) = (fresh_key(), fresh_key());
+        let (a, b) = (fresh_key().unwrap(), fresh_key().unwrap());
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_failed_random_fill_gives_no_key_never_a_known_one() {
+        assert_eq!(key_from::<()>(Err(())), None);
+        assert_eq!(
+            key_from::<()>(Ok([0xab; 16])).as_deref(),
+            Some("abababababababababababababababab")
+        );
     }
 
     #[test]
