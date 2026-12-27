@@ -186,6 +186,12 @@ fn open_routes() -> Vec<Row> {
             200,
         ),
         get("/api/host", "/api/host", Open, 200),
+        get(
+            "/api/updates/notes/{version}",
+            "/api/updates/notes/1.0.0",
+            Open,
+            404,
+        ),
     ];
     rows.extend(origin_routes());
     rows

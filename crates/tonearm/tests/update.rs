@@ -273,6 +273,70 @@ async fn the_list_is_fetched_once_then_revalidated_with_its_etag() {
 }
 
 #[tokio::test]
+async fn the_notes_of_a_release_are_asked_for_and_not_pushed() {
+    let gh = fake_github(vec![("0.2.0", "v0.2.0", release_files("0.2.0"))]).await;
+    let d = dirs("notes");
+    let u = updater(&gh, &d, Settings::in_memory(Values::new()));
+    let h = support::harness_tuned(None, support::fixture_assets(), |c| {
+        c.updater = Some(u.clone());
+    })
+    .await
+    .unwrap();
+    let addr = h.addr;
+    let ask = |v: &'static str| async move {
+        support::http_get(addr, &format!("/api/updates/notes/{v}")).await
+    };
+    assert_eq!(ask("0.2.0").await.unwrap().status, 404);
+    u.check().await;
+    let r = ask("0.2.0").await.unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<String>(&r.body).unwrap(),
+        "Release 0.2.0"
+    );
+    assert_eq!(ask("9.9.9").await.unwrap().status, 404);
+    let pushed = serde_json::to_string(&u.state()).unwrap();
+    assert!(!pushed.contains("Release 0.2.0"), "{pushed}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test]
+async fn a_list_kept_without_its_notes_is_fetched_whole_again() {
+    let gh = fake_github(vec![("0.2.0", "v0.2.0", release_files("0.2.0"))]).await;
+    let d = dirs("oldcache");
+    let kept = serde_json::json!({
+        "etag": "\"v1\"",
+        "checked_at": tonearm::update::now_s(),
+        "listed": [{
+            "release": {
+                "version": "0.2.0",
+                "date": "2026-12-06",
+                "prerelease": false,
+                "notes": "the first words of the no",
+                "installable": false,
+            },
+            "assets": null,
+        }],
+    });
+    std::fs::write(d.join("state/update-cache.json"), kept.to_string()).unwrap();
+    let u = updater(&gh, &d, Settings::in_memory(Values::new()));
+    assert_eq!(u.state().releases.len(), 1);
+    assert_eq!(
+        u.state().checked_at,
+        None,
+        "the next check does not wait a day"
+    );
+    u.check().await;
+    assert_eq!(
+        gh.not_modified.load(Ordering::SeqCst),
+        0,
+        "the whole list is asked for"
+    );
+    assert_eq!(u.notes("0.2.0").as_deref(), Some("Release 0.2.0"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test]
 async fn install_health_check_and_rollback_end_to_end() {
     let gh = fake_github(vec![("0.2.0", "v0.2.0", release_files("0.2.0"))]).await;
     let d = dirs("e2e");

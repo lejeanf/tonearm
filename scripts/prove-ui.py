@@ -11,6 +11,15 @@ SPEC = "artists-list.spec.ts"
 MUTATIONS = [
     (
         "unit",
+        'any address of the release notes made a link',
+        'only_https_addresses_become_links',
+        'is no link',
+        'src/views/release_notes.rs',
+        'if address.starts_with("https://") {',
+        'if !address.is_empty() {',
+    ),
+    (
+        "unit",
         'a value of some files said for all',
         'what_every_file_shares',
         'only what every file shares is said once',

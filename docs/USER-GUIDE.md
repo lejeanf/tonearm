@@ -927,7 +927,8 @@ and About. A few worth knowing:
 
 - **Updates** shows the version that is running, whether a newer one is out and when that was
   last checked; the round arrow checks now. Under it, **Versions** lists the releases, one per
-  line (tap a line to read its notes): **Latest** is the newest, **Roll back** returns to the
+  line. Tap a line to read what changed in it; when a newer version is out, its notes are
+  already open. **Latest** is the newest, **Roll back** returns to the
   version you ran before, and **Betas** adds the pre-releases. **Install** or **Roll back**
   asks for a second tap (**Tap again**), then shows each step: download, signature check,
   install, restart and health check. Playback pauses for a few seconds while Tonearm restarts;
