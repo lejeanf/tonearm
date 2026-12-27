@@ -1,6 +1,7 @@
 export const PAGES = [
   "radios",
   "radios/discover",
+  "podcasts",
   "queue",
   "player",
   "music",
@@ -20,6 +21,7 @@ export const PAGES = [
   "settings/automations",
   "settings/automations/0",
   "settings/radios",
+  "settings/podcasts",
   "settings/about",
   "settings/updates",
 ];

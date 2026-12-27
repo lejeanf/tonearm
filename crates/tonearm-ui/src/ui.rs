@@ -97,6 +97,29 @@ impl Store {
     }
 }
 
+pub fn bump(signal: RwSignal<u32>) {
+    signal.try_update(|n| *n = n.wrapping_add(1));
+}
+
+#[derive(Clone, Copy)]
+pub struct Counter(StoredValue<u32>);
+
+impl Counter {
+    pub fn new() -> Self {
+        Counter(StoredValue::new(0))
+    }
+
+    pub fn take(self) -> u32 {
+        let ticket = self.0.try_get_value().unwrap_or_default().wrapping_add(1);
+        self.0.try_set_value(ticket);
+        ticket
+    }
+
+    pub fn is_latest(self, ticket: u32) -> bool {
+        self.0.try_get_value() == Some(ticket)
+    }
+}
+
 thread_local! {
     static STORE: Cell<Option<Store>> = const { Cell::new(None) };
 }
@@ -685,6 +708,47 @@ pub fn Meter(first: usize) -> impl IntoView {
     }
 }
 
+pub type Answer = Box<dyn FnOnce(Result<(), String>)>;
+
+pub fn echoed<T>(server: Memo<T>, send: impl Fn(T, Answer) + 'static) -> RwSignal<T>
+where
+    T: Clone + PartialEq + Send + Sync + 'static,
+{
+    let local = RwSignal::new(server.get_untracked());
+    let known = StoredValue::new(server.get_untracked());
+    let unanswered = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let value = server.get();
+        if unanswered.get_value() == 0 {
+            known.set_value(value.clone());
+            local.set(value);
+        }
+    });
+    Effect::new(move |_| {
+        let want = local.get();
+        if want == known.get_value() {
+            return;
+        }
+        known.set_value(want.clone());
+        unanswered.update_value(|n| *n += 1);
+        send(
+            want,
+            Box::new(move |r| {
+                unanswered.try_update_value(|n| *n -= 1);
+                let Err(e) = r else { return };
+                store().tell(&e);
+                if unanswered.try_get_value() == Some(0)
+                    && let Some(value) = server.try_get_untracked()
+                {
+                    known.try_set_value(value.clone());
+                    local.try_set(value);
+                }
+            }),
+        );
+    });
+    local
+}
+
 #[component]
 pub fn Switch(on: RwSignal<bool>, #[prop(into)] label: Signal<String>) -> impl IntoView {
     view! {
@@ -993,5 +1057,17 @@ mod tests {
             "over 180 degrees is a large arc"
         );
         assert!(arc_path(0.0, 0.3).contains(" 0 1 "));
+    }
+
+    #[test]
+    fn an_older_ticket_is_stale_after_a_newer_one() {
+        let owner = Owner::new();
+        owner.set();
+        let asked = Counter::new();
+        let first = asked.take();
+        assert!(asked.is_latest(first));
+        let second = asked.take();
+        assert!(!asked.is_latest(first));
+        assert!(asked.is_latest(second));
     }
 }

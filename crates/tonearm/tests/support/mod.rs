@@ -472,3 +472,44 @@ pub async fn give_up_waiting_until(ended: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+#[cfg(target_os = "linux")]
+pub fn resident(path: &Path) -> Option<u64> {
+    use std::os::fd::AsRawFd as _;
+    let file = std::fs::File::open(path).expect("open");
+    let len = usize::try_from(file.metadata().expect("size").len()).expect("fits");
+    // SAFETY: statfs fills the zeroed struct it is given for an open descriptor.
+    let kind = unsafe {
+        let mut found: libc::statfs = std::mem::zeroed();
+        assert_eq!(libc::fstatfs(file.as_raw_fd(), &raw mut found), 0, "statfs");
+        found.f_type
+    };
+    if len == 0 || kind == libc::TMPFS_MAGIC {
+        println!("{}: not held on a disk, nothing to measure", path.display());
+        return None;
+    }
+    // SAFETY: a read-only shared mapping of an open file, never read, unmapped before returning.
+    let held = unsafe {
+        let none = std::ptr::null_mut();
+        let map = libc::mmap(
+            none,
+            len,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        );
+        assert_ne!(map, libc::MAP_FAILED, "mmap");
+        let page = usize::try_from(libc::sysconf(libc::_SC_PAGESIZE)).expect("page size");
+        let mut seen = vec![0u8; len.div_ceil(page)];
+        assert_eq!(libc::mincore(map, len, seen.as_mut_ptr()), 0, "mincore");
+        libc::munmap(map, len);
+        seen.iter().filter(|b| **b & 1 == 1).count() * page
+    };
+    Some(held as u64)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn resident(_: &Path) -> Option<u64> {
+    None
+}

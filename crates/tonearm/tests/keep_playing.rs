@@ -18,7 +18,7 @@ use tonearm::settings::{Settings, Values};
 use tonearm_proto::automation::{Action, Rule, Trigger};
 use tonearm_proto::keep_playing::Quiet;
 use tonearm_proto::library::LibItem;
-use tonearm_proto::setting::{PLAYBACK_KEEP_PLAYING, ROOM_CUEMIX_URL};
+use tonearm_proto::setting::{PLAYBACK_KEEP_PLAYING, PLAYBACK_KEEP_PLAYING_MODE, ROOM_CUEMIX_URL};
 use tonearm_proto::{ClientMsg, Command, KeepAct, KeepPlaying, Rating, ServerMsg, Single};
 
 type Failed = Box<dyn std::error::Error>;
@@ -91,8 +91,10 @@ async fn serve(
     let seen = Arc::new(Mutex::new(KeepPlaying::default()));
     let (mut watcher, latest) = (connect(&web).await?, seen.clone());
     tokio::spawn(async move {
-        while let Some(Ok(Message::Text(t))) = watcher.next().await {
-            if let Ok(ServerMsg::KeepPlaying(k)) = serde_json::from_str(t.as_ref()) {
+        while let Some(Ok(message)) = watcher.next().await {
+            if let Message::Text(t) = message
+                && let Ok(ServerMsg::KeepPlaying(k)) = serde_json::from_str(t.as_ref())
+            {
                 *latest.lock().unwrap() = k;
             }
         }
@@ -187,6 +189,12 @@ impl Rig {
         self.mpd.mpd.queue_uris()
     }
 
+    fn not_queued(&self, n: usize) -> Vec<String> {
+        let there = self.queue();
+        let all = (0..30).flat_map(|a| (1..=3).map(move |s| path(a, s)));
+        all.filter(|u| !there.contains(u)).take(n).collect()
+    }
+
     fn view(&self) -> KeepPlaying {
         self.seen.lock().unwrap().clone()
     }
@@ -225,6 +233,21 @@ impl Rig {
 
     async fn unhurried(&mut self) -> TestResult {
         self.next_song().await?;
+        self.three_to_come().await
+    }
+
+    async fn play_on(&mut self) -> TestResult {
+        let before = self.playing().await?;
+        let ids = self.ids().await?;
+        let at = ids.iter().position(|id| Some(*id) == before);
+        let after = at.and_then(|at| ids.get(at + 1));
+        let id = *after.ok_or("the queue ended")?;
+        self.tell(Command::PlayFrom { id }).await?;
+        self.moved_from(before).await?;
+        self.three_to_come().await
+    }
+
+    async fn three_to_come(&self) -> TestResult {
         for _ in 0..1000 {
             let snap = self.mpd.player.subscribe().await.ok_or("no player")?.0;
             let at = snap.player.position.ok_or("the music stopped")? as usize;
@@ -236,11 +259,21 @@ impl Rig {
         Err("three to come: never happened".into())
     }
 
-    async fn saved(&self, key: &str) -> Result<serde_json::Value, Failed> {
-        tokio::time::sleep(SETTLED).await;
+    fn on_disk(&self, key: &str) -> serde_json::Value {
         let file = self.dir.join("state").join(FILE_NAME);
-        let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
-        Ok(all[key].clone())
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let all: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        all[key].clone()
+    }
+
+    async fn saved(&self, key: &str, wanted: impl Fn(&serde_json::Value) -> bool) -> TestResult {
+        let mut last = serde_json::Value::Null;
+        let done = eventually("the file", LONG, || {
+            last = self.on_disk(key);
+            wanted(&last)
+        })
+        .await;
+        done.map_err(|_| format!("{key} on disk: {last}").into())
     }
 
     fn tries(&self) -> usize {
@@ -521,6 +554,21 @@ async fn a_radio_station_is_left_alone() -> TestResult {
     rig.stays(1).await
 }
 
+#[tokio::test]
+async fn a_podcast_is_kept_out_of_the_library_and_nothing_follows_it() -> TestResult {
+    const EPISODE: &str = "Podcasts/Show/episode-01234567.mp3";
+    let mut all = songs(30, 3);
+    all.push(FakeSong::new(EPISODE, "Episode", "Host", "Show", 3000));
+    let rig = Rig::with("podcast", all, Values::new()).await?;
+    let index = rig.mpd.library.index();
+    assert!(index.track(EPISODE).is_none(), "a podcast is not music");
+    assert!(index.track(&path(0, 1)).is_some());
+    rig.mpd.client.run(&format!("add \"{EPISODE}\"")).await?;
+    rig.mpd.client.run("play").await?;
+    rig.quiet(Some(Quiet::Podcast)).await?;
+    rig.stays(1).await
+}
+
 fn station(name: &str, url: &str) -> tonearm_proto::radio::StationDraft {
     serde_json::from_value(serde_json::json!({ "name": name, "streams": [url] })).unwrap()
 }
@@ -573,16 +621,18 @@ async fn a_song_put_first_leaves_the_suggestions_where_they_are() -> TestResult 
 async fn a_suggestion_moved_among_your_songs_becomes_yours() -> TestResult {
     let mut rig = Rig::start("adopt").await?;
     rig.play(&path(0, 1)).await?;
-    rig.append(&path(1, 1), false).await?;
+    rig.queue_of(11).await?;
+    let mine = rig.not_queued(1).remove(0);
+    rig.append(&mine, false).await?;
     rig.queue_of(12).await?;
-    eventually("yours first", LONG, || rig.queue()[1] == path(1, 1)).await?;
+    eventually("yours first", LONG, || rig.queue()[1] == mine).await?;
     rig.stays(12).await?;
     let ids = rig.ids().await?;
     rig.tell(Command::QueueMove { id: ids[2], to: 1 }).await?;
     let left = rig.suggested(9).await?;
     assert!(left.why(ids[2]).is_none());
     rig.act(KeepAct::NotThisTime).await?;
-    assert_eq!(rig.queue_of(3).await?[2], path(1, 1));
+    assert_eq!(rig.queue_of(3).await?[2], mine);
     Ok(())
 }
 
@@ -616,8 +666,8 @@ async fn turning_shuffle_on_takes_the_suggestions_out() -> TestResult {
     let mut rig = Rig::start("mixing").await?;
     rig.play(&path(0, 1)).await?;
     rig.queue_of(11).await?;
-    for n in 1..4 {
-        rig.append(&path(n, 1), false).await?;
+    for mine in rig.not_queued(3) {
+        rig.append(&mine, false).await?;
     }
     rig.queue_of(14).await?;
     rig.options(Some(true), None).await?;
@@ -635,8 +685,7 @@ async fn a_suggestion_you_take_out_is_not_offered_again() -> TestResult {
     let id = rig.ids().await?[1];
     rig.tell(Command::QueueRemove { id }).await?;
     for _ in 0..25 {
-        rig.tell(Command::Next).await?;
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        rig.play_on().await?;
         assert!(!rig.queue().contains(&taken), "{taken} came back");
     }
     assert!(rig.queue().len() > 12, "the others do come back");
@@ -680,7 +729,6 @@ async fn an_artist_you_skip_twice_is_left_out() -> TestResult {
     let mut known = 11;
     for at in 1..60 {
         rig.next_song().await?;
-        tokio::time::sleep(Duration::from_millis(60)).await;
         eventually("the queue is settled", LONG, || {
             let (q, view) = (rig.queue().len(), rig.view());
             view.songs.len() + 1 == q && (q > at + 3 || view.quiet == Some(Quiet::FewSongs))
@@ -705,6 +753,29 @@ async fn an_artist_you_skip_twice_is_left_out() -> TestResult {
 }
 
 #[tokio::test]
+async fn skips_made_while_it_is_adding_are_all_counted() -> TestResult {
+    let mut rig = Rig::start("busy").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    for _ in 0..7 {
+        rig.next_song().await?;
+    }
+    let before = rig.tries();
+    rig.mpd.mpd.hold(Some("addid"));
+    rig.next_song().await?;
+    eventually("the adding", LONG, || rig.tries() > before).await?;
+    for _ in 0..2 {
+        rig.next_song().await?;
+    }
+    rig.mpd.mpd.hold(None);
+    rig.saved("skips", |skips| {
+        let counts = skips.as_object().into_iter().flat_map(|s| s.values());
+        counts.filter_map(serde_json::Value::as_u64).sum::<u64>() == 9
+    })
+    .await
+}
+
+#[tokio::test]
 async fn fast_taps_count_one_skip_for_a_song() -> TestResult {
     let mut rig = Rig::start("taps").await?;
     rig.play(&path(0, 1)).await?;
@@ -712,11 +783,12 @@ async fn fast_taps_count_one_skip_for_a_song() -> TestResult {
     rig.tell(Command::Next).await?;
     tokio::time::sleep(SETTLED).await;
     rig.burst(&[const { Command::Next }; 5]).await?;
-    tokio::time::sleep(SETTLED).await;
-    let file = rig.dir.join("state").join(FILE_NAME);
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
-    let skips = saved["skips"].as_object().ok_or("no skips")?;
-    assert!(!skips.is_empty(), "a skip was counted");
+    rig.saved("skips", |skips| {
+        skips.as_object().is_some_and(|s| !s.is_empty())
+    })
+    .await?;
+    let saved = rig.on_disk("skips");
+    let skips = saved.as_object().ok_or("no skips")?;
     for (name, n) in skips {
         let passed = q[1..6]
             .iter()
@@ -727,6 +799,39 @@ async fn fast_taps_count_one_skip_for_a_song() -> TestResult {
             "{name}: {n} skips of {songs} songs"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn taps_before_the_song_changes_count_one_skip() -> TestResult {
+    let mut rig = Rig::start("held").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.next_song().await?;
+    rig.mpd.mpd.hold(Some("next"));
+    let tap = serde_json::to_string(&ClientMsg::Command {
+        id: 1,
+        cmd: Command::Next,
+    })?;
+    let mut taps = Vec::new();
+    for _ in 0..3 {
+        let mut ws = connect(&rig.web).await?;
+        ws.send(Message::text(tap.clone())).await?;
+        taps.push(ws);
+    }
+    let counted = |skips: &serde_json::Value| {
+        let counts = skips.as_object().into_iter().flat_map(|s| s.values());
+        counts.filter_map(serde_json::Value::as_u64).sum::<u64>()
+    };
+    rig.saved("skips", |skips| counted(skips) >= 1).await?;
+    tokio::time::sleep(SETTLED).await;
+    let skips = rig.on_disk("skips");
+    rig.mpd.mpd.hold(None);
+    assert_eq!(
+        counted(&skips),
+        1,
+        "skips counted for one song tapped three times: {skips}"
+    );
     Ok(())
 }
 
@@ -786,7 +891,13 @@ async fn the_three_hours_begin_at_the_first_start_and_outlast_a_restart() -> Tes
     rig.act(KeepAct::On).await?;
     rig.queue_of(12).await?;
     rig.mpd.client.run("pause 1").await?;
-    tokio::time::sleep(SETTLED).await;
+    let suggested = rig.ids().await?.split_off(2);
+    rig.saved("songs", |songs| {
+        let kept = songs.as_array().into_iter().flatten();
+        let kept = kept.filter_map(|song| song["id"].as_u64());
+        kept.eq(suggested.iter().map(|&id| u64::from(id)))
+    })
+    .await?;
     rig.clock.set(START_MS + THREE_HOURS_MS);
     rig.restart().await?;
     for _ in 0..9 {
@@ -1060,8 +1171,7 @@ async fn your_songs_guide_the_choice_and_its_own_do_not() -> TestResult {
     rig.next_song().await?;
     rig.next_song().await?;
     let yours = serde_json::json!([path(0, 1), path(20, 1)]);
-    assert_eq!(rig.saved("recent").await?, yours);
-    Ok(())
+    rig.saved("recent", |recent| *recent == yours).await
 }
 
 #[tokio::test]
@@ -1257,8 +1367,8 @@ async fn shuffle_and_a_skip_at_once_still_take_the_suggestions_out() -> TestResu
         rig.play(&path(round, 1)).await?;
         rig.queue_of(11).await?;
         rig.suggested(10).await?;
-        for n in 1..4 {
-            rig.append(&path(round + n, 2), false).await?;
+        for mine in rig.not_queued(3) {
+            rig.append(&mine, false).await?;
         }
         rig.queue_of(14).await?;
         rig.suggested(10).await?;
@@ -1333,5 +1443,162 @@ async fn songs_you_queued_guide_the_choice_before_they_play() -> TestResult {
     rig.queue_of(12).await?;
     let view = rig.suggested(10).await?;
     assert!(jazzy(&view), "none like the song you queued: {view:?}");
+    Ok(())
+}
+
+fn queued_first(before: &[String], yours: &[String]) -> Vec<String> {
+    let mut all = vec![before[0].clone()];
+    all.extend_from_slice(yours);
+    all.extend(before[1..].iter().filter(|u| !yours.contains(u)).cloned());
+    all
+}
+
+#[tokio::test]
+async fn a_suggested_song_you_queue_plays_once() -> TestResult {
+    let mut rig = Rig::start("twice").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    let yours = [before[4].clone(), before[2].clone(), before[7].clone()];
+    rig.append(&yours[0], false).await?;
+    let one = queued_first(&before, &yours[..1]);
+    let done = eventually("once, before the others", LONG, || rig.queue() == one).await;
+    done.map_err(|_| format!("queued last: {:?}", rig.queue()))?;
+    let view = rig.suggested(9).await?;
+    let ids = rig.ids().await?;
+    assert!(view.why(ids[1]).is_none(), "yours: {view:?}");
+    assert!(rig.mpd.mpd.add_from_outside(&yours[1]));
+    let two = queued_first(&before, &yours[..2]);
+    let done = eventually("another app's once", LONG, || rig.queue() == two).await;
+    done.map_err(|_| format!("from another app: {:?}", rig.queue()))?;
+    rig.stays(11).await
+}
+
+#[tokio::test]
+async fn a_suggested_song_you_put_next_plays_once() -> TestResult {
+    let mut rig = Rig::start("twice-next").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    let yours = [before[6].clone()];
+    rig.append(&yours[0], true).await?;
+    let wanted = queued_first(&before, &yours);
+    let done = eventually("once, next", LONG, || rig.queue() == wanted).await;
+    done.map_err(|_| format!("put next: {:?}", rig.queue()))?;
+    rig.suggested(9).await?;
+    rig.stays(11).await
+}
+
+#[tokio::test]
+async fn an_undo_does_not_double_a_song_you_queued_meanwhile() -> TestResult {
+    let mut rig = Rig::start("twice-undo").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    rig.suggested(10).await?;
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.queue_of(1).await?;
+    let yours = [before[3].clone()];
+    rig.append(&yours[0], false).await?;
+    rig.queue_of(2).await?;
+    rig.act(KeepAct::Undo).await?;
+    let wanted = queued_first(&before, &yours);
+    let done = eventually("once after undo", LONG, || rig.queue() == wanted).await;
+    done.map_err(|_| format!("after undo: {:?}", rig.queue()))?;
+    rig.stays(11).await
+}
+
+#[tokio::test]
+async fn a_suggestion_that_plays_can_be_queued_again() -> TestResult {
+    let mut rig = Rig::start("again").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    rig.end_song().await?;
+    rig.append(&before[1], false).await?;
+    let mut wanted = before.clone();
+    wanted.insert(2, before[1].clone());
+    let done = eventually("again after it", LONG, || rig.queue() == wanted).await;
+    done.map_err(|_| format!("played and queued: {:?}", rig.queue()))?;
+    rig.stays(12).await?;
+    assert!(rig.mpd.mpd.is_playing());
+    Ok(())
+}
+
+#[tokio::test]
+async fn songs_you_already_heard_may_be_suggested_in_a_small_library() -> TestResult {
+    for shuffle in [false, true] {
+        let mut rig = Rig::with("heard", songs(12, 1), Values::new()).await?;
+        rig.options(Some(shuffle), None).await?;
+        for n in 0..12 {
+            assert!(rig.mpd.mpd.add_from_outside(&path(n, 1)));
+        }
+        rig.tell(Command::Play).await?;
+        rig.stays(12).await?;
+        for _ in 0..11 {
+            rig.next_song().await?;
+        }
+        eventually("suggestions", LONG, || rig.queue().len() > 12).await?;
+        tokio::time::sleep(SETTLED).await;
+        if shuffle {
+            let (first, before) = (rig.ids().await?[0], rig.playing().await?);
+            if before != Some(first) {
+                rig.tell(Command::PlayFrom { id: first }).await?;
+                rig.moved_from(before).await?;
+            }
+            tokio::time::sleep(SETTLED).await;
+        }
+        let there = rig.queue().len();
+        assert!(there > 12, "shuffle {shuffle}: taken out again");
+        let removed = rig.mpd.mpd.commands_seen();
+        let removed = removed.iter().filter(|c| c.starts_with("deleteid")).count();
+        assert_eq!(removed, 0, "shuffle {shuffle}");
+        rig.stays(there).await?;
+    }
+    Ok(())
+}
+
+fn by_album() -> Values {
+    Values::from([(PLAYBACK_KEEP_PLAYING_MODE.to_owned(), "albums".to_owned())])
+}
+
+fn album_of(songs: &[String]) -> HashSet<&str> {
+    songs.iter().map(|u| artist(u)).collect()
+}
+
+#[tokio::test]
+async fn whole_albums_follow_one_after_the_other() -> TestResult {
+    let mut rig = Rig::with("albums", songs(20, 6), by_album()).await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(7).await?;
+    let first = artist(&q[1]).to_owned();
+    assert_ne!(first, "Artist 0", "another artist");
+    let whole = |a: &str| -> Vec<String> {
+        let n = a.trim_start_matches("Artist ").parse().unwrap_or_default();
+        (1..=6).map(|s| path(n, s)).collect()
+    };
+    assert_eq!(q[1..], whole(&first), "a whole album, in order");
+    assert_eq!(rig.suggested(6).await?.songs[0].why, "Krautrock, 1975");
+    for _ in 0..3 {
+        rig.next_song().await?;
+    }
+    rig.stays(7).await?;
+    rig.next_song().await?;
+    let q = rig.queue_of(13).await?;
+    let second = artist(&q[7]);
+    assert!(second != first && second != "Artist 0", "{second} again");
+    assert_eq!(q[7..], whole(second));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_other_mode_replaces_what_is_to_come() -> TestResult {
+    let mut rig = Rig::with("mode", songs(20, 6), Values::new()).await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    assert_eq!(album_of(&q).len(), 11, "every song by another artist");
+    rig.settings.set(PLAYBACK_KEEP_PLAYING_MODE, "albums")?;
+    let q = rig.queue_of(7).await?;
+    assert_eq!(album_of(&q[1..]).len(), 1, "one album: {q:?}");
+    rig.settings.set(PLAYBACK_KEEP_PLAYING_MODE, "radio")?;
+    let q = rig.queue_of(11).await?;
+    assert_eq!(album_of(&q).len(), 11);
+    assert!(rig.mpd.mpd.is_playing());
     Ok(())
 }

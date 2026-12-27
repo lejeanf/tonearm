@@ -61,7 +61,7 @@ test.describe("shell", () => {
     await context.setOffline(true);
     await page.reload();
     await ready(page);
-    await expect(page.locator("nav.tabs a")).toHaveCount(3);
+    await expect(page.locator("nav.tabs a")).toHaveCount(4);
     await context.close();
   });
 });
@@ -90,8 +90,8 @@ test.describe("chunks", () => {
     await page.goto(target.url + "/#/music/artists");
     await marked(page, "ta:prefetched");
     expect(await chunks(page, "ta:interactive")).toEqual(["music"]);
-    expect(await chunks(page, "ta:tabs")).toEqual(["music", "pages", "player", "radios", "settings"]);
-    const prefetched = ["covers", "duplicates", "music", "pages", "player", "radios", "requests", "settings", "tidy"];
+    expect(await chunks(page, "ta:tabs")).toEqual(["music", "pages", "player", "podcasts", "radios", "settings"]);
+    const prefetched = ["covers", "duplicates", "music", "pages", "player", "podcasts", "radios", "requests", "settings", "tidy"];
     expect(await chunks(page)).toEqual(prefetched);
     await page.evaluate(() => (location.hash = "#/settings"));
     await expect.poll(() => chunks(page)).toContain("volume");

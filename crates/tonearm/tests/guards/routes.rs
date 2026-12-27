@@ -84,6 +84,7 @@ pub fn table() -> Vec<(&'static str, Takes)> {
         ("/api/host/output", NoList),
         ("/api/host/refresh", NoList),
         ("/api/host/test", NoList),
+        ("/api/library-list/save", NoList),
         ("/api/lidarr/artist/{id}/add", NoList),
         ("/api/lidarr/blocklist", NoList),
         ("/api/lidarr/discover/add-artists", NoList),
@@ -95,6 +96,12 @@ pub fn table() -> Vec<(&'static str, Takes)> {
         ("/api/lidarr/retry", NoList),
         ("/api/lidarr/slskd-key", NoList),
         ("/api/lidarr/test", NoList),
+        ("/api/podcasts/download", NoList),
+        ("/api/podcasts/keys", NoList),
+        ("/api/podcasts/play", NoList),
+        ("/api/podcasts/remove-download", NoList),
+        ("/api/podcasts/subscribe", NoList),
+        ("/api/podcasts/unsubscribe", NoList),
         (
             "/api/radio/import/commit",
             list(1000, |n| {

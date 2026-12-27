@@ -355,6 +355,7 @@ pub fn App() -> impl IntoView {
             <main id="main" class="content" class:setpg=move || matches!(base.get(), Route::Settings | Route::Section(_) | Route::Device(_) | Route::Automation(_)) inert=move || route.get() == Route::Player>
                 {move || match key.get() {
                     Route::Radios | Route::RadiosDiscover => on_demand(Screen::RadiosTab(base)),
+                    Route::Podcasts => on_demand(Screen::PodcastsTab),
                     Route::Artists | Route::Playlists | Route::Requests => on_demand(Screen::MusicTab(base)),
                     Route::Artist(id) => on_demand(Screen::Artist(id)),
                     Route::Album(id) => on_demand(Screen::Album(id)),

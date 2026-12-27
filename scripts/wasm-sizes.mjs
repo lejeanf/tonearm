@@ -31,7 +31,7 @@ const needs = (id) => {
 
 console.log("### Interface WASM, brotli\n");
 console.log(`| First load of | Size | Left of the ${kb(budget)} budget |\n|---|---|---|`);
-for (const entry of ["radios", "music", "settings", "player"]) {
+for (const entry of ["radios", "music", "settings", "player", "podcasts"]) {
   const total = [main, ...needs(entry)].reduce((sum, f) => sum + sizes.get(f), 0);
   console.log(`| ${entry} | ${kb(total)} | ${kb(budget - total)} |`);
 }

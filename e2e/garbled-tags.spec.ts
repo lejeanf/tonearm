@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { expectNoSeriousAxe, useServer } from "./helpers";
+import { expectNoSeriousAxe, logged, useServer } from "./helpers";
 
 const flac = Buffer.concat([
   Buffer.from("fLaC"),
@@ -37,5 +37,5 @@ test("garbled text is read back when all of it can be, and listed when it cannot
   await expect(change).toContainText("undone");
 
   await page.goto(`${target.url}/#/settings/activity`);
-  await expect(page.getByRole("list", { name: "Today" })).toContainText("Wrote tags in 2 tracks");
+  await expect(logged(page, "Wrote tags in 2 tracks")).toBeVisible();
 });

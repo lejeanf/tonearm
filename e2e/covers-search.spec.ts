@@ -37,6 +37,7 @@ test("Search all runs on the server, shows its progress through a reload and sto
 
   await open(page);
   await expect(progress).toBeVisible();
+  await expect(progress).toHaveText(/^Searching (?!1 of )/);
 
   await bar.getByRole("button", { name: "Stop" }).click();
   await expect(progress).toBeHidden();

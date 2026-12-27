@@ -4,15 +4,22 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use tonearm_proto::Rating;
 use tonearm_proto::library::fold;
 
-use crate::library::model::{Index, UNKNOWN_ARTIST, VARIOUS};
+use super::mood::{self, Mood};
+use crate::library::model::{Album, Index, UNKNOWN_ARTIST, VARIOUS};
 use crate::library::play::xorshift;
 use crate::ratings::Taste;
 
-pub const ARTIST_APART: usize = 4;
+pub const ARTIST_APART: usize = 12;
+const ALBUM_ARTIST_APART: usize = 4;
+const HEARD_COUNTED: usize = 60;
 pub const MIN_SONGS: usize = 10;
 const MS: std::ops::RangeInclusive<u32> = 60_000..=900_000;
 const GENRE: f64 = 3.0;
 const ARTIST: f64 = 2.0;
+const CLOSE: f64 = 0.75;
+const WHOLE_SONGS: usize = 4;
+const WHOLE_SECS: u32 = 20 * 60;
+const LONGEST_SECS: u32 = 3 * 3600;
 const YEAR: f64 = 1.0;
 const SAME_YEARS: f64 = 5.0;
 const FAR_YEARS: f64 = 20.0;
@@ -28,12 +35,14 @@ struct Song {
     year: u16,
     fits: bool,
     same: u64,
+    mood: Option<Mood>,
 }
 
 struct Genre {
     name: String,
     parts: Vec<String>,
     words: HashSet<String>,
+    mood: Option<Mood>,
 }
 
 pub struct Prepared {
@@ -47,6 +56,7 @@ pub struct Prepared {
 pub enum Why {
     Genre { name: String, year: Option<u16> },
     Near { name: String, to: String },
+    Mood { name: String, to: String },
     Artist(String),
     Year(u16),
     Liked,
@@ -68,6 +78,7 @@ pub struct Ask<'a> {
     pub taste: &'a Taste,
     pub seed: u64,
     pub want: usize,
+    pub played: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +93,7 @@ impl Why {
             } => format!("{name}, {y}"),
             Why::Genre { name, year: None } => name.clone(),
             Why::Near { name, to } => format!("{name}, close to {to}"),
+            Why::Mood { name, to } => format!("{name}, a mood like {to}"),
             Why::Artist(name) => format!("More by {name}"),
             Why::Year(y) => format!("From {y}"),
             Why::Liked => "You like this".to_owned(),
@@ -133,16 +145,22 @@ impl Genre {
             name: name.to_owned(),
             parts,
             words,
+            mood: Mood::of_genre(name),
         }
+    }
+
+    fn shares_a_word(&self, other: &Self) -> bool {
+        !self.words.is_disjoint(&other.words)
     }
 
     fn like(&self, other: &Self) -> f64 {
         if self.parts.iter().any(|p| other.parts.contains(p)) {
             GENRE
-        } else if !self.words.is_disjoint(&other.words) {
+        } else if self.shares_a_word(other) {
             GENRE / 2.0
         } else {
-            0.0
+            let moods = self.mood.zip(other.mood);
+            moods.map_or(0.0, |(a, b)| a.like(b))
         }
     }
 }
@@ -201,6 +219,7 @@ impl Prepared {
                     year: al.year.unwrap_or(0),
                     fits: MS.contains(&track.ms),
                     same: same.finish(),
+                    mood: None,
                 });
             }
         }
@@ -216,10 +235,16 @@ impl Prepared {
         for s in songs.iter_mut().filter(|s| s.genre == NONE) {
             s.genre = usual.get(&s.artist).copied().unwrap_or(NONE);
         }
+        let genres: Vec<Genre> = genres.shown.iter().map(|g| Genre::of(g)).collect();
+        for s in &mut songs {
+            let title = &index.albums[s.album as usize].tracks[s.track as usize].title;
+            let genre = genres.get(s.genre as usize);
+            s.mood = genre.and_then(|g| g.mood).map(|m| m.of_song(title));
+        }
         Self {
             songs,
             starts,
-            genres: genres.shown.iter().map(|g| Genre::of(g)).collect(),
+            genres,
             artists: artists.shown,
         }
     }
@@ -235,42 +260,55 @@ impl Prepared {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Limits {
+    tier: usize,
     one_per_album: bool,
-    apart: bool,
+    apart: usize,
     all_lately: bool,
 }
 
-const LOOSENING: [Limits; 4] = [
+const fn limits(tier: usize, one_per_album: bool, apart: usize, all_lately: bool) -> Limits {
     Limits {
-        one_per_album: true,
-        apart: true,
-        all_lately: true,
-    },
-    Limits {
-        one_per_album: false,
-        apart: true,
-        all_lately: true,
-    },
-    Limits {
-        one_per_album: false,
-        apart: false,
-        all_lately: true,
-    },
-    Limits {
-        one_per_album: false,
-        apart: false,
-        all_lately: false,
-    },
-];
+        tier,
+        one_per_album,
+        apart,
+        all_lately,
+    }
+}
 
-const CLOSE: f64 = GENRE / 2.0;
+const ANY: usize = 3;
+const LOOSENING: [Limits; 10] = [
+    limits(0, true, ARTIST_APART, true),
+    limits(0, true, 8, true),
+    limits(1, true, ARTIST_APART, true),
+    limits(1, true, 8, true),
+    limits(ANY, true, 8, true),
+    limits(ANY, false, 8, true),
+    limits(ANY, false, 4, true),
+    limits(ANY, false, 2, true),
+    limits(ANY, false, 1, true),
+    limits(ANY, false, 1, false),
+];
+const LOOSENING_ALBUMS: [Limits; 6] = [
+    limits(0, true, ALBUM_ARTIST_APART, true),
+    limits(1, true, ALBUM_ARTIST_APART, true),
+    limits(ANY, true, ALBUM_ARTIST_APART, true),
+    limits(ANY, true, 2, true),
+    limits(ANY, true, 1, true),
+    limits(ANY, true, 1, false),
+];
 
 struct Scored {
     song: usize,
     tier: usize,
-    key: f64,
+    luck: f64,
+    weight: f64,
+    why: Why,
+}
+
+struct Match {
+    points: f64,
+    close: bool,
     why: Why,
 }
 
@@ -301,8 +339,12 @@ impl<'a> Seeds<'a> {
         }
     }
 
-    fn best(&self, s: &Song) -> (f64, Why) {
-        let mut best = (0.0, Why::Random);
+    fn best(&self, s: &Song) -> Match {
+        let mut best = Match {
+            points: 0.0,
+            close: false,
+            why: Why::Random,
+        };
         for (seed, likeness) in self.songs.iter().zip(&self.genres) {
             let genre = likeness.get(s.genre as usize).copied().unwrap_or(0.0);
             let artist = if s.artist != NONE && s.artist == seed.artist {
@@ -311,12 +353,29 @@ impl<'a> Seeds<'a> {
                 0.0
             };
             let year = year_points(s.year, seed.year);
-            let points = genre + artist + year;
-            if points > best.0 {
-                best = (points, self.why(s, seed, genre, artist, year));
+            let points = genre.max(artist) + year;
+            if points > best.points {
+                best = Match {
+                    points,
+                    close: genre.max(artist) >= CLOSE,
+                    why: self.why(s, seed, genre, artist, year),
+                };
             }
         }
         best
+    }
+
+    fn energy(&self) -> f64 {
+        let all: Vec<f64> = self
+            .songs
+            .iter()
+            .filter_map(|s| s.mood)
+            .map(|m| m.energy)
+            .collect();
+        if all.is_empty() {
+            return 0.5;
+        }
+        all.iter().sum::<f64>() / all.len() as f64
     }
 
     fn why(&self, s: &Song, seed: &Song, genre: f64, artist: f64, year: f64) -> Why {
@@ -331,7 +390,13 @@ impl<'a> Seeds<'a> {
             let name = genre_name(s.genre);
             if genre < GENRE {
                 let to = genre_name(seed.genre);
-                return Why::Near { name, to };
+                let of = |s: &Song| self.ready.genres.get(s.genre as usize);
+                let named = of(s).zip(of(seed));
+                return if named.is_some_and(|(a, b)| a.shares_a_word(b)) {
+                    Why::Near { name, to }
+                } else {
+                    Why::Mood { name, to }
+                };
             }
             let year = (s.year > 0).then_some(s.year);
             return Why::Genre { name, year };
@@ -348,16 +413,28 @@ fn uri<'a>(index: &'a Index, s: &Song) -> &'a str {
     &index.albums[s.album as usize].tracks[s.track as usize].uri
 }
 
+fn dropped(ready: &Prepared, ask: &Ask) -> HashSet<u32> {
+    let gone = |a: &str| ask.dropped.contains(&fold(a)) || ask.taste.artist_disliked(a);
+    let artists = ready.artists.iter().enumerate();
+    artists
+        .filter(|(_, a)| gone(a))
+        .map(|(i, _)| count(i))
+        .collect()
+}
+
+struct Luck(u64);
+
+impl Luck {
+    fn draw(&mut self) -> f64 {
+        self.0 = xorshift(self.0);
+        (((self.0 >> 11) as f64 + 1.0) / ((1u64 << 53) as f64 + 1.0)).ln()
+    }
+}
+
 fn score(ready: &Prepared, index: &Index, ask: &Ask) -> Result<Vec<Scored>, TooFew> {
     let seeds = Seeds::new(ready, index, ask.seeds);
-    let dropped: HashSet<u32> = ready
-        .artists
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| ask.dropped.contains(&fold(a)) || ask.taste.artist_disliked(a))
-        .map(|(i, _)| count(i))
-        .collect();
-    let mut x = ask.seed | 1;
+    let dropped = dropped(ready, ask);
+    let mut luck = Luck(ask.seed | 1);
     let mut all = Vec::new();
     let mut usable = 0;
     for (i, s) in ready.songs.iter().enumerate() {
@@ -369,76 +446,230 @@ fn score(ready: &Prepared, index: &Index, ask: &Ask) -> Result<Vec<Scored>, TooF
         if dropped.contains(&s.artist) {
             continue;
         }
-        let (points, why) = seeds.best(s);
         let liked = ask.taste.rating(uri) == Some(Rating::Like);
-        let (tier, points, why) = match points {
-            p if p >= CLOSE => (0, p, why),
-            p if p > 0.0 => (1, p, why),
+        let (tier, points, why) = match seeds.best(s) {
+            m if m.close => (0, m.points, m.why),
+            m if m.points > 0.0 => (1, m.points, m.why),
             _ if liked => (2, 1.0, Why::Liked),
-            _ => (3, 1.0, Why::Random),
+            _ => (ANY, 1.0, Why::Random),
         };
-        x = xorshift(x);
-        let u = ((x >> 11) as f64 + 1.0) / ((1u64 << 53) as f64 + 1.0);
         all.push(Scored {
             song: i,
             tier,
-            key: u.ln() / (points * points * ask.taste.weight(uri)),
+            luck: luck.draw(),
+            weight: points * points * ask.taste.weight(uri),
             why,
         });
     }
     if usable < MIN_SONGS {
         return Err(TooFew);
     }
-    all.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.key.total_cmp(&a.key)));
+    even_out(ready, index, ask, &mut all);
     Ok(all)
+}
+
+fn even_out(ready: &Prepared, index: &Index, ask: &Ask, all: &mut [Scored]) {
+    let mut songs = vec![0.0f64; ready.artists.len()];
+    for c in all.iter() {
+        if let Some(n) = songs.get_mut(ready.songs[c.song].artist as usize) {
+            *n += 1.0;
+        }
+    }
+    let mut share: Vec<f64> = songs.iter().map(|n| 1.0 / n.sqrt()).collect();
+    for uri in ask.lately.iter().rev().take(HEARD_COUNTED) {
+        let artist = ready.song(index, uri).map(|s| s.artist as usize);
+        if let Some(share) = artist.and_then(|a| share.get_mut(a)) {
+            *share /= 2.0;
+        }
+    }
+    for c in all.iter_mut() {
+        let artist = ready.songs[c.song].artist as usize;
+        c.weight *= share.get(artist).copied().unwrap_or(1.0);
+    }
+}
+
+fn since<T: PartialEq>(list: &[T], wanted: &T) -> usize {
+    let found = list.iter().rev().position(|a| a == wanted);
+    found.map_or(usize::MAX, |n| n + 1)
 }
 
 pub fn pick(ready: &Prepared, index: &Index, ask: &Ask) -> Result<Vec<Pick>, TooFew> {
     let all = score(ready, index, ask)?;
-    let related = all.partition_point(|s| s.tier < 2);
     let known = |uris: &[String]| -> Vec<u64> {
         uris.iter()
             .filter_map(|u| ready.song(index, u))
             .map(|s| s.same)
             .collect()
     };
-    let mut never: HashSet<u64> = known(ask.never).into_iter().collect();
+    let never: HashSet<u64> = known(ask.never).into_iter().collect();
     let lately = known(ask.lately);
     let latest = &lately[lately.len().saturating_sub(all.len() / 2)..];
     let latest: HashSet<u64> = latest.iter().copied().collect();
     let lately: HashSet<u64> = lately.into_iter().collect();
-    let mut before: Vec<u32> = ask
-        .before
-        .iter()
-        .map(|u| ready.song(index, u).map_or(NONE, |s| s.artist))
+    let mut all: Vec<(bool, Scored)> = all
+        .into_iter()
+        .map(|c| (ready.songs[c.song].same, c))
+        .filter(|(same, _)| !never.contains(same) && !latest.contains(same))
+        .map(|(same, c)| (lately.contains(&same), c))
         .collect();
-    let mut albums = HashSet::new();
+    let most = |c: &Scored| c.luck / c.weight;
+    all.sort_by(|(_, a), (_, b)| a.tier.cmp(&b.tier).then(most(b).total_cmp(&most(a))));
+    let mut last = ask.before.iter().map(|u| ready.song(index, u));
+    let mut before: Vec<u32> = last.clone().map(|s| s.map_or(NONE, |s| s.artist)).collect();
+    let mut mood = last.next_back().flatten().and_then(|s| s.mood);
+    let usual = Seeds::new(ready, index, ask.seeds).energy();
+    let (mut taken, mut albums) = (Vec::new(), Vec::new());
     let mut out = Vec::new();
     while out.len() < ask.want {
+        let wanted = mood::wanted(usual, ask.played + out.len());
         let near = &before[before.len().saturating_sub(ARTIST_APART - 1)..];
-        let allowed = |c: &&Scored, limits: Limits| {
+        let step = |heard: bool, c: &Scored| {
             let s = &ready.songs[c.song];
-            let recent = if limits.all_lately { &lately } else { &latest };
-            !never.contains(&s.same)
-                && !recent.contains(&s.same)
-                && !(limits.one_per_album && albums.contains(&s.album))
-                && !(limits.apart && s.artist != NONE && near.contains(&s.artist))
+            if taken.contains(&s.same) {
+                return None;
+            }
+            let apart = if s.artist == NONE {
+                usize::MAX
+            } else {
+                since(near, &s.artist)
+            };
+            let album = albums.contains(&s.album);
+            LOOSENING.iter().position(|l| {
+                c.tier <= l.tier
+                    && apart >= l.apart
+                    && !(l.one_per_album && album)
+                    && !(l.all_lately && heard)
+            })
         };
-        let next = [&all[..related], &all[related..]]
-            .into_iter()
-            .flat_map(|part| LOOSENING.map(|limits| (part, limits)))
-            .find_map(|(part, limits)| part.iter().find(|c| allowed(c, limits)));
-        let Some(next) = next else { break };
+        let mut next: Option<((usize, usize), f64, &Scored)> = None;
+        for (heard, c) in &all {
+            let best = next.as_ref().map(|n| (n.0, n.1));
+            let at_most = most(c);
+            if best.is_some_and(|(r, key)| r.0 == 0 && (c.tier > r.1 || at_most <= key)) {
+                break;
+            }
+            let Some(step) = step(*heard, c) else {
+                continue;
+            };
+            let rank = (step, c.tier);
+            if best.is_some_and(|(r, key)| rank > r || rank == r && at_most <= key) {
+                continue;
+            }
+            let key = at_most / mood::fit(ready.songs[c.song].mood, mood, wanted);
+            if best.is_none_or(|(r, k)| rank < r || key > k) {
+                next = Some((rank, key, c));
+            }
+        }
+        let Some((_, _, next)) = next else { break };
         let s = &ready.songs[next.song];
-        never.insert(s.same);
-        albums.insert(s.album);
+        taken.push(s.same);
+        albums.push(s.album);
         before.push(s.artist);
+        mood = s.mood.or(mood);
         out.push(Pick {
             uri: uri(index, s).to_owned(),
             why: next.why.clone(),
         });
     }
     Ok(out)
+}
+
+fn is_whole(al: &Album) -> bool {
+    let secs = al.secs();
+    (al.tracks.len() >= WHOLE_SONGS || secs >= WHOLE_SECS) && secs <= LONGEST_SECS
+}
+
+fn heard_albums(index: &Index, lately: &[String], heard: &[u32]) -> Vec<u32> {
+    let mut songs: HashMap<u32, HashSet<&str>> = HashMap::new();
+    let mut order = heard.to_vec();
+    for uri in lately {
+        let Some((al, _)) = index.track(uri) else {
+            continue;
+        };
+        let of_album = songs.entry(al.id).or_default();
+        of_album.insert(uri);
+        if of_album.len() * 2 >= al.tracks.len() && order.last() != Some(&al.id) {
+            order.retain(|o| *o != al.id);
+            order.push(al.id);
+        }
+    }
+    order
+}
+
+pub fn pick_album(
+    ready: &Prepared,
+    index: &Index,
+    ask: &Ask,
+    heard: &[u32],
+) -> Result<Vec<Pick>, TooFew> {
+    let seeds = Seeds::new(ready, index, ask.seeds);
+    let dropped = dropped(ready, ask);
+    let of = |uris: &[String]| -> Vec<u32> {
+        let albums = uris.iter().filter_map(|u| index.track(u));
+        albums.map(|(al, _)| al.id).collect()
+    };
+    let never: HashSet<u32> = of(ask.never).into_iter().collect();
+    let order = heard_albums(index, ask.lately, heard);
+    let artist = |al: &Album| (!al.compilation).then_some(al.artist);
+    let played = order.iter().copied().chain(of(ask.before));
+    let known = played.filter_map(|id| index.album(id));
+    let mut before: Vec<u32> = known.filter_map(artist).collect();
+    before.dedup();
+    let mut of_artist: HashMap<u32, f64> = HashMap::new();
+    let liked = |al: &Album| {
+        let rated = al.tracks.iter().map(|t| ask.taste.weight(&t.uri));
+        rated.sum::<f64>() / al.tracks.len() as f64
+    };
+    let wanted = |uri: &str| ask.taste.rating(uri) != Some(Rating::Dislike);
+    let mut luck = Luck(ask.seed | 1);
+    let mut all = Vec::new();
+    for (al, start) in index.albums.iter().zip(&ready.starts) {
+        let s = &ready.songs[*start];
+        let gone = ask.taste.artist_disliked(&al.artist_name)
+            || ask.dropped.contains(&fold(&al.artist_name))
+            || dropped.contains(&s.artist)
+            || ask.taste.album_disliked(&al.artist_name, &al.title);
+        let good = al.tracks.iter().filter(|t| wanted(&t.uri)).count();
+        if gone || !is_whole(al) || good * 2 < al.tracks.len() {
+            continue;
+        }
+        *of_artist.entry(al.artist).or_default() += 1.0;
+        let (tier, points, why) = match seeds.best(s) {
+            m if m.close => (0, m.points, m.why),
+            m if m.points > 0.0 => (1, m.points, m.why),
+            _ => (ANY, 1.0, Why::Random),
+        };
+        all.push((al, tier, luck.draw(), points * points * liked(al), why));
+    }
+    if all.is_empty() {
+        return Err(TooFew);
+    }
+    let latest = &order[order.len().saturating_sub(all.len() / 2)..];
+    let next = all
+        .iter()
+        .filter_map(|(al, tier, luck, weight, why)| {
+            if never.contains(&al.id) || latest.contains(&al.id) {
+                return None;
+            }
+            let apart = artist(al).map_or(usize::MAX, |a| since(&before, &a));
+            let lately = order.contains(&al.id);
+            let step = LOOSENING_ALBUMS
+                .iter()
+                .position(|l| *tier <= l.tier && apart >= l.apart && !(l.all_lately && lately))?;
+            let key = luck * of_artist[&al.artist] / weight;
+            Some((step, *tier, key, *al, why))
+        })
+        .min_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(b.2.total_cmp(&a.2)));
+    let Some((_, _, _, al, why)) = next else {
+        return Ok(Vec::new());
+    };
+    let songs = al.tracks.iter().filter(|t| wanted(&t.uri));
+    Ok(songs
+        .map(|t| Pick {
+            uri: t.uri.clone(),
+            why: why.clone(),
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -566,6 +797,13 @@ mod tests {
                     .any(|w| to.split(' ').any(|v| v == w && v.len() > 2));
                 name != to && shared && theirs(name) && near(&|a, g, _| has(a, g, to))
             }
+            Why::Mood { name, to } => {
+                let moods = Mood::of_genre(name).zip(Mood::of_genre(to));
+                name != to
+                    && moods.is_some_and(|(a, b)| a.like(b) > 0.0)
+                    && theirs(name)
+                    && near(&|a, g, _| has(a, g, to))
+            }
             Why::Artist(name) => name == artist && near(&|a, _, _| a == name),
             Why::Year(y) => *y == year && near(&|_, _, s| s > 0 && s.abs_diff(*y) < 20),
             Why::Liked => taste.rating(&p.uri) == Some(Rating::Like),
@@ -599,7 +837,7 @@ mod tests {
         let mut heard = seeds.clone();
         let mut found = Found::default();
         while heard.len() < 55 {
-            let from = heard.len().saturating_sub(3);
+            let from = heard.len().saturating_sub(ARTIST_APART - 1);
             let ask = Ask {
                 seeds: &seeds,
                 before: &heard[from..],
@@ -609,6 +847,7 @@ mod tests {
                 taste,
                 seed: xorshift(seed + heard.len() as u64),
                 want: 10,
+                played: heard.len() - 5,
             };
             let picks = pick(ready, &lib.index, &ask).expect("a library that is big enough");
             assert_eq!(picks.len(), 10, "{}: a full batch", lib.name);
@@ -632,7 +871,7 @@ mod tests {
                 found.picks += 1;
                 found.repeats += usize::from(heard.contains(&p.uri));
                 found.close += usize::from(
-                    heard[heard.len().saturating_sub(3)..]
+                    heard[heard.len().saturating_sub(7)..]
                         .iter()
                         .any(|h| about(&lib.index, h).0 == artist),
                 );
@@ -698,6 +937,7 @@ mod tests {
             taste,
             seed: 3,
             want: 10,
+            played: 0,
         }
     }
 
@@ -742,6 +982,13 @@ mod tests {
                     to: "House".into(),
                 },
                 "Deep House, close to House",
+            ),
+            (
+                Why::Mood {
+                    name: "Funk".into(),
+                    to: "Disco".into(),
+                },
+                "Funk, a mood like Disco",
             ),
             (Why::Artist("Neu!".into()), "More by Neu!"),
             (Why::Year(1975), "From 1975"),
@@ -945,7 +1192,10 @@ mod tests {
                 .filter(|p| about(&lib.index, &p.uri).1 == "Krautrock")
                 .count();
         }
-        assert_eq!(close, 1000, "the seeds are all Krautrock");
+        assert!(
+            (600..950).contains(&close),
+            "the seeds are all Krautrock, with a little around it: {close}"
+        );
     }
 
     #[test]
@@ -979,6 +1229,214 @@ mod tests {
         };
         let (a, b) = (times(liked), times("A8/X/8.flac").max(1));
         assert!((2 * b..=5 * b).contains(&a), "liked {a}, plain {b}");
+    }
+
+    fn station(lib: &Lib, start: &str, songs: usize) -> Vec<Pick> {
+        let ready = Prepared::new(&lib.index);
+        let (taste, none) = (Taste::default(), HashSet::new());
+        let seeds = [start.to_owned()];
+        let mut heard = seeds.to_vec();
+        let mut all = Vec::new();
+        while all.len() < songs {
+            let picks = pick(
+                &ready,
+                &lib.index,
+                &Ask {
+                    before: &heard[heard.len().saturating_sub(ARTIST_APART - 1)..],
+                    never: &seeds,
+                    lately: &heard,
+                    seed: xorshift(heard.len() as u64),
+                    ..ask(&seeds, &taste, &none)
+                },
+            )
+            .unwrap();
+            heard.extend(picks.iter().map(|p| p.uri.clone()));
+            all.extend(picks);
+        }
+        all
+    }
+
+    #[test]
+    fn a_genre_of_three_artists_does_not_go_round_and_round() {
+        let near = ["Post-Rock", "Psychedelic", "Ambient", "Metal"];
+        let far = ["Ambient", "Gabber", "Drone", "Opera"];
+        for others in [near, far] {
+            let mut songs = Vec::new();
+            for a in 0..3 {
+                for n in 0..30 {
+                    songs.push(one(n, &format!("Kraut {a}"), "K", "Krautrock", 0));
+                }
+            }
+            for (g, genre) in others.iter().enumerate() {
+                for a in 0..5 {
+                    for n in 0..10 {
+                        songs.push(one(n, &format!("Other {g}{a}"), "O", genre, 0));
+                    }
+                }
+            }
+            let picks = station(&small(songs), "Kraut 0/K/0.flac", 30);
+            let mut times: HashMap<&str, usize> = HashMap::new();
+            for p in &picks {
+                *times.entry(p.uri.split('/').next().unwrap()).or_default() += 1;
+            }
+            assert!(times.len() >= 10, "few artists: {times:?}");
+            assert!(times.values().all(|n| *n <= 4), "too often: {times:?}");
+        }
+    }
+
+    #[test]
+    fn a_station_climbs_to_a_peak_and_then_rests() {
+        let mut songs = Vec::new();
+        for genre in ["Ambient", "Downtempo", "Deep House", "House", "Techno"] {
+            for a in 0..20 {
+                for n in 0..10 {
+                    songs.push(one(n, &format!("{genre} {a}"), "X", genre, 0));
+                }
+            }
+        }
+        let lib = small(songs);
+        let ready = Prepared::new(&lib.index);
+        let (taste, none) = (Taste::default(), HashSet::new());
+        let seeds = ["Deep House 0/X/0.flac".to_owned()];
+        let mut energy = [0.0; 12];
+        for seed in 0..200 {
+            let asked = Ask {
+                never: &seeds,
+                seed: xorshift(seed + 1),
+                want: 12,
+                ..ask(&seeds, &taste, &none)
+            };
+            for (at, p) in pick(&ready, &lib.index, &asked).unwrap().iter().enumerate() {
+                let genre = about(&lib.index, &p.uri).1;
+                energy[at] += Mood::of_genre(genre).unwrap().energy / 200.0;
+            }
+        }
+        assert!(energy[5] > energy[0] + 0.1, "no peak: {energy:.2?}");
+        assert!(energy[9] < energy[0] - 0.05, "no rest: {energy:.2?}");
+    }
+
+    fn albums_after(lib: &Lib, start: &str, n: usize, taste: &Taste) -> Vec<Vec<Pick>> {
+        let ready = Prepared::new(&lib.index);
+        let none = HashSet::new();
+        let seeds = [start.to_owned()];
+        let mut heard = vec![lib.index.track(start).unwrap().0.id];
+        let mut before = seeds.to_vec();
+        let mut all = Vec::new();
+        for seed in 0..n {
+            let asked = Ask {
+                before: &before,
+                seed: xorshift(seed as u64 + 1),
+                ..ask(&seeds, taste, &none)
+            };
+            let picks = pick_album(&ready, &lib.index, &asked, &heard).unwrap();
+            before = picks.iter().map(|p| p.uri.clone()).collect();
+            heard.push(lib.index.track(&before[0]).unwrap().0.id);
+            all.push(picks);
+        }
+        all
+    }
+
+    #[test]
+    fn albums_play_whole_in_order_and_change_artist() {
+        let mut songs = Vec::new();
+        for (genre, artists) in [("Krautrock", 6), ("Metal", 6)] {
+            for a in 0..artists {
+                for al in 0..3 {
+                    for n in 1..=6 {
+                        let mut s = one(n, &format!("{genre} {a}"), &format!("A{al}"), genre, 0);
+                        s.track = n as u16;
+                        songs.push(s);
+                    }
+                }
+            }
+        }
+        songs.push(one(1, "Single", "S", "Krautrock", 0));
+        let lib = small(songs);
+        let start = "Krautrock 0/A0/1.flac";
+        let taste = Taste::rated([], ["Krautrock 1/A0/2.flac".to_owned()]);
+        let albums = albums_after(&lib, start, 17, &taste);
+        let mut artists = vec!["Krautrock 0"];
+        let mut seen = HashSet::from(["Krautrock 0/A0"]);
+        for picks in &albums {
+            let (album, _) = picks[0].uri.rsplit_once('/').unwrap();
+            let wanted: Vec<String> = (1..=6)
+                .map(|n| format!("{album}/{n}.flac"))
+                .filter(|u| u != "Krautrock 1/A0/2.flac")
+                .collect();
+            let got: Vec<&String> = picks.iter().map(|p| &p.uri).collect();
+            assert_eq!(got, wanted.iter().collect::<Vec<_>>(), "whole, in order");
+            assert!(album.starts_with("Krautrock"), "the same genre: {album}");
+            assert!(seen.insert(album), "an album twice: {album}");
+            artists.push(album.split('/').next().unwrap());
+        }
+        for w in artists.windows(2) {
+            assert_ne!(w[0], w[1], "the same artist twice in a row");
+        }
+        for w in artists[..12].windows(4) {
+            let n = w.iter().collect::<HashSet<_>>().len();
+            assert_eq!(n, 4, "an artist too soon: {w:?}");
+        }
+        assert_eq!(albums[0][0].why.text(), "Krautrock");
+    }
+
+    #[test]
+    fn one_song_from_an_album_is_not_the_album_heard() {
+        let mut songs = Vec::new();
+        for a in 0..3 {
+            for n in 1..=6 {
+                songs.push(one(n, &format!("A{a}"), "X", "Dub", 0));
+            }
+        }
+        let lib = small(songs);
+        let ready = Prepared::new(&lib.index);
+        let (taste, none) = (Taste::default(), HashSet::new());
+        let seeds = ["A0/X/1.flac".to_owned()];
+        let after = |lately: &[String]| {
+            let from = |seed: u64| Ask {
+                never: &seeds,
+                lately,
+                seed: xorshift(seed + 1),
+                ..ask(&seeds, &taste, &none)
+            };
+            (0..50)
+                .map(|n| pick_album(&ready, &lib.index, &from(n), &[]).unwrap())
+                .map(|p| p[0].uri.split('/').next().unwrap().to_owned())
+                .collect::<HashSet<_>>()
+        };
+        let heard =
+            |n: usize| -> Vec<String> { (1..=n).map(|n| format!("A1/X/{n}.flac")).collect() };
+        assert_eq!(after(&heard(1)).len(), 2, "one song of it was heard");
+        assert_eq!(
+            after(&heard(3)),
+            HashSet::from(["A2".to_owned()]),
+            "half of it"
+        );
+    }
+
+    #[test]
+    fn a_library_without_whole_albums_has_none_to_follow() {
+        let songs = (0..30).map(|a| one(1, &format!("A{a}"), "Single", "Dub", 0));
+        let lib = small(songs.collect());
+        let (taste, none) = (Taste::default(), HashSet::new());
+        let seeds = ["A0/Single/1.flac".to_owned()];
+        let ready = Prepared::new(&lib.index);
+        let got = pick_album(&ready, &lib.index, &ask(&seeds, &taste, &none), &[]);
+        assert_eq!(got, Err(TooFew));
+    }
+
+    #[test]
+    fn a_small_library_plays_an_album_again_but_not_the_last_ones() {
+        let mut songs = Vec::new();
+        for a in 0..4 {
+            for n in 1..=5 {
+                songs.push(one(n, &format!("A{a}"), "X", "Dub", 0));
+            }
+        }
+        let lib = small(songs);
+        let albums = albums_after(&lib, "A0/X/1.flac", 12, &Taste::default());
+        for w in albums.windows(2) {
+            assert_ne!(w[0][0].uri, w[1][0].uri, "the same album again");
+        }
     }
 
     #[test]

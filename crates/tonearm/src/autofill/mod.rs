@@ -1,3 +1,4 @@
+mod mood;
 pub mod pick;
 mod state;
 
@@ -52,7 +53,7 @@ pub struct Config {
 
 enum Msg {
     Touch,
-    Skipped,
+    Skipped(u32),
     Removed(u32),
     Starting,
     Started { ok: bool, rule: bool },
@@ -63,19 +64,26 @@ enum Msg {
 pub struct KeepPlaying {
     tx: Option<mpsc::Sender<Msg>>,
     view: Arc<watch::Sender<View>>,
+    player: Option<engine::Handle>,
 }
 
 impl KeepPlaying {
     pub fn start(cfg: Config) -> Self {
         let on = cfg.settings.get(setting::PLAYBACK_KEEP_PLAYING) == "on";
+        let by_album = by_album(&cfg.settings);
         let first = View {
             on,
             ..View::default()
         };
         let view = Arc::new(watch::channel(first).0);
         let (Some(player), Some(library)) = (cfg.player, cfg.library) else {
-            return Self { tx: None, view };
+            return Self {
+                tx: None,
+                view,
+                player: None,
+            };
         };
+        let heard = Some(player.clone());
         let path = cfg.state_dir.map(|d| d.join(FILE_NAME));
         let mut saved: Saved = path
             .as_deref()
@@ -102,8 +110,10 @@ impl KeepPlaying {
             wait: 0,
             starting: None,
             current: None,
+            skipped: None,
             had_songs: false,
             random: false,
+            by_album,
             touches: 0,
             explained: 0,
             failures: 0,
@@ -116,7 +126,11 @@ impl KeepPlaying {
             few: Weak::new(),
         };
         tokio::spawn(keeper.run(rx));
-        Self { tx: Some(tx), view }
+        Self {
+            tx: Some(tx),
+            view,
+            player: heard,
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<View> {
@@ -134,7 +148,9 @@ impl KeepPlaying {
     }
 
     pub fn skipped(&self) {
-        self.tell(Msg::Skipped);
+        if let Some(id) = self.player.as_ref().and_then(engine::Handle::playing_id) {
+            self.tell(Msg::Skipped(id));
+        }
     }
 
     pub fn removed(&self, id: u32) {
@@ -170,7 +186,6 @@ impl KeepPlaying {
 struct Current {
     id: u32,
     ours: bool,
-    skipped: bool,
     since: Instant,
 }
 
@@ -197,8 +212,10 @@ struct Keeper {
     wait: u32,
     starting: Option<Instant>,
     current: Option<Current>,
+    skipped: Option<u32>,
     had_songs: bool,
     random: bool,
+    by_album: bool,
     touches: u64,
     explained: u64,
     failures: u8,
@@ -247,6 +264,10 @@ impl<'a> Now<'a> {
     fn uris(&self, from: usize) -> impl Iterator<Item = String> + '_ {
         self.q.tracks.iter().skip(from).map(|t| t.uri.clone())
     }
+}
+
+fn by_album(settings: &Settings) -> bool {
+    settings.get(setting::PLAYBACK_KEEP_PLAYING_MODE) == "albums"
 }
 
 fn is_stream(uri: &str) -> bool {
@@ -319,12 +340,10 @@ impl Keeper {
     async fn hear(&mut self, msg: Msg) {
         match msg {
             Msg::Touch => self.touched(),
-            Msg::Skipped => {
-                let Some(last) = self.current.as_mut().filter(|c| !c.skipped) else {
+            Msg::Skipped(id) => {
+                if self.skipped.replace(id) == Some(id) {
                     return;
-                };
-                last.skipped = true;
-                let id = last.id;
+                }
                 let song = self.st.songs.iter().find(|k| k.id == id);
                 let artist = song.and_then(|k| self.artist_of(&k.uri));
                 if let Some(artist) = artist {
@@ -363,6 +382,7 @@ impl Keeper {
         self.restore = None;
         self.explained = self.touches;
         self.current = None;
+        self.skipped = None;
         if let Ok(st) = status(&mut self.player.client().lease().await).await {
             self.wait = st.playlist;
         }
@@ -466,11 +486,13 @@ impl Keeper {
             return;
         }
         let known = self.known.clone();
-        let seen = (self.random, self.touches, self.skipped_disliked);
+        let modes = (self.random, self.by_album);
+        let seen = (self.touches, self.skipped_disliked);
         if self.settle(&now).await {
             if std::mem::take(&mut self.behind) {
                 self.known = known;
-                (self.random, self.touches, self.skipped_disliked) = seen;
+                (self.random, self.by_album) = modes;
+                (self.touches, self.skipped_disliked) = seen;
             }
             return;
         }
@@ -519,6 +541,7 @@ impl Keeper {
             return;
         }
         if let Some(last) = self.current.take() {
+            self.skipped = self.skipped.filter(|id| *id != last.id);
             if last.since.elapsed() >= PLAYED_AT_LEAST {
                 (self.failures, self.explained) = (0, self.touches);
             } else if self.explained < self.touches {
@@ -544,7 +567,6 @@ impl Keeper {
         self.current = Some(Current {
             id: playing.id,
             ours,
-            skipped: false,
             since: Instant::now(),
         });
     }
@@ -559,6 +581,11 @@ impl Keeper {
         let options = &now.p.options;
         let shuffled = options.random && !self.random;
         self.random = options.random;
+        let by_album = by_album(&self.settings);
+        let other_mode = std::mem::replace(&mut self.by_album, by_album) != by_album;
+        if other_mode {
+            self.few = Weak::new();
+        }
         let ours: HashSet<u32> = self.st.songs.iter().map(|k| k.id).collect();
         let first = self
             .st
@@ -584,15 +611,30 @@ impl Keeper {
             || self.st.hold.is_some()
             || looped
             || shuffled
+            || other_mode
             || options.random && last_new.is_some()
         {
             self.drop_ahead(now).await;
             return true;
         }
+        let from = now.first_ahead().saturating_sub(1);
+        let yours: HashSet<&str> = now
+            .q
+            .tracks
+            .iter()
+            .skip(from)
+            .filter(|t| !options.random && !ours.contains(&t.id))
+            .map(|t| t.uri.as_str())
+            .collect();
+        let ahead = self.st.songs.iter().filter(|k| now.is_ahead(k));
+        let (twice, others): (Vec<&Kept>, Vec<&Kept>) =
+            ahead.partition(|k| yours.contains(k.uri.as_str()));
+        let mut lines = deletes(&twice.iter().map(|k| k.id).collect::<Vec<_>>());
         if last_new.is_some_and(|i| i > first) {
-            let end = now.q.tracks.len() - 1;
-            let behind = self.st.songs.iter().filter(|k| now.is_ahead(k));
-            let lines = behind.map(|k| format!("moveid {} {end}", k.id)).collect();
+            let end = now.q.tracks.len() - 1 - twice.len();
+            lines.extend(others.iter().map(|k| format!("moveid {} {end}", k.id)));
+        }
+        if !lines.is_empty() {
             self.edit(lines, now).await;
             return true;
         }
@@ -687,6 +729,15 @@ impl Keeper {
             Some(Hold::ThisQueue) => Some(Quiet::ThisQueue),
             Some(Hold::Automation) => Some(Quiet::Automation),
             None if options.repeat || options.single != Single::Off => Some(Quiet::Repeat),
+            None if now
+                .q
+                .tracks
+                .iter()
+                .skip(from)
+                .any(|t| tonearm_proto::podcasts::is_podcast_uri(&t.uri)) =>
+            {
+                Some(Quiet::Podcast)
+            }
             None if now.q.tracks.iter().skip(from).any(|t| is_stream(&t.uri)) => {
                 Some(Quiet::Stream)
             }
@@ -797,7 +848,9 @@ impl Keeper {
             lately.splice(0..0, now.uris(0).take(ahead_from));
         }
         let before: Vec<String> = if random {
-            current.collect()
+            let from = self.st.offered.len().saturating_sub(pick::ARTIST_APART - 2);
+            let offered = self.st.offered[from..].iter().cloned();
+            offered.chain(current).collect()
         } else {
             let from = now.q.tracks.len().saturating_sub(pick::ARTIST_APART - 1);
             now.uris(from).collect()
@@ -805,6 +858,8 @@ impl Keeper {
         let skips = self.st.skips.iter().filter(|(_, n)| **n >= SKIPS_TO_DROP);
         let dropped: HashSet<String> = skips.map(|(artist, _)| artist.clone()).collect();
         let of = Arc::downgrade(&index);
+        let (played, by_album) = (self.st.played, self.by_album);
+        let heard = self.st.albums.clone();
         let picked = tokio::task::spawn_blocking(move || {
             let ready = ready.unwrap_or_else(|| Arc::new(Prepared::new(&index)));
             let ask = Ask {
@@ -816,8 +871,14 @@ impl Keeper {
                 taste: &taste,
                 seed: crate::util::seed(),
                 want: BATCH.saturating_sub(ahead),
+                played,
             };
-            let picks = pick::pick(&ready, &index, &ask).map(|picks| {
+            let picks = if by_album {
+                pick::pick_album(&ready, &index, &ask, &heard)
+            } else {
+                pick::pick(&ready, &index, &ask)
+            };
+            let picks = picks.map(|picks| {
                 picks
                     .into_iter()
                     .map(|p| Kept {
@@ -851,6 +912,11 @@ impl Keeper {
         for mut song in songs.iter().cloned() {
             let Ok(uri) = quote(&song.uri) else { continue };
             self.st.offer(&song.uri);
+            if self.by_album
+                && let Some((al, _)) = self.library.index().track(&song.uri)
+            {
+                self.st.heard_album(al.id);
+            }
             match lease.command(&format!("addid {uri}")).await {
                 Ok(r) => {
                     if let Some(id) = r.get("Id").and_then(|id| id.parse().ok()) {
@@ -869,6 +935,7 @@ impl Keeper {
             }
         }
         let Ok(mut after) = status(&mut lease).await else {
+            self.st.played += added.len();
             self.st.songs.extend(added);
             return true;
         };
@@ -879,6 +946,7 @@ impl Keeper {
                 .song_id
                 .is_some_and(|id| now.at.contains_key(&id) || ours(&id));
         if still_there {
+            self.st.played += added.len();
             self.st.songs.extend(added);
         } else {
             let ids: Vec<u32> = added.iter().map(|k| k.id).collect();

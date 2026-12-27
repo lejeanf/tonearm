@@ -336,7 +336,8 @@ pub struct WorkStatus {
     pub held: Vec<Blocked>,
 }
 
-pub fn plural(n: u32, one: &str) -> String {
+pub fn plural<N: TryInto<u32>>(n: N, one: &str) -> String {
+    let n = n.try_into().unwrap_or(u32::MAX);
     format!("{} {one}{}", grouped(n), if n == 1 { "" } else { "s" })
 }
 
@@ -444,5 +445,13 @@ mod tests {
         assert_eq!(of("Year").as_deref(), Some("1999"));
         assert_eq!(of("Composer"), None);
         assert_eq!(of("MusicBrainz album id"), None);
+    }
+
+    #[test]
+    fn counts_take_any_integer_and_group_the_thousands() {
+        assert_eq!(plural(1_500_usize, "station"), "1,500 stations");
+        assert_eq!(plural(1_u32, "track"), "1 track");
+        assert_eq!(plural(0_usize, "release"), "0 releases");
+        assert_eq!(plural(u64::MAX, "file"), "4,294,967,295 files");
     }
 }

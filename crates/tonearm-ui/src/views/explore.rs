@@ -1,9 +1,9 @@
-use crate::live::plural;
 use crate::ui::Seg;
 use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{LabelDetail, LabelHit, LabelReleases, LinkedArtist, Projects};
+use tonearm_proto::tidy::plural;
 
 use super::lidarr::lidarr_words;
 use super::requests::{AlbumRow, Section};

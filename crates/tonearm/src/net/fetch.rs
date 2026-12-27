@@ -134,6 +134,8 @@ impl Fetched {
     }
 }
 
+const OPEN_STEP: Duration = Duration::from_secs(60);
+
 pub struct Fetcher {
     connect_to: Option<SocketAddr>,
     next_slot: Mutex<HashMap<String, Instant>>,
@@ -247,8 +249,20 @@ impl Fetcher {
         max: u64,
         progress: impl FnMut(u64, Option<u64>),
     ) -> Result<u64, String> {
-        const STEP: Duration = Duration::from_secs(60);
+        let (_, body) = self.open(url, None).await?;
+        body.copy_to(out, max, OPEN_STEP, progress).await
+    }
+
+    pub async fn open(
+        &self,
+        url: &str,
+        range: Option<&str>,
+    ) -> Result<(crate::net::http::Head, crate::net::http::Body), String> {
         let mut url = url.trim().to_owned();
+        let mut headers = vec![("Accept", "*/*")];
+        if let Some(range) = range {
+            headers.push(("Range", range));
+        }
         for _ in 0..=5 {
             let target = ssrf::check_url(&url, true)?;
             if !target.https && self.connect_to.is_none() {
@@ -257,18 +271,14 @@ impl Fetcher {
             self.host_allowed(&target)?;
             let addr = self.resolve(&target.host, target.port(), false).await?;
             let (head, body) = tokio::time::timeout(
-                STEP,
-                crate::net::http::get(
-                    addr,
-                    &target,
-                    crate::net::http::Version::Http11,
-                    &[("Accept", "*/*")],
-                ),
+                OPEN_STEP,
+                crate::net::http::get(addr, &target, crate::net::http::Version::Http11, &headers),
             )
             .await
             .map_err(|_| TOO_LONG.to_owned())??;
             match head.status {
-                200 => return body.copy_to(out, max, STEP, progress).await,
+                200 => return Ok((head, body)),
+                206 if range.is_some() => return Ok((head, body)),
                 301 | 302 | 303 | 307 | 308 => {
                     url = join_url(&url, head.get("location").unwrap_or_default())?;
                 }
@@ -854,6 +864,22 @@ mod tests {
         f.pace("coverartarchive.org", Duration::from_secs(1)).await;
         f.pace("musicbrainz.org", Duration::from_secs(1)).await;
         assert_eq!(t0.elapsed(), Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn an_opened_stream_is_checked_like_a_download() {
+        let f = Fetcher::new(None);
+        for (url, why) in [
+            (
+                "http://example.invalid/x",
+                "only https addresses are downloaded",
+            ),
+            ("https://127.0.0.1/x", "local network addresses are refused"),
+            ("https://localhost/x", "local network addresses are refused"),
+        ] {
+            let got = f.open(url, Some("bytes=5-")).await.map(|_| ());
+            assert_eq!(got, Err(why.to_owned()), "{url}");
+        }
     }
 
     #[tokio::test]

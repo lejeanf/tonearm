@@ -243,10 +243,6 @@ pub fn fmt_ms(ms: u32) -> String {
     }
 }
 
-pub fn plural(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
-}
-
 pub fn fmt_audio(a: &str) -> Option<String> {
     let mut it = a.split(':');
     let rate: u32 = it.next()?.parse().ok()?;
@@ -430,8 +426,6 @@ mod tests {
         assert_eq!(fmt_ms(0), "0:00");
         assert_eq!(fmt_ms(187_900), "3:07");
         assert_eq!(fmt_ms(3_723_000), "1:02:03");
-        assert_eq!(plural(1, "track"), "1 track");
-        assert_eq!(plural(0, "release"), "0 releases");
         assert_eq!(percent(50_000, Some(200_000)), 25);
         assert_eq!(percent(500_000, Some(200_000)), 100);
         assert_eq!(percent(5, None), 0);

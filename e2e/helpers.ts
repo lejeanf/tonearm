@@ -57,6 +57,9 @@ export async function gotoReady(page: Page, url: string) {
   await ready(page);
 }
 
+export const logged = (page: Page, text: string) =>
+  page.getByRole("main").getByRole("listitem").filter({ hasText: text }).first();
+
 export const libraryIn = (page: Page) =>
   page.waitForFunction(() => performance.getEntriesByName("ta:library").length > 0, null, { timeout: 30_000 });
 

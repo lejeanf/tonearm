@@ -6,7 +6,8 @@ use tonearm_proto::tidy::{
     Blocked, LidarrNaming, NamePlan, Rename, RenameAlbum, files_to_rename, grouped,
 };
 
-use super::tidy::{Ask, Writes, plural};
+use super::confirm::Ask;
+use super::tidy::{Writes, plural};
 use crate::http;
 use crate::ui::{Ic, store};
 

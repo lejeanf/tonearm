@@ -22,6 +22,7 @@ pub enum Quiet {
     Automation,
     Repeat,
     Stream,
+    Podcast,
     Away,
     RoomOff,
     FewSongs,

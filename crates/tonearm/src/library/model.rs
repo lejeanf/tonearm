@@ -12,7 +12,9 @@ pub const OWN_PREFIX: &str = ".tonearm-";
 
 pub fn is_own(rel: &str) -> bool {
     let top = rel.split('/').next().unwrap_or(rel);
-    top.starts_with(OWN_PREFIX) || top == crate::trash::TRASH_DIR
+    top.starts_with(OWN_PREFIX)
+        || top == crate::trash::TRASH_DIR
+        || top == tonearm_proto::podcasts::PODCASTS_DIR
 }
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -709,6 +711,7 @@ mod tests {
             crate::duplicates::ASIDE_DIR,
             crate::trash::TRASH_DIR,
             crate::trash::OLD_DIR,
+            tonearm_proto::podcasts::PODCASTS_DIR,
         ] {
             assert!(
                 is_own(dir) && is_own(&format!("{dir}/1/A/01.flac")),
@@ -719,6 +722,8 @@ mod tests {
             "_Tonearm_Trash 2/a.flac",
             "A/_Tonearm_Trash/a.flac",
             "Tonearm/a.flac",
+            "Podcasts2/a.flac",
+            "Band/Podcasts/a.flac",
         ] {
             assert!(!is_own(mine), "{mine}");
         }

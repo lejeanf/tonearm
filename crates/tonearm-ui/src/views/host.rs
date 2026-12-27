@@ -1,6 +1,3 @@
-//! The music folder (Settings > Library) and the audio output (Settings > Playback): asked of
-//! the server, applied by its root helper, then watched until it answers.
-
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::host::{
@@ -12,11 +9,10 @@ use super::settings::Group;
 use crate::http;
 use crate::ui::{Choice, Info, store};
 
-/// Two minutes: the helper restarts the services, so the server is away for a while.
 const POLLS: u32 = 240;
 const POLL_MS: i32 = 500;
 
-async fn pause() {
+pub(super) async fn pause() {
     let promise = js_sys::Promise::new(&mut |resolve, _| {
         if let Some(w) = web_sys::window() {
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, POLL_MS);
@@ -25,7 +21,6 @@ async fn pause() {
     let _ = JsFuture::from(promise).await;
 }
 
-/// Posts, then waits for the job to finish; the server not answering meanwhile is expected.
 async fn run<B: serde::Serialize>(url: &str, body: &B) -> Result<(Job, HostInfo), String> {
     let accepted: Accepted = http::post_for(url, body).await?;
     for _ in 0..POLLS {
@@ -105,7 +100,6 @@ fn Answer(
     }
 }
 
-/// The rows of the "Music folder" group.
 #[component]
 pub fn MusicFolder() -> impl IntoView {
     let st = store();

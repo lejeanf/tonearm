@@ -14,6 +14,7 @@ use crate::route::{Route, Section};
 #[derive(Clone, Copy)]
 pub enum Screen {
     RadiosTab(RwSignal<Route>),
+    PodcastsTab,
     MusicTab(RwSignal<Route>),
     Artist(u32),
     Album(u32),
@@ -46,6 +47,7 @@ pub enum Screen {
 #[derive(Clone, Copy)]
 enum Chunk {
     Radios,
+    Podcasts,
     Music,
     Pages,
     Settings,
@@ -62,10 +64,11 @@ enum Chunk {
 
 const CHUNKS: usize = Chunk::Automations as usize + 1;
 
-const TABS: [Chunk; 5] = [
+const TABS: [Chunk; 6] = [
     Chunk::Player,
     Chunk::Pages,
     Chunk::Radios,
+    Chunk::Podcasts,
     Chunk::Music,
     Chunk::Settings,
 ];
@@ -96,6 +99,7 @@ impl Screen {
     fn chunk(self) -> Chunk {
         match self {
             Screen::RadiosTab(_) => Chunk::Radios,
+            Screen::PodcastsTab => Chunk::Podcasts,
             Screen::MusicTab(_) | Screen::Playlist(_) => Chunk::Music,
             Screen::Artist(_) | Screen::Album(_) => Chunk::Pages,
             Screen::SettingsTab => Chunk::Settings,
@@ -122,6 +126,7 @@ impl Screen {
 fn chunk_of(route: Route) -> Chunk {
     match route {
         Route::Radios | Route::RadiosDiscover => Chunk::Radios,
+        Route::Podcasts => Chunk::Podcasts,
         Route::Artists | Route::Playlists | Route::Requests | Route::Playlist(_) => Chunk::Music,
         Route::Artist(_) | Route::Album(_) => Chunk::Pages,
         Route::Settings => Chunk::Settings,
@@ -153,6 +158,15 @@ fn radios(screen: Screen) -> AnyView {
         }
         _ => ().into_any(),
     }
+}
+
+#[wasm_split(podcasts, fallible)]
+fn load_podcasts() -> Loaded {
+    Ok(podcasts)
+}
+
+fn podcasts(_: Screen) -> AnyView {
+    view! { <crate::views::podcasts::Podcasts/> }.into_any()
 }
 
 #[wasm_split(music, fallible)]
@@ -321,6 +335,7 @@ fn automations(screen: Screen) -> AnyView {
 async fn load(chunk: Chunk) -> Option<Render> {
     let render = match chunk {
         Chunk::Radios => load_radios().await,
+        Chunk::Podcasts => load_podcasts().await,
         Chunk::Music => load_music().await,
         Chunk::Pages => load_pages().await,
         Chunk::Settings => load_settings().await,
@@ -413,7 +428,8 @@ mod tests {
 
     fn after(chunk: Chunk) -> Option<Chunk> {
         Some(match chunk {
-            Chunk::Radios => Chunk::Music,
+            Chunk::Radios => Chunk::Podcasts,
+            Chunk::Podcasts => Chunk::Music,
             Chunk::Music => Chunk::Pages,
             Chunk::Pages => Chunk::Settings,
             Chunk::Settings => Chunk::Player,

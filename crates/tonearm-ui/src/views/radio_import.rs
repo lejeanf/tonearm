@@ -1,6 +1,7 @@
 use crate::ui::failed;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use tonearm_proto::tidy::plural;
 use tonearm_proto::{ImportCommit, ImportPreview, ImportProblem, ImportResult, StationDraft};
 
 use web_sys::{File, HtmlInputElement};
@@ -86,14 +87,6 @@ fn kind(format: &str) -> &'static str {
     }
 }
 
-fn plural(n: usize) -> String {
-    if n == 1 {
-        "1 station".to_owned()
-    } else {
-        format!("{n} stations")
-    }
-}
-
 #[component]
 pub fn RadioImport() -> impl IntoView {
     let st = store();
@@ -164,7 +157,7 @@ pub fn RadioImport() -> impl IntoView {
             match result {
                 Ok(r) => {
                     open.set(false);
-                    let mut msg = format!("{} imported", plural(r.added as usize));
+                    let mut msg = format!("{} imported", plural(r.added, "station"));
                     if r.skipped > 0 {
                         msg.push_str(&format!(", {} already there", r.skipped));
                     }
@@ -244,7 +237,7 @@ pub fn RadioImport() -> impl IntoView {
                             .map(|f| {
                                 let n = f.entries.len();
                                 view! {
-                                    <h3 class="gh">{f.file.clone()} " \u{b7} " {kind(&f.format)} " \u{b7} " {plural(n)}</h3>
+                                    <h3 class="gh">{f.file.clone()} " \u{b7} " {kind(&f.format)} " \u{b7} " {plural(n, "station")}</h3>
                                     <ul class="group plain">
                                         {f
                                             .entries
@@ -301,7 +294,7 @@ pub fn RadioImport() -> impl IntoView {
                         >
                             {move || {
                                 let n = ticked();
-                                if n == 0 { "Nothing to import".to_owned() } else { format!("Import {}", plural(n)) }
+                                if n == 0 { "Nothing to import".to_owned() } else { format!("Import {}", plural(n, "station")) }
                             }}
                         </button>
                         <button class="btn ghost" type="button" on:click=move |_| open.set(false)>
@@ -356,8 +349,6 @@ mod tests {
 
     #[test]
     fn counts_and_meta_read_well() {
-        assert_eq!(plural(1), "1 station");
-        assert_eq!(plural(13), "13 stations");
         assert_eq!(kind("mympd"), "myMPD favourites");
         assert_eq!(kind("pls"), "PLS playlist");
         let mut s = draft("x");

@@ -66,8 +66,15 @@ pub struct WebConfig {
     #[doc(hidden)]
     pub lidarr_turn_limits: Option<crate::lidarr::TurnLimits>,
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
+    pub list_dir: Option<std::path::PathBuf>,
+    pub list_settle: Duration,
     #[doc(hidden)]
     pub discover_connect_to: Option<SocketAddr>,
+    pub podcasts_base: Option<String>,
+    #[doc(hidden)]
+    pub podcast_stream_base: Option<String>,
+    #[doc(hidden)]
+    pub podcast_stream_key: Option<String>,
     #[doc(hidden)]
     pub listenbrainz_url: Option<String>,
     pub settings: Arc<Settings>,
@@ -114,7 +121,12 @@ impl Default for WebConfig {
             lidarr_arrival_wait: None,
             lidarr_turn_limits: None,
             lidarr_import: None,
+            list_dir: None,
+            list_settle: crate::library::list::SETTLE,
             discover_connect_to: None,
+            podcasts_base: None,
+            podcast_stream_base: None,
+            podcast_stream_key: None,
             listenbrainz_url: None,
             settings: Settings::in_memory(Values::new()),
             updater: None,
@@ -141,10 +153,15 @@ impl WebConfig {
             state_dir: Some(cfg.storage.state_dir.clone()),
             mixer_socket: cfg.mpd.mixer_socket.clone(),
             directory_url: cfg.radio.directory_url.trim().to_owned(),
+            podcasts_base: Some(cfg.podcasts.directory_url.trim().to_owned())
+                .filter(|u| !u.is_empty()),
+            podcast_stream_base: None,
+            podcast_stream_key: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
             musicbrainz_mirror: cfg.library.musicbrainz_url.trim().to_owned(),
             lidarr_import: cfg.lidarr.import(),
+            list_dir: cfg.library.list_folder(),
             settings,
             ..Self::default()
         })
@@ -167,6 +184,7 @@ pub(super) struct AppState {
     pub(super) directory: Arc<crate::radio::directory::Directory>,
     pub(super) room: Room,
     pub(super) covers: Arc<crate::covers::Covers>,
+    pub(super) podcasts: Arc<crate::podcasts::Podcasts>,
     pub(super) automations: crate::automation::Automations,
     pub(super) lidarr: crate::lidarr::Lidarr,
     pub(super) waveforms: Arc<crate::waveform::Waveforms>,
@@ -176,6 +194,7 @@ pub(super) struct AppState {
     pub(super) ratings: Arc<crate::ratings::Ratings>,
     pub(super) trash: Arc<crate::trash::Trash>,
     pub(super) host: Arc<crate::host::Host>,
+    pub(super) library_list: crate::library::list::LibraryList,
     pub(super) headphones: crate::headphones::Headphones,
     pub(super) keep_playing: crate::autofill::KeepPlaying,
 }
@@ -254,6 +273,18 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         secrets: cfg.secrets.clone(),
         activity: cfg.player.clone(),
     });
+    let podcasts = Arc::new(crate::podcasts::Podcasts::new(
+        fetcher.clone(),
+        cfg.state_dir.as_deref(),
+        cfg.secrets.clone(),
+        cfg.podcasts_base.as_deref(),
+        cfg.music_root.clone(),
+        cfg.player.clone(),
+    ));
+    if let Some(base) = cfg.podcast_stream_base.clone() {
+        podcasts.set_stream(base, cfg.podcast_stream_key.clone());
+    }
+    podcasts.watch();
     let clock = cfg.automation_clock.clone().map_or_else(
         || std::sync::Arc::new(crate::automation::SystemClock::new()) as _,
         |c| c.0,
@@ -368,8 +399,19 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         duplicates: duplicates.clone(),
         library: cfg.library.clone(),
     });
+    let library_list = crate::library::list::LibraryList::start(crate::library::list::Config {
+        places: crate::library::list::Places {
+            state: cfg.state_dir.clone(),
+            folder: cfg.list_dir.clone(),
+            music_root: cfg.music_root.clone(),
+        },
+        library: cfg.library.clone(),
+        player: cfg.player.clone(),
+        settle: cfg.list_settle,
+    });
     AppState {
         fixes,
+        library_list,
         headphones,
         keep_playing,
         host,
@@ -379,6 +421,7 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         room,
         automations,
         covers,
+        podcasts,
         lidarr,
         waveforms,
         tidy,
@@ -448,12 +491,14 @@ fn routes(state: AppState) -> Router {
             get(super::library_api::artist_pictures),
         )
         .merge(super::covers_api::routes(&state))
+        .merge(super::podcast_api::routes(&state))
         .merge(super::lidarr_api::routes(&state))
         .merge(super::tidy_api::routes(&state))
         .merge(super::duplicates_api::routes(&state))
         .merge(super::ratings_api::routes())
         .merge(super::trash_api::routes(&state))
         .merge(super::host_api::routes(&state))
+        .merge(super::list_api::routes(&state))
         .fallback(get(static_handler))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -468,7 +513,7 @@ fn routes(state: AppState) -> Router {
 
 pub async fn serve(
     listener: tokio::net::TcpListener,
-    cfg: WebConfig,
+    mut cfg: WebConfig,
     assets: &'static AssetSet,
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
@@ -476,6 +521,11 @@ pub async fn serve(
         hosts = %accepted_hosts(&cfg),
         "answering for these host names (others get 421; add yours to [web] allowed_hosts)"
     );
+    if cfg.podcast_stream_base.is_none()
+        && let Ok(at) = listener.local_addr()
+    {
+        cfg.podcast_stream_base = crate::podcasts::stream::base_for(at);
+    }
     let app = router(cfg, assets);
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));

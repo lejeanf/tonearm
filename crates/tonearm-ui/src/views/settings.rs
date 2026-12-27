@@ -89,6 +89,7 @@ pub fn SectionPage(section: Section) -> impl IntoView {
         Section::Requests => view! { <super::lidarr::LidarrSettings/> }.into_any(),
         Section::CoverSources => view! { <CoverSources/> }.into_any(),
         Section::Radios => view! { <RadiosPage/> }.into_any(),
+        Section::Podcasts => view! { <PodcastsPage/> }.into_any(),
         Section::Activity => view! { <Activity/> }.into_any(),
         Section::Updates => view! { <super::updates::Updates/> }.into_any(),
         Section::About => view! { <About/> }.into_any(),
@@ -103,6 +104,7 @@ fn Playback() -> impl IntoView {
     let replaygain = bound_choice(conn, setting::PLAYBACK_REPLAYGAIN, &setting::REPLAYGAINS, 0);
     let gapless = bound_switch(conn, setting::PLAYBACK_GAPLESS);
     let keep = super::keep_playing::keep_switch(conn);
+    let mode = super::keep_playing::keep_mode(conn);
     view! {
         <Group title="Playback">
             <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=crossfade/>
@@ -113,6 +115,7 @@ fn Playback() -> impl IntoView {
                 on=keep
                 hint="When your queue ends, songs from your library follow. Automations that wait for the music to stop run later"
             />
+            <Choice label="Keep playing with" options=super::keep_playing::MODES value=mode/>
             <HeadphonesSwitch/>
         </Group>
         <super::host::AudioOutput/>
@@ -206,6 +209,7 @@ fn LibraryPage() -> impl IntoView {
             <Info label="Missing covers" value=Signal::derive(move || conn.cover_counts.get().missing.to_string())/>
             <Info label="Low-res covers" value=Signal::derive(move || conn.cover_counts.get().low_res.to_string())/>
         </Group>
+        <super::library_list::LibraryList/>
         <Group title="Trash">
             <a class="row" href=Route::Trash.href()>
                 <span class="rt">"Trash"<small>"Removed albums and copies set aside, until you empty it"</small></span>
@@ -301,6 +305,18 @@ fn CoverSources() -> impl IntoView {
         </Group>
         <Group title="Optional sources">
             <super::covers::CoverKeys/>
+        </Group>
+    }
+}
+
+#[component]
+fn PodcastsPage() -> impl IntoView {
+    view! {
+        <Group title="Podcast Index">
+            <p class="note">
+                "Podcast search uses the Podcast Index directory. Get a free key and secret at api.podcastindex.org, then add them here. Tonearm sends only your search words, signed with the key, and keeps the key on the server."
+            </p>
+            <super::podcast_keys::PodcastKeys/>
         </Group>
     }
 }

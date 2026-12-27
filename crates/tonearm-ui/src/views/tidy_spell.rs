@@ -4,9 +4,10 @@ use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::tidy::SpellingGroup;
 
-use super::tidy::{Writes, bump, plural};
+use super::tidy::{Writes, plural};
 use super::walk::{self, Steps, WalkKey, walk_keys};
 use crate::http;
+use crate::ui::bump;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Done {

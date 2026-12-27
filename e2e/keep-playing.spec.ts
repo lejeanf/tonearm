@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
+import { expectNoSeriousAxe, gotoReady, ready, useServer } from "./helpers";
 
 const target = useServer({ library: "genres" }, { needs: "player" });
 
@@ -64,6 +64,37 @@ test("the switch on the queue page and the one in Settings are the same", async 
   await expect(suggested(page)).toHaveCount(10);
 });
 
+test("the switch turned back before the server answers keeps the last tap", async ({ page }) => {
+  const held: (string | Buffer)[] = [];
+  let holding = false;
+  let release = () => {};
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((m) => (holding ? held.push(m) : socket.send(m)));
+    release = () => {
+      holding = false;
+      for (const m of held.splice(0)) socket.send(m);
+    };
+  });
+  await page.reload();
+  await ready(page);
+  const sw = page.getByRole("switch", { name: /^Keep playing/ });
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+
+  holding = true;
+  await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  await sw.click();
+  await expect.poll(() => held.filter((m) => JSON.parse(String(m)).type === "keep_playing").length).toBeGreaterThan(0);
+  release();
+
+  const other = await page.context().newPage();
+  await open(other, "#/queue");
+  await expect(other.getByRole("switch", { name: "Keep playing" })).toHaveAttribute("aria-checked", "true");
+  await other.close();
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+});
+
 test("a suggestion can be removed and moved", async ({ page }) => {
   await open(page, "#/queue");
   const list = suggested(page);
@@ -76,4 +107,21 @@ test("a suggestion can be removed and moved", async ({ page }) => {
   await list.nth(0).getByRole("button", { name: /^Remove / }).click();
   await expect(list).toHaveCount(9);
   await expect(list.getByText(second!, { exact: true })).toHaveCount(0);
+});
+
+test("albums or a radio mix, chosen on the queue page or in Settings", async ({ page }) => {
+  await open(page, "#/queue");
+  await expect(suggested(page).first()).toBeVisible();
+  const mode = page.getByRole("group", { name: "Keep playing with" });
+  await expect(mode.getByRole("button", { name: "Radio mix" })).toHaveAttribute("aria-pressed", "true");
+  await mode.getByRole("button", { name: "Albums" }).click();
+  const albums = suggested(page).locator(".rt small");
+  await expect(suggested(page)).toHaveCount(5);
+  expect(new Set(await albums.allTextContents()).size).toBe(1);
+  await expectNoSeriousAxe(page);
+  await page.goto(`${target.url}/#/settings/playback`);
+  await expect(mode.getByRole("button", { name: "Albums" })).toHaveAttribute("aria-pressed", "true");
+  await mode.getByRole("button", { name: "Radio mix" }).click();
+  await page.goto(`${target.url}/#/queue`);
+  await expect(suggested(page)).toHaveCount(10);
 });

@@ -1,8 +1,9 @@
 use leptos::prelude::*;
 use tonearm_proto::keep_playing::Quiet;
-use tonearm_proto::{Command, KeepAct, KeepPlaying};
+use tonearm_proto::{Command, KeepAct, KeepPlaying, setting};
 
-use crate::ui::{Switch, store};
+use super::updates::bound_choice;
+use crate::ui::{Answer, Seg, Switch, echoed, store};
 use crate::ws::Conn;
 
 fn act(conn: Conn, act: KeepAct) {
@@ -13,34 +14,34 @@ fn act(conn: Conn, act: KeepAct) {
     });
 }
 
-fn act_with_undo(conn: Conn, which: KeepAct, said: &'static str, failed: impl FnOnce() + 'static) {
-    conn.send(Command::KeepPlaying { act: which }, move |r| match r {
-        Ok(()) => store().say_undo(said, Callback::new(move |()| act(conn, KeepAct::Undo))),
-        Err(e) => {
-            store().tell(&e);
-            failed();
+fn act_with_undo(conn: Conn, which: KeepAct, said: &'static str, done: Answer) {
+    conn.send(Command::KeepPlaying { act: which }, move |r| {
+        if r.is_ok() {
+            store().say_undo(said, Callback::new(move |()| act(conn, KeepAct::Undo)));
         }
+        done(r);
     });
 }
 
 pub(super) fn keep_switch(conn: Conn) -> RwSignal<bool> {
     let server = Memo::new(move |_| conn.keep.with(|k| k.on));
-    let on = RwSignal::new(server.get_untracked());
-    let failed = move || {
-        on.try_set(!on.get_untracked());
-    };
-    Effect::new(move |_| on.set(server.get()));
-    Effect::new(move |_| match (on.get(), server.get_untracked()) {
-        (true, false) => conn.send(Command::KeepPlaying { act: KeepAct::On }, move |r| {
-            if let Err(e) = r {
-                store().tell(&e);
-                failed();
-            }
-        }),
-        (false, true) => act_with_undo(conn, KeepAct::Off, "Keep playing is off", failed),
-        _ => {}
-    });
-    on
+    echoed(server, move |on, done| {
+        if on {
+            conn.send(Command::KeepPlaying { act: KeepAct::On }, done);
+        } else {
+            act_with_undo(conn, KeepAct::Off, "Keep playing is off", done);
+        }
+    })
+}
+
+pub(super) const MODES: &[&str] = &["Radio mix", "Albums"];
+
+pub(super) fn keep_mode(conn: Conn) -> RwSignal<usize> {
+    let (key, values) = (
+        setting::PLAYBACK_KEEP_PLAYING_MODE,
+        &setting::KEEP_PLAYING_MODES,
+    );
+    bound_choice(conn, key, values, 0)
 }
 
 fn status(k: &KeepPlaying, listed: bool) -> &'static str {
@@ -50,6 +51,7 @@ fn status(k: &KeepPlaying, listed: bool) -> &'static str {
         Some(Quiet::Automation) => "An automation started this queue, so the music stops with it.",
         Some(Quiet::Repeat) => "Nothing is added while repeat is on.",
         Some(Quiet::Stream) => "Nothing is added after a radio station.",
+        Some(Quiet::Podcast) => "Nothing is added after a podcast.",
         Some(Quiet::Away) => "Nothing is added: Tonearm was not used for 3 hours.",
         Some(Quiet::RoomOff) => "Nothing is added while the monitors and headphones are off.",
         Some(Quiet::FewSongs) => "Nothing is added: too few songs in the library fit.",
@@ -63,6 +65,7 @@ fn status(k: &KeepPlaying, listed: bool) -> &'static str {
 pub(super) fn KeepHead(#[prop(into)] listed: Signal<bool>) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let on = keep_switch(conn);
+    let mode = keep_mode(conn);
     let held = Memo::new(move |_| {
         conn.keep
             .with(|k| k.on && matches!(k.quiet, Some(Quiet::ThisQueue | Quiet::Automation)))
@@ -83,7 +86,14 @@ pub(super) fn KeepHead(#[prop(into)] listed: Signal<bool>) -> impl IntoView {
                         <button
                             class="btn ghost sm"
                             type="button"
-                            on:click=move |_| act_with_undo(conn, KeepAct::NotThisTime, "The music stops after your queue", || {})
+                            on:click=move |_| {
+                                let told = Box::new(|r: Result<(), String>| {
+                                    if let Err(e) = r {
+                                        store().tell(&e);
+                                    }
+                                });
+                                act_with_undo(conn, KeepAct::NotThisTime, "The music stops after your queue", told);
+                            }
                         >
                             "Not this time"
                         </button>
@@ -94,6 +104,9 @@ pub(super) fn KeepHead(#[prop(into)] listed: Signal<bool>) -> impl IntoView {
                 }
             }}
             <Switch on=on label="Keep playing"/>
+        </div>
+        <div class="kp-mode" hidden=move || !on.get()>
+            <Seg label="Keep playing with" options=MODES value=mode/>
         </div>
         <p class="kp-say muted">{move || conn.keep.with(|k| status(k, listed.get()))}</p>
     }
@@ -123,6 +136,7 @@ mod tests {
             Quiet::Automation,
             Quiet::Repeat,
             Quiet::Stream,
+            Quiet::Podcast,
             Quiet::Away,
             Quiet::RoomOff,
             Quiet::FewSongs,

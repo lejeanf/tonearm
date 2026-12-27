@@ -30,6 +30,13 @@ async function open(page: Page) {
 const versions = (page: Page) => page.locator("li.ver .vn");
 const settingsRow = (page: Page) => page.getByRole("button", { name: /Update settings/ });
 
+async function expectSaved(page: Page, summary: string) {
+  const other = await page.context().newPage();
+  await open(other);
+  await expect(settingsRow(other)).toContainText(summary);
+  await other.close();
+}
+
 test("the schedule is collapsed, and saved on the server", async ({ page }) => {
   await open(page);
   await expect(page.getByRole("switch")).toHaveCount(0);
@@ -59,6 +66,42 @@ test("the schedule is collapsed, and saved on the server", async ({ page }) => {
   await expect(page.getByRole("switch", { name: /Install updates automatically/ })).toBeDisabled();
   await page.getByRole("switch", { name: /Check for updates automatically/ }).click();
   await expect(page.getByRole("switch", { name: /Check for updates automatically/ })).toHaveAttribute("aria-checked", "true");
+});
+
+test("a setting changed back before the server answers keeps the last tap", async ({ page }) => {
+  const held: (string | Buffer)[] = [];
+  let holding = false;
+  let release = () => {};
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((m) => (holding ? held.push(m) : socket.send(m)));
+    release = () => {
+      holding = false;
+      for (const m of held.splice(0)) socket.send(m);
+    };
+  });
+  const settingsSeen = () => held.filter((m) => JSON.parse(String(m)).type === "settings").length;
+  await open(page);
+  await settingsRow(page).click();
+  const check = page.getByRole("switch", { name: /Check for updates automatically/ });
+  const weekly = page.getByRole("button", { name: "Weekly", exact: true });
+  const often = page.getByRole("button", { name: "6 h", exact: true });
+  await expect(check).toHaveAttribute("aria-checked", "true");
+  await weekly.click();
+  await expectSaved(page, "Weekly · manual install");
+
+  holding = true;
+  await often.click();
+  await weekly.click();
+  await check.click();
+  await expect(check).toHaveAttribute("aria-checked", "false");
+  await check.click();
+  await expect.poll(settingsSeen).toBeGreaterThan(0);
+  release();
+
+  await expectSaved(page, "Weekly · manual install");
+  await expect(check).toHaveAttribute("aria-checked", "true");
+  await expect(weekly).toHaveAttribute("aria-pressed", "true");
 });
 
 test("check now lists the releases, and the chip shows pre-releases", async ({ page }) => {

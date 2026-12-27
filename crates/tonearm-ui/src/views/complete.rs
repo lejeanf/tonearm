@@ -1,8 +1,8 @@
-use crate::live::plural;
 use crate::ui::{failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{AlbumHit, Completion, MatchedBy, Presence, ReleaseTrack, RequestBody};
+use tonearm_proto::tidy::plural;
 
 use super::lidarr::lidarr_words;
 use super::requests::{effective, kind_text, requesting};

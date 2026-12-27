@@ -8,6 +8,72 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Keep playing has two modes**, chosen on the queue page or in **Settings > Playback**.
+  **Radio mix** goes from artist to artist through your genre and moods close to it, and the energy
+  builds, peaks and rests like a radio show. **Albums** plays a whole album in order, then another
+  one of a similar genre, mood or time, by another artist.
+- **Podcasts tab.** Search shows in the Podcast Index directory (free key and secret in
+  **Settings > Advanced > Podcasts**) and subscribe to them. Your subscriptions are searched first.
+  Open a show to download episodes, play them, resume where you stopped and skip 15 or 30 seconds.
+  The `Podcasts` folder stays out of the music library, and nothing is added after a podcast.
+  The **Episodes** switch lists every show's episodes, filtered by category, language, length, age,
+  explicit, downloaded and unplayed, and grouped as Continue listening, New since you last listened,
+  By topic, By length, By network or host, or Because you listen to….
+  The tab loads on demand; the first load gains only its button and the player's skip buttons.
+- **Podcast Discover.** A **Discover** switch lists trending and new shows from the Podcast Index, by
+  category and language, and subscribing opens the show. Without a key, or without subscriptions, the
+  tab explains how to get a key and where to enter it.
+- **Stream an episode.** **Play** starts a podcast episode without downloading it. Position, played
+  marks and the skip buttons work as for downloads; the episode address stays on the server, which
+  fetches it through its public-address checks and hands the player a loopback-only address.
+- **Library list.** Tonearm keeps a list of every album (artist, album, year, MusicBrainz ids,
+  folder), enough to request the library again if the music disk is lost. With `[library]
+  list_dir` set to a folder on a backup share, it saves a dated file there each time the library
+  changes and keeps the earlier ones (the 90 newest). An empty library or a missing music folder never replaces
+  a list; a library that lost more than a fifth of its albums is saved with a warning in Activity.
+  **Settings > Library** shows where the list is and when it was last saved, with **Save now**.
+
+### Fixed
+
+- **Keep playing no longer goes round between a few artists.** When only a few artists shared your
+  genre, it repeated them every other song. It now widens to similar moods first, leaves up to 11
+  songs before an artist comes back, and an artist with many albums no longer crowds out the others.
+- **A podcast series plays in order and stops at its end**, also when shuffle or repeat was on:
+  playing an episode turns them off.
+- **Fix albums no longer runs the server out of memory.** On a music folder that is a network
+  share, the files being rewritten filled the service's 256 MiB and the system ended it:
+  the server came back after a few seconds and nothing was fixed. What is written is now sent
+  to the disk every 8 MiB and released, in tag writes, in the checks after them and in moves
+  to the trash across disks. The stored MusicBrainz answers take about a tenth of the memory
+  they did, and fixing a few albums no longer copies all of them.
+- **A server that stopped without warning says so.** After such a stop, Activity shows a
+  warning at the next start that points to the system journal.
+- **A file the tag library fails on costs that file, not the server.** The write is reported
+  as interrupted and the job goes on.
+- **Tags & names writes more files it used to refuse.** An MP3, WAV or AIFF whose year is not
+  one year ("2007/2008", "unknown"): that year stays as it is until you change it. An MP3
+  whose tag has an extended header. A WAV or AIFF whose tag has text without a byte order
+  mark or a comment without a language, as an MP3 already was. A track or disc number written
+  with its total ("3/12") can be cleared, and the total goes with it. Two genres in an
+  ID3v2.3 tag are written "One/Two", not "(One)Two".
+- **Tags that sit beside the usual place in an M4A are shown.** Such a file is still not
+  written.
+- **An M4A, APE or WavPack file is no longer changed in a way nobody asked for.** A number
+  under a name Tonearm does not know, a flag that is neither 0 nor 1 and APE flag bits were
+  written back differently in a change reported as done; such a file is now refused and left
+  as it is.
+- **Clearer reasons.** A file in a folder Tonearm may not enter is reported as "no
+  permission to read", not as a read-only library; text named `.mp3` or `.wv` is reported as
+  a file type that cannot be tagged, not as a layout that cannot be rewritten.
+- **Keep playing: a suggested song you queue yourself plays once.** It takes its place among your
+  songs and leaves the suggestions. It stayed in both before.
+- **Keep playing: every skip counts on a busy server.** A *Next* pressed while it was still
+  adding songs could go uncounted, so an artist you had skipped twice was offered again.
+- **A switch tapped twice in a row keeps your last tap.** On a slow connection, turning a
+  setting or Keep playing off and on again before the server answered could leave it off.
+
 ## [1.0.1] - 2026-12-24
 
 ### Changed

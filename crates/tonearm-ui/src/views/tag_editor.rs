@@ -280,7 +280,7 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
                     }
                     match changes.get() {
                         0 => "Edit the tags".to_owned(),
-                        n => plural(n as u32, "change"),
+                        n => plural(n, "change"),
                     }
                 }}
             </p>

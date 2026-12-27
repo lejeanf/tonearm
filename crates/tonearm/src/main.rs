@@ -318,6 +318,7 @@ fn pair_link(config: &Config) -> Result<()> {
 }
 
 async fn serve(loaded: config::Loaded, path: &Path) -> Result<()> {
+    tonearm::contain_panics();
     let config = loaded.config;
     init_logging(&config.log.level)?;
     for w in &loaded.warnings {
@@ -353,6 +354,7 @@ async fn serve(loaded: config::Loaded, path: &Path) -> Result<()> {
         .await
         .with_context(|| format!("cannot bind HTTP on {}", config.web.bind))?;
     tracing::info!(http = %config.web.bind, "tonearm {} running", env!("CARGO_PKG_VERSION"));
+    let (cut_short, _running) = tonearm::Running::start(&config.storage.state_dir);
 
     let endpoint = mpd_endpoint(&config);
     let password = secrets.get(MPD_PASSWORD_SECRET).cloned();
@@ -362,6 +364,17 @@ async fn serve(loaded: config::Loaded, path: &Path) -> Result<()> {
         client: client.clone(),
         state_dir: Some(config.storage.state_dir.clone()),
     });
+    if cut_short {
+        tracing::warn!("the server ended without shutting down the last time");
+        player
+            .log(engine::activity::NewEntry::new(
+                tonearm_proto::Severity::Warn,
+                tonearm_proto::Source::System,
+                "server.cut_short",
+                "Tonearm stopped without warning and started again. If it ran out of memory, the system journal says so (journalctl -u tonearm).",
+            ))
+            .await;
+    }
     let (saved_settings, warnings) =
         Settings::load_with_room(&config.storage.state_dir, &config.room.cuemix_url)?;
     for w in warnings {

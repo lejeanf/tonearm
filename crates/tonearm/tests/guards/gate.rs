@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Error as WsError;
@@ -27,6 +27,8 @@ const TIDY: &str = "tag and file name changes need";
 const DUPLICATES: &str = "duplicate changes need";
 const TRASH: &str = "trash changes need";
 const HOST: &str = "folder and audio output changes need";
+const LIBRARY_LIST: &str = "saving the library list needs";
+const PODCASTS: &str = "podcasts need";
 
 const ALBUM: &str = "a1";
 const MB: &str = "0f3a1c64-1f0a-4b8e-9a52-6f0f3e1d2c11";
@@ -195,6 +197,7 @@ fn origin_routes() -> Vec<Row> {
     vec![
         get("/ws", "/ws", Origin, 101),
         get("/api/admin", "/api/admin", Origin, 200),
+        get("/api/library-list", "/api/library-list", Origin, 200),
         post(
             "/api/admin/pair",
             "/api/admin/pair",
@@ -510,11 +513,102 @@ fn file_routes() -> Vec<Row> {
         host("/api/host/folder", Json(r#"{"path":"/a"}"#), 422),
         host("/api/host/output", Json(r#"{"kind":"null"}"#), 422),
         host("/api/host/refresh", Nothing, 422),
+        post(
+            "/api/library-list/save",
+            "/api/library-list/save",
+            Guard::Paired(LIBRARY_LIST),
+            Nothing,
+            503,
+        ),
+    ]
+}
+
+fn podcast_routes() -> Vec<Row> {
+    use Body::Json;
+    use Guard::{Open, Origin, Paired};
+    let episode = r#"{"feed_id":1,"id":"0123456789abcdef"}"#;
+    vec![
+        get("/api/podcasts", "/api/podcasts", Open, 200),
+        get("/api/podcasts/keys", "/api/podcasts/keys", Open, 200),
+        get(
+            "/api/podcasts/search",
+            "/api/podcasts/search?q=a",
+            Origin,
+            200,
+        ),
+        get(
+            "/api/podcasts/episodes",
+            "/api/podcasts/episodes?feed=1",
+            Origin,
+            404,
+        ),
+        get("/api/podcasts/browse", "/api/podcasts/browse", Origin, 200),
+        get(
+            "/podcast-audio/{feed}/{id}",
+            "/podcast-audio/1/0123456789abcdef",
+            Open,
+            403,
+        ),
+        get(
+            "/api/podcasts/discover",
+            "/api/podcasts/discover?kind=trending",
+            Origin,
+            200,
+        ),
+        get(
+            "/api/podcasts/discover/categories",
+            "/api/podcasts/discover/categories",
+            Origin,
+            200,
+        ),
+        post(
+            "/api/podcasts/keys",
+            "/api/podcasts/keys",
+            Paired(PODCASTS),
+            Json("{}"),
+            200,
+        ),
+        post(
+            "/api/podcasts/subscribe",
+            "/api/podcasts/subscribe",
+            Paired(PODCASTS),
+            Json(r#"{"feed_id":1}"#),
+            409,
+        ),
+        post(
+            "/api/podcasts/unsubscribe",
+            "/api/podcasts/unsubscribe",
+            Paired(PODCASTS),
+            Json(r#"{"feed_id":1}"#),
+            404,
+        ),
+        post(
+            "/api/podcasts/download",
+            "/api/podcasts/download",
+            Paired(PODCASTS),
+            Json(episode),
+            404,
+        ),
+        post(
+            "/api/podcasts/remove-download",
+            "/api/podcasts/remove-download",
+            Paired(PODCASTS),
+            Json(episode),
+            404,
+        ),
+        post(
+            "/api/podcasts/play",
+            "/api/podcasts/play",
+            Paired(PODCASTS),
+            Json(episode),
+            503,
+        ),
     ]
 }
 
 fn table() -> Vec<Row> {
     let mut rows = open_routes();
+    rows.extend(podcast_routes());
     rows.extend(radio_and_cover_routes());
     rows.extend(lidarr_routes());
     rows.extend(file_routes());
@@ -542,7 +636,24 @@ fn secret() -> String {
 async fn serve(dir: &TempDir) -> Result<Harness, Error> {
     std::fs::create_dir_all(dir.join("music"))?;
     std::fs::create_dir_all(dir.join("state"))?;
-    harness_tuned(AdminToken::parse(&secret()), fixture_assets(), config(dir)).await
+    let h = harness_tuned(AdminToken::parse(&secret()), fixture_assets(), config(dir)).await?;
+    startup_check_over(&h).await?;
+    Ok(h)
+}
+
+async fn startup_check_over(h: &Harness) -> Result<(), Error> {
+    let started = Instant::now();
+    loop {
+        let r = http_request_within(PATIENCE, h.addr, "GET", "/api/trash", &[], None).await?;
+        let trash: serde_json::Value = serde_json::from_slice(&r.body)?;
+        if trash["job"]["running"] == false {
+            return Ok(());
+        }
+        if started.elapsed() > PATIENCE {
+            return Err(format!("the startup trash check never ended: {trash}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[derive(Clone, Copy)]
