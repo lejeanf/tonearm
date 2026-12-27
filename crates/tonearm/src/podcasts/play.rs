@@ -20,7 +20,7 @@ pub fn plan_play(
     for next in next_files {
         lines.push(add(next)?);
     }
-    lines.push("play 0".to_owned());
+    lines.extend(["random 0", "repeat 0", "single 0", "play 0"].map(str::to_owned));
     if !from_start && !played && position_ms > RESUME_FLOOR_MS {
         let at = position_ms.saturating_sub(REWIND_MS);
         lines.push(format!("seekcur {}.{:03}", at / 1000, at % 1000));
@@ -99,6 +99,9 @@ mod tests {
                 "clear",
                 r#"add "Podcasts/s/a.mp3""#,
                 r#"add "Podcasts/s/b.mp3""#,
+                "random 0",
+                "repeat 0",
+                "single 0",
                 "play 0",
                 "seekcur 122.500"
             ]

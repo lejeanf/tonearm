@@ -828,6 +828,7 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 @media (max-width:600px){.fx-keys{display:none}.fx-tags tr>:first-child{width:5.5em}.btns.fx-acts .btn{flex:1 1 40%}.btns.fx-acts .fx-back{margin-left:0}}
 .kp-hd{display:flex;align-items:center;gap:12px;margin-top:20px}
 .kp-hd .gh{flex:1;margin:0;white-space:nowrap}
+.kp-mode{margin:8px 0}
 .kp-say{margin:4px 0 6px;font-size:.9375rem}
 .kp-list .rt{color:var(--dim)}
 .why{flex:0 1 34%;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--dim);font-size:.875rem}

@@ -10,6 +10,10 @@ means nothing has been released yet.
 
 ### Added
 
+- **Keep playing has two modes**, chosen on the queue page or in **Settings > Playback**.
+  **Radio mix** goes from artist to artist through your genre and moods close to it, and the energy
+  builds, peaks and rests like a radio show. **Albums** plays a whole album in order, then another
+  one of a similar genre, mood or time, by another artist.
 - **Podcasts tab.** Search shows in the Podcast Index directory (free key and secret in
   **Settings > Advanced > Podcasts**) and subscribe to them. Your subscriptions are searched first.
   Open a show to download episodes, play them, resume where you stopped and skip 15 or 30 seconds.
@@ -27,6 +31,11 @@ means nothing has been released yet.
 
 ### Fixed
 
+- **Keep playing no longer goes round between a few artists.** When only a few artists shared your
+  genre, it repeated them every other song. It now widens to similar moods first, leaves up to 11
+  songs before an artist comes back, and an artist with many albums no longer crowds out the others.
+- **A podcast series plays in order and stops at its end**, also when shuffle or repeat was on:
+  playing an episode turns them off.
 - **Fix albums no longer runs the server out of memory.** On a music folder that is a network
   share, the files being rewritten filled the service's 256 MiB and the system ended it:
   the server came back after a few seconds and nothing was fixed. What is written is now sent

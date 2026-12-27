@@ -104,6 +104,7 @@ fn Playback() -> impl IntoView {
     let replaygain = bound_choice(conn, setting::PLAYBACK_REPLAYGAIN, &setting::REPLAYGAINS, 0);
     let gapless = bound_switch(conn, setting::PLAYBACK_GAPLESS);
     let keep = super::keep_playing::keep_switch(conn);
+    let mode = super::keep_playing::keep_mode(conn);
     view! {
         <Group title="Playback">
             <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=crossfade/>
@@ -114,6 +115,7 @@ fn Playback() -> impl IntoView {
                 on=keep
                 hint="When your queue ends, songs from your library follow. Automations that wait for the music to stop run later"
             />
+            <Choice label="Keep playing with" options=super::keep_playing::MODES value=mode/>
             <HeadphonesSwitch/>
         </Group>
         <super::host::AudioOutput/>

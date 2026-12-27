@@ -286,6 +286,8 @@ pub mod setting {
     pub const REPLAYGAINS: [&str; 3] = ["off", "track", "album"];
     pub const PLAYBACK_GAPLESS: &str = "playback.gapless_albums";
     pub const PLAYBACK_KEEP_PLAYING: &str = "playback.keep_playing";
+    pub const PLAYBACK_KEEP_PLAYING_MODE: &str = "playback.keep_playing_mode";
+    pub const KEEP_PLAYING_MODES: [&str; 2] = ["radio", "albums"];
     pub const SLSKD_URL: &str = "slskd.url";
     pub const SLSKD_DOWNLOADS: &str = "slskd.downloads_folder";
     pub const LIDARR_URL: &str = "lidarr.url";

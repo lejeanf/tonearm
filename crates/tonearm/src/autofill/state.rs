@@ -7,6 +7,7 @@ use tonearm_proto::keep_playing::Quiet;
 pub const FILE_NAME: &str = "autofill.json";
 const SEEDS: usize = 20;
 const OFFERED: usize = 200;
+const ALBUMS: usize = 200;
 const TOUCH_SAVED_EVERY_MS: u64 = 600_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,8 @@ pub struct Saved {
     pub recent: Vec<String>,
     pub refused: Vec<String>,
     pub skips: BTreeMap<String, u8>,
+    pub albums: Vec<u32>,
+    pub played: usize,
     pub touched_ms: u64,
     #[serde(skip)]
     pub quiet: Option<Quiet>,
@@ -57,6 +60,8 @@ impl Saved {
             && self.recent == other.recent
             && self.refused == other.refused
             && self.skips == other.skips
+            && self.albums == other.albums
+            && self.played == other.played
             && self.touched_ms.abs_diff(other.touched_ms) < TOUCH_SAVED_EVERY_MS
     }
 
@@ -65,6 +70,15 @@ impl Saved {
         self.recent.clear();
         self.refused.clear();
         self.skips.clear();
+        self.played = 0;
+    }
+
+    pub fn heard_album(&mut self, id: u32) {
+        self.albums.retain(|a| *a != id);
+        self.albums.push(id);
+        if self.albums.len() > ALBUMS {
+            self.albums.drain(..self.albums.len() - ALBUMS);
+        }
     }
 
     pub fn chose(&mut self, uri: &str) {

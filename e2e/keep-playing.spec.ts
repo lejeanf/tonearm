@@ -108,3 +108,20 @@ test("a suggestion can be removed and moved", async ({ page }) => {
   await expect(list).toHaveCount(9);
   await expect(list.getByText(second!, { exact: true })).toHaveCount(0);
 });
+
+test("albums or a radio mix, chosen on the queue page or in Settings", async ({ page }) => {
+  await open(page, "#/queue");
+  await expect(suggested(page).first()).toBeVisible();
+  const mode = page.getByRole("group", { name: "Keep playing with" });
+  await expect(mode.getByRole("button", { name: "Radio mix" })).toHaveAttribute("aria-pressed", "true");
+  await mode.getByRole("button", { name: "Albums" }).click();
+  const albums = suggested(page).locator(".rt small");
+  await expect(suggested(page)).toHaveCount(5);
+  expect(new Set(await albums.allTextContents()).size).toBe(1);
+  await expectNoSeriousAxe(page);
+  await page.goto(`${target.url}/#/settings/playback`);
+  await expect(mode.getByRole("button", { name: "Albums" })).toHaveAttribute("aria-pressed", "true");
+  await mode.getByRole("button", { name: "Radio mix" }).click();
+  await page.goto(`${target.url}/#/queue`);
+  await expect(suggested(page)).toHaveCount(10);
+});
