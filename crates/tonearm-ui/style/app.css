@@ -836,4 +836,5 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 @media (max-width:599px){.kp-hd{gap:8px}.kp-hd .btn{padding:0 8px}.kp-list>li.split>.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;height:auto;padding-top:8px;padding-bottom:8px}.kp-list .val{grid-area:1/2/3/3}.why{font-size:.8125rem}}
 @media (max-width:379px){.kp-hd .gh{font-size:1.0625rem}}
 .pod-filters{display:grid;gap:8px}
-.pod-sub{min-width:8.5rem}
+.pod-sub{display:inline-grid;align-content:center;justify-items:center;gap:0;white-space:nowrap}
+.pod-sub::after{content:"Subscribed";height:0;overflow:hidden;visibility:hidden}

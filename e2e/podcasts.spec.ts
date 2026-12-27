@@ -189,7 +189,11 @@ test.describe("podcasts", () => {
     await expect(back).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await back.click();
     const wide = async (name: string) => (await page.getByRole("button", { name }).boundingBox())!.width;
-    expect(await wide("Subscribed: Synth Hour")).toBe(await wide("Subscribe: Long Drive"));
+    for (const size of ["", "20px"]) {
+      await page.evaluate((s) => (document.body.style.fontSize = s), size);
+      expect(await wide("Subscribed: Synth Hour"), `text size ${size || "normal"}`).toBe(await wide("Subscribe: Long Drive"));
+    }
+    await page.evaluate(() => (document.body.style.fontSize = ""));
     await page.getByRole("button", { name: "Subscribed: Synth Hour" }).click();
 
     const asked: string[] = await (await fetch(`${directory!.url}/__seen`)).json();
