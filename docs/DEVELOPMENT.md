@@ -618,6 +618,11 @@ target runner, so that neither rustc nor the linker has it. A mutant that alloca
 aborts there and counts as caught, instead of exhausting the runner's memory. The suite's
 largest test process holds about 500 MiB. `SCAN_DATA_LIMIT`, in bytes, overrides the limit.
 
+A mutant's tests may take twice as long as the unmutated ones, and its build twice as long as the
+unmutated build; past that it counts as timed out. Code that the build itself runs needs the second
+limit: `build.rs` compiles `inline_hashes.rs` into itself, so a mutant that loops there never
+finishes compiling.
+
 A shard whose runner dies (`The runner has received a shutdown signal`) uploads no artifact:
 all its results are lost to the report, which shows it as `no result`. The survivors and timed
 out mutants it had found remain in the job's log.

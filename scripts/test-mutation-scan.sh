@@ -355,6 +355,7 @@ check "run: asks for its own shard" has "${CARGO_LOG}" "--shard 1/4 --sharding r
 check "run: asks for its own files" has "${CARGO_LOG}" "--file crates/a/src/lib.rs"
 check "run: and not for those of another chunk" lacks "${CARGO_LOG}" "--file crates/a/build.rs"
 check "run: scans the whole workspace" has "${CARGO_LOG}" "mutants --workspace"
+check "run: a build that hangs is cut off" has "${CARGO_LOG}" "--build-timeout-multiplier 2"
 
 under_runner() {
 	local runner

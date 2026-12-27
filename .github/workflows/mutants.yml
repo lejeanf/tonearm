@@ -27,7 +27,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   SCAN_TITLE: Mutation scan
-  SHARDS: 24
+  SHARDS: 30
 
 jobs:
   changes:
