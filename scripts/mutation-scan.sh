@@ -109,7 +109,8 @@ run_shard() {
 		only+=(--file "${file}")
 	done <<<"${files}"
 	local select=(mutants --workspace --shard "${shard}/${count}" --sharding round-robin
-		--timeout-multiplier 2 --minimum-test-timeout 60 "${only[@]}" "${extra[@]}")
+		--timeout-multiplier 2 --minimum-test-timeout 60
+		--build-timeout-multiplier 2 "${only[@]}" "${extra[@]}")
 	cargo "${select[@]}" --list >"${out}/list"
 	wc -l <"${out}/list" | tr -d ' ' >"${out}/expected"
 	CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --data=${data_limit}" \
