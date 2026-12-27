@@ -6,7 +6,8 @@ PR. Merging it into `main` tags the release and builds it. The maintainer then a
 
 ## From a branch to a release
 
-1. **Work** on a branch, open its PR.
+1. **Work** on a branch, open its PR, with its release notes in `[Unreleased]`
+   ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 2. **Deploy it to the beta**: `scripts/beta-deploy.sh <PR number>` ([DEVELOPMENT.md](DEVELOPMENT.md),
    "Beta environment"). It prints the URL, the version and the commit.
 3. **The maintainer tests it there** and says so on the PR. A fix means a new commit and a
@@ -89,6 +90,15 @@ Verify by hand:
 minisign -V -p deploy/minisign.pub -m tonearm-vX.Y.Z-x86_64-unknown-linux-musl
 sha256sum -c --ignore-missing SHA256SUMS
 ```
+
+## The release notes
+
+The text of a release is its section of `CHANGELOG.md`. `scripts/release-notes.sh X.Y.Z` prints
+it, with wrapped lines joined because GitHub shows a line break in a release as one.
+`release.yml` makes it before the build and shows it in the run's summary, so it can be read
+before the approval; `scripts/check-version.sh` fails a version whose section is empty. Tonearm
+shows the same text in **Settings > Updates**. A correction after publishing is made on the
+release's page on GitHub, and in `CHANGELOG.md`; servers get it at their next check.
 
 ## The dry run
 

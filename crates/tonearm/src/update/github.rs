@@ -9,12 +9,15 @@ use crate::net::http::{self as net, Target};
 
 pub const MAX_REDIRECTS: usize = 5;
 pub const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_NOTES: usize = 1500;
+pub const MAX_NOTES: usize = 20_000;
+const CUT: &str = "\n\nThe rest is on this version's page on GitHub.";
 pub const PER_PAGE: usize = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub release: Release,
+    #[serde(default)]
+    pub notes: Option<String>,
     pub assets: Option<Assets>,
 }
 
@@ -45,6 +48,16 @@ struct GhRelease {
 struct GhAsset {
     name: String,
     browser_download_url: String,
+}
+
+fn shown(body: &str) -> String {
+    let body = body.trim();
+    let Some((end, _)) = body.char_indices().nth(MAX_NOTES) else {
+        return body.to_owned();
+    };
+    let kept = &body[..end];
+    let kept = kept.rfind('\n').map_or(kept, |line| &kept[..line]);
+    format!("{}{CUT}", kept.trim_end())
 }
 
 pub fn parse_list(json: &[u8]) -> Result<Vec<Listed>, String> {
@@ -79,7 +92,7 @@ pub fn parse_list(json: &[u8]) -> Result<Vec<Listed>, String> {
                 sums_sig: find(&format!("{SUMS}.minisig"))?,
             })
         })();
-        let notes: String = r.body.unwrap_or_default().chars().take(MAX_NOTES).collect();
+        let notes = shown(&r.body.unwrap_or_default());
         let date = r
             .published_at
             .as_deref()
@@ -92,9 +105,9 @@ pub fn parse_list(json: &[u8]) -> Result<Vec<Listed>, String> {
                 version: version.to_owned(),
                 date,
                 prerelease: r.prerelease || parsed.pre.is_some(),
-                notes: notes.trim().to_owned(),
                 installable: assets.is_some(),
             },
+            notes: Some(notes),
             assets,
         });
     }
@@ -295,7 +308,7 @@ mod tests {
         assert!(list[0].release.prerelease, "a pre-release by its version");
         assert!(list[1].release.installable && !list[2].release.installable);
         assert_eq!(list[1].release.date, "2026-12-06");
-        assert_eq!(list[1].release.notes, "Notes for v0.2.0");
+        assert_eq!(list[1].notes.as_deref(), Some("Notes for v0.2.0"));
         assert!(
             list[1]
                 .assets
@@ -305,6 +318,19 @@ mod tests {
                 .ends_with(&asset_name("0.2.0"))
         );
         assert!(parse_list(b"{\"message\":\"Not Found\"}").is_err());
+    }
+
+    #[test]
+    fn long_notes_are_kept_whole_and_endless_ones_end_at_a_line() {
+        let line = format!("- {}\n", "\u{e9}".repeat(96));
+        let long = line.repeat(150);
+        assert_eq!(shown(&long), long.trim(), "long notes are whole");
+        let cut = shown(&line.repeat(250));
+        let (kept, said) = cut.split_once("\n\n").unwrap();
+        assert!(kept.lines().all(|l| l == line.trim()), "no half line");
+        assert_eq!(kept.lines().count(), 202);
+        assert_eq!(said, "The rest is on this version's page on GitHub.");
+        assert!(shown(&"a".repeat(30_000)).starts_with(&"a".repeat(20_000)));
     }
 
     #[tokio::test]
