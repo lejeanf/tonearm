@@ -2735,6 +2735,30 @@ MUTATIONS = [
         "guard::origin_layer(app, get(status))",
         "get(status)",
     ),
+    (
+        "release notes cut after a few lines",
+        "lib|long_notes_are_kept_whole_and_endless_ones_end_at_a_line",
+        "long notes are whole",
+        "update/github.rs",
+        "pub const MAX_NOTES: usize = 20_000;",
+        "pub const MAX_NOTES: usize = 1500;",
+    ),
+    (
+        "release notes cut in the middle of a line",
+        "lib|long_notes_are_kept_whole_and_endless_ones_end_at_a_line",
+        "no half line",
+        "update/github.rs",
+        "kept.rfind('\\n').map_or(kept, |line| &kept[..line])",
+        "kept",
+    ),
+    (
+        "a release list kept without notes that GitHub calls unchanged",
+        "update|a_list_kept_without_its_notes_is_fetched_whole_again",
+        "the whole list is asked for",
+        "update/service.rs",
+        "            cache.etag = None;\n",
+        "",
+    ),
 ]
 
 

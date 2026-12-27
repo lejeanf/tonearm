@@ -62,6 +62,20 @@ struct Cache {
     listed: Vec<Listed>,
 }
 
+impl Cache {
+    fn read(state_dir: &Path) -> Self {
+        let mut cache: Self = std::fs::read(state_dir.join(CACHE_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if cache.listed.iter().any(|l| l.notes.is_none()) {
+            cache.etag = None;
+            cache.checked_at = None;
+        }
+        cache
+    }
+}
+
 struct Inner {
     cache: Cache,
     last_check: Option<Instant>,
@@ -84,11 +98,10 @@ impl std::fmt::Debug for Updater {
 
 impl Updater {
     pub fn start(cfg: UpdaterConfig, settings: Arc<Settings>) -> Arc<Self> {
-        let cache: Cache = cfg
+        let cache = cfg
             .state_dir
-            .as_ref()
-            .and_then(|d| std::fs::read(d.join(CACHE_FILE)).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .as_deref()
+            .map(Cache::read)
             .unwrap_or_default();
         let state = UpdateState {
             current: cfg.current.clone(),
@@ -124,6 +137,15 @@ impl Updater {
 
     pub fn state(&self) -> UpdateState {
         self.state.borrow().clone()
+    }
+
+    pub fn notes(&self, version: &str) -> Option<String> {
+        self.lock()
+            .cache
+            .listed
+            .iter()
+            .find(|l| l.release.version == version)
+            .and_then(|l| l.notes.clone())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {

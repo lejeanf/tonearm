@@ -2601,6 +2601,12 @@ inside the service and saving is refused.
   redirects. A GitHub name that resolves to a local address is refused; a configured mirror may
   be local. Drafts, duplicates and tags that are not `vX.Y.Z[-pre]` are dropped, and a version
   with a pre-release part counts as one whatever the flag says.
+- **Release notes** are the text of the GitHub release, up to 20,000 characters, cut at the end
+  of a line. They stay out of `UpdateState`, which goes to every page on connection and at each
+  step of a download: `GET /api/updates/notes/{version}` gives those of one version when its row
+  is opened. A cached list without notes loses its ETag, so the next check fetches it whole.
+  `views/release_notes.rs` draws headings, lists, bold, emphasis, code and `https` links as
+  elements; anything else is shown as it was written, never as HTML.
 - `verify.rs` checks a release: minisign signatures (prehashed, trusted comment
   `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. The key is
   `deploy/minisign.pub`, compiled in; no key file on the machine is read, so a build whose

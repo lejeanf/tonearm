@@ -468,6 +468,10 @@ fn routes(state: AppState) -> Router {
             "/api/radio/filters",
             super::guard::origin_layer(&state, get(super::radio_api::filters)),
         )
+        .route(
+            "/api/updates/notes/{version}",
+            get(super::update_api::notes),
+        )
         .route("/api/library/index/{hash}", get(super::library_api::index))
         .route("/api/library/album/{id}", get(super::library_api::album))
         .route(

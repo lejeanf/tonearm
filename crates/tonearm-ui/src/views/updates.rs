@@ -1,9 +1,12 @@
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use tonearm_proto::update::{Job, JobAction, Release, Stage, UpdateState, compare};
 use tonearm_proto::{Command, setting};
 
+use super::release_notes::release_notes;
 use crate::dates::{MONTHS_SHORT, ago};
-use crate::ui::{Choice, Ic, Sheet, Toggle, echoed, store};
+use crate::http;
+use crate::ui::{Choice, Ic, LOADING, Sheet, Toggle, echoed, store};
 use crate::ws::Conn;
 
 const EVERY: [&str; 4] = ["6 h", "12 h", "Daily", "Weekly"];
@@ -64,12 +67,105 @@ fn short_date(date: &str) -> String {
     }
 }
 
+fn newer_stable(conn: Conn) -> Option<String> {
+    let current = conn.server_version.get().unwrap_or_default();
+    conn.update.with(|u| {
+        u.as_ref()?
+            .releases
+            .iter()
+            .find(|r| !r.prerelease)
+            .filter(|r| compare(&r.version, &current).is_some_and(|o| o.is_gt()))
+            .map(|r| r.version.clone())
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Notes {
+    open: RwSignal<Vec<String>>,
+    got: RwSignal<Vec<(String, Result<String, String>)>>,
+}
+
+impl Notes {
+    fn new(conn: Conn) -> Self {
+        let notes = Self {
+            open: RwSignal::default(),
+            got: RwSignal::default(),
+        };
+        let offered = Memo::new(move |_| newer_stable(conn));
+        Effect::new(move |_| {
+            if let Some(version) = offered.get() {
+                notes.open.update(|o| o.push(version));
+            }
+        });
+        let checked =
+            Memo::new(move |_| conn.update.with(|u| u.as_ref().and_then(|u| u.checked_at)));
+        Effect::new(move |before: Option<Option<u64>>| {
+            let at = checked.get();
+            let again = before.is_some_and(|b| b != at);
+            for version in notes.open.get() {
+                let here = notes
+                    .got
+                    .with_untracked(|g| g.iter().any(|(v, r)| *v == version && r.is_ok()));
+                if again || !here {
+                    notes.fetch(version);
+                }
+            }
+            at
+        });
+        notes
+    }
+
+    fn fetch(self, version: String) {
+        spawn_local(async move {
+            let url = format!("/api/updates/notes/{}", http::seg(&version));
+            let answer = http::get::<String>(&url).await.map_err(String::from);
+            self.got.try_update(|g| {
+                g.retain(|(v, _)| *v != version);
+                g.push((version, answer));
+            });
+        });
+    }
+
+    fn toggle(self, version: &str) {
+        self.open.update(|o| {
+            let before = o.len();
+            o.retain(|v| v != version);
+            if o.len() == before {
+                o.push(version.to_owned());
+            }
+        });
+    }
+
+    fn view(self, version: String) -> impl IntoView {
+        let of = version.clone();
+        let got = Memo::new(move |_| {
+            self.got
+                .with(|g| g.iter().find(|(v, _)| *v == of).map(|(_, r)| r.clone()))
+        });
+        move || match got.get() {
+            None => view! { <p role="status">{LOADING}</p> }.into_any(),
+            Some(Ok(text)) => release_notes(&text),
+            Some(Err(why)) => {
+                let version = version.clone();
+                view! {
+                    <p role="alert">{why}</p>
+                    <button class="btn" type="button" on:click=move |_| self.fetch(version.clone())>
+                        "Try again"
+                    </button>
+                }
+                .into_any()
+            }
+        }
+    }
+}
+
 #[component]
 pub fn Updates() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let beta = RwSignal::new(false);
     let armed = RwSignal::new(None::<String>);
     let sheet = RwSignal::new(false);
+    let notes = Notes::new(conn);
     let state = move || conn.update.get().unwrap_or_default();
     let running = move || {
         conn.update.with(|u| {
@@ -149,6 +245,7 @@ pub fn Updates() -> impl IntoView {
                             s.previous.as_deref(),
                             busy || !s.helper,
                             armed,
+                            notes,
                             start,
                         )
                     })
@@ -179,14 +276,8 @@ fn installed_card(conn: Conn) -> impl IntoView {
         let Some(at) = s.checked_at else {
             return view! { "Not checked yet" }.into_any();
         };
-        let current = conn.server_version.get().unwrap_or_default();
-        let newer = s
-            .releases
-            .iter()
-            .find(|r| !r.prerelease)
-            .filter(|r| compare(&r.version, &current).is_some_and(|o| o.is_gt()));
-        let head = match newer {
-            Some(r) => view! { <b>{format!("{} available", r.version)}</b> }.into_any(),
+        let head = match newer_stable(conn) {
+            Some(v) => view! { <b>{format!("{v} available")}</b> }.into_any(),
             None => view! { <span class="good">"Up to date"</span> }.into_any(),
         };
         let when = ago(at);
@@ -278,6 +369,7 @@ fn version_row<F: Fn(String, bool) + Copy + 'static>(
     previous: Option<&str>,
     disabled: bool,
     armed: RwSignal<Option<String>>,
+    notes: Notes,
     start: F,
 ) -> impl IntoView + use<F> {
     let is_cur = r.version == current;
@@ -325,24 +417,31 @@ fn version_row<F: Fn(String, bool) + Copy + 'static>(
             {label}
         </button>
     };
-    let notes = if r.notes.is_empty() {
-        "No release notes.".to_owned()
-    } else {
-        r.notes
-    };
+    let id = format!("notes-{}", r.version);
+    let toggled = r.version.clone();
+    let shown = r.version.clone();
+    let open = Memo::new(move |_| notes.open.with(|o| o.contains(&shown)));
+    let of = r.version.clone();
     view! {
         <li class="ver" class:cur=is_cur>
-            <details>
-                <summary>
-                    <span class="vn">{r.version}</span>
-                    {r.prerelease.then_some(view! { <span class="tag beta">"Beta"</span> })}
-                    {is_latest.then_some(view! { <span class="tag">"Latest"</span> })}
-                    <time datetime=r.date.clone()>{short_date(&r.date)}</time>
-                </summary>
-                <p class="vnotes">{notes}</p>
-            </details>
+            <button
+                class="vsum"
+                type="button"
+                aria-expanded=move || if open.get() { "true" } else { "false" }
+                aria-controls=id.clone()
+                on:click=move |_| notes.toggle(&toggled)
+            >
+                <span class="chev"><Ic n="chevron-right"/></span>
+                <span class="vn">{r.version}</span>
+                {r.prerelease.then_some(view! { <span class="tag beta">"Beta"</span> })}
+                {is_latest.then_some(view! { <span class="tag">"Latest"</span> })}
+                <time datetime=r.date.clone()>{short_date(&r.date)}</time>
+            </button>
             {action}
             {hint.map(|h| view! { <p class="vhint" role="status">{h}</p> })}
+            <div class="vnotes" id=id hidden=move || !open.get()>
+                {move || open.get().then(|| notes.view(of.clone()))}
+            </div>
         </li>
     }
 }

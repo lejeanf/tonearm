@@ -40,6 +40,8 @@ else
 		fail CHANGELOG.md "top entry '${top}' is not '## [X.Y.Z] - YYYY-MM-DD' (run scripts/bump-version.sh)"
 	[[ "${BASH_REMATCH[1]}" == "${cargo_version}" ]] ||
 		fail CHANGELOG.md "top entry is ${BASH_REMATCH[1]} but Cargo.toml is ${cargo_version} (run scripts/bump-version.sh)"
+	scripts/release-notes.sh "${cargo_version}" >/dev/null ||
+		fail CHANGELOG.md "the section of ${cargo_version} has no release notes"
 	key="$(sed -n '2p' deploy/minisign.pub | tr -d '[:space:]')"
 	[[ "${key}" =~ ^RW[A-Za-z0-9+/]{54}$ ]] ||
 		fail deploy/minisign.pub "not an Ed25519 minisign public key: generate the release key with 'minisign -G -E' (docs/RELEASING.md)"
