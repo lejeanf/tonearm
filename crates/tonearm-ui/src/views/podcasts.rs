@@ -228,7 +228,7 @@ fn DiscoverShows(open: RwSignal<Option<Show>>) -> impl IntoView {
                 .get()
                 .then(|| {
                     view! {
-                        <div class="pad" role="group" aria-label="Discover filters">
+                        <div class="pad pod-filters" role="group" aria-label="Discover filters">
                             <div class="chips">
                                 {DiscoverKind::ALL
                                     .iter()
@@ -404,7 +404,7 @@ fn Browse() -> impl IntoView {
         }
     };
     view! {
-        <div class="pad" role="group" aria-label="Filters">
+        <div class="pad pod-filters" role="group" aria-label="Filters">
             <label class="muted">
                 "Group by "
                 <select
@@ -677,9 +677,8 @@ fn Shows(
                                         .into_any()
                                 }}
                                 <button
-                                    class="btn ghost"
+                                    class="btn ghost pod-sub"
                                     type="button"
-                                    style="min-width:7.5rem"
                                     aria-label=aria
                                     aria-pressed=show.subscribed.to_string()
                                     on:click=move |_| toggle(pick.clone())

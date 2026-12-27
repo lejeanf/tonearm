@@ -100,8 +100,8 @@ impl Screen {
         match self {
             Screen::RadiosTab(_) => Chunk::Radios,
             Screen::PodcastsTab => Chunk::Podcasts,
-            Screen::MusicTab(_) | Screen::Playlist(_) => Chunk::Music,
-            Screen::Artist(_) | Screen::Album(_) => Chunk::Pages,
+            Screen::MusicTab(_) => Chunk::Music,
+            Screen::Artist(_) | Screen::Album(_) | Screen::Playlist(_) => Chunk::Pages,
             Screen::SettingsTab => Chunk::Settings,
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
@@ -127,8 +127,8 @@ fn chunk_of(route: Route) -> Chunk {
     match route {
         Route::Radios | Route::RadiosDiscover => Chunk::Radios,
         Route::Podcasts => Chunk::Podcasts,
-        Route::Artists | Route::Playlists | Route::Requests | Route::Playlist(_) => Chunk::Music,
-        Route::Artist(_) | Route::Album(_) => Chunk::Pages,
+        Route::Artists | Route::Playlists | Route::Requests => Chunk::Music,
+        Route::Artist(_) | Route::Album(_) | Route::Playlist(_) => Chunk::Pages,
         Route::Settings => Chunk::Settings,
         Route::Covers => Chunk::Covers,
         Route::Tidy | Route::TidyAlbum(_) | Route::TidyNames(_) => Chunk::Tidy,
@@ -175,10 +175,8 @@ fn load_music() -> Loaded {
 }
 
 fn music(screen: Screen) -> AnyView {
-    use crate::views::playlists::PlaylistPage;
     match screen {
         Screen::MusicTab(route) => view! { <crate::views::music::Home route=route/> }.into_any(),
-        Screen::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
         _ => ().into_any(),
     }
 }
@@ -190,9 +188,11 @@ fn load_pages() -> Loaded {
 
 fn pages(screen: Screen) -> AnyView {
     use crate::views::music::{AlbumPage, ArtistPage};
+    use crate::views::playlists::PlaylistPage;
     match screen {
         Screen::Artist(id) => view! { <ArtistPage id=id/> }.into_any(),
         Screen::Album(id) => view! { <AlbumPage id=id/> }.into_any(),
+        Screen::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
         _ => ().into_any(),
     }
 }
