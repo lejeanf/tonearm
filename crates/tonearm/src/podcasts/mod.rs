@@ -4,6 +4,7 @@ pub mod feed;
 pub mod files;
 pub mod play;
 pub mod store;
+pub mod stream;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use tonearm_proto::podcast_browse::{BrowseView, Filters, Grouping, browse};
 use tonearm_proto::podcasts::{
-    Episode, EpisodeState, KeysRequest, KeysStatus, Library, LibraryEpisode, MAX_LIBRARY_EPISODES,
-    MAX_SEARCH_LEN, PodcastList, PodcastSearch, Show, ShowEpisodes, is_podcast_uri,
+    DiscoverCategories, DiscoverKind, Discovery, Episode, EpisodeState, KeysRequest, KeysStatus,
+    Library, LibraryEpisode, MAX_LIBRARY_EPISODES, MAX_SEARCH_LEN, PodcastList, PodcastSearch,
+    Show, ShowEpisodes, is_discover_language, is_podcast_file, is_podcast_uri, stream_ref,
 };
 
 use crate::mpd::protocol::quote;
@@ -31,6 +33,9 @@ const REFRESH_MIN_GAP: Duration = Duration::from_secs(20);
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 const SAVE_POSITION_EVERY_MS: u32 = 10_000;
 const INDEX_POLLS: usize = 120;
+const DISCOVER_KEEP: Duration = Duration::from_secs(600);
+const DISCOVER_ENTRIES: usize = 64;
+const CATEGORIES_KEEP: Duration = Duration::from_secs(86_400);
 
 #[derive(Debug)]
 pub enum PodcastError {
@@ -38,7 +43,6 @@ pub enum PodcastError {
     Invalid(String),
     Directory(String),
     NotFound,
-    NotDownloaded,
     Player(String),
     Store(store::StoreError),
 }
@@ -56,7 +60,6 @@ impl std::fmt::Display for PodcastError {
                 "The podcast directory did not answer. Check the key and secret in Settings, or try again in a moment."
             ),
             Self::NotFound => write!(f, "That podcast or episode is not here."),
-            Self::NotDownloaded => write!(f, "Download this episode first."),
             Self::Player(why) => write!(f, "{why}"),
             Self::Store(e) => write!(f, "{e}"),
         }
@@ -72,6 +75,7 @@ struct MemoryKeys {
 }
 
 type EpisodeKey = (u64, String);
+type DiscoverKey = (DiscoverKind, String, String);
 
 pub struct Podcasts {
     directory: directory::Directory,
@@ -86,6 +90,9 @@ pub struct Podcasts {
     downloading: Mutex<HashMap<EpisodeKey, u8>>,
     failed: Mutex<HashMap<EpisodeKey, String>>,
     refreshed: Mutex<HashMap<u64, Instant>>,
+    discovered: Mutex<HashMap<DiscoverKey, (Instant, Vec<Show>)>>,
+    categories: Mutex<Option<(Instant, Vec<String>)>>,
+    stream: Mutex<Option<stream::Point>>,
     one_at_a_time: Arc<tokio::sync::Semaphore>,
 }
 
@@ -114,6 +121,9 @@ impl Podcasts {
             downloading: Mutex::new(HashMap::new()),
             failed: Mutex::new(HashMap::new()),
             refreshed: Mutex::new(HashMap::new()),
+            discovered: Mutex::new(HashMap::new()),
+            categories: Mutex::new(None),
+            stream: Mutex::new(None),
             one_at_a_time: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
@@ -251,6 +261,82 @@ impl Podcasts {
             key_set: true,
             subscriptions,
             web,
+        })
+    }
+
+    pub async fn discover(
+        &self,
+        kind: DiscoverKind,
+        category: &str,
+        language: &str,
+    ) -> Result<Discovery, PodcastError> {
+        if !language.is_empty() && !is_discover_language(language) {
+            return Err(PodcastError::Invalid("that language is not offered".into()));
+        }
+        let Some((key, secret)) = self.credentials() else {
+            return Ok(Discovery::default());
+        };
+        let at = (kind, category.to_owned(), language.to_owned());
+        let cached = lock(&self.discovered)
+            .get(&at)
+            .filter(|(when, _)| when.elapsed() < DISCOVER_KEEP)
+            .map(|(_, shows)| shows.clone());
+        let mut shows = match cached {
+            Some(shows) => shows,
+            None => {
+                let found = self
+                    .directory
+                    .discover(kind, category, language, &key, &secret)
+                    .await
+                    .map_err(|why| {
+                        tracing::debug!(%why, "podcast discovery failed");
+                        PodcastError::Directory(why)
+                    })?;
+                let mut keep = lock(&self.discovered);
+                if keep.len() >= DISCOVER_ENTRIES {
+                    keep.clear();
+                }
+                keep.insert(at, (Instant::now(), found.clone()));
+                found
+            }
+        };
+        for show in &mut shows {
+            show.subscribed = self.subs.has(show.feed_id);
+        }
+        Ok(Discovery {
+            key_set: true,
+            shows,
+        })
+    }
+
+    pub async fn discover_categories(&self) -> Result<DiscoverCategories, PodcastError> {
+        let Some((key, secret)) = self.credentials() else {
+            return Ok(DiscoverCategories::default());
+        };
+        let cached = lock(&self.categories)
+            .as_ref()
+            .filter(|(when, _)| when.elapsed() < CATEGORIES_KEEP)
+            .map(|(_, names)| names.clone());
+        let names = match cached {
+            Some(names) => names,
+            None => {
+                let names = self
+                    .directory
+                    .categories(&key, &secret)
+                    .await
+                    .map_err(|why| {
+                        tracing::debug!(%why, "podcast categories failed");
+                        PodcastError::Directory(why)
+                    })?;
+                if !names.is_empty() {
+                    *lock(&self.categories) = Some((Instant::now(), names.clone()));
+                }
+                names
+            }
+        };
+        Ok(DiscoverCategories {
+            key_set: true,
+            names,
         })
     }
 
@@ -549,7 +635,7 @@ impl Podcasts {
         let Some(rel) = stored.file.clone() else {
             return Ok(());
         };
-        if !is_podcast_uri(&rel) || rel.split('/').any(|p| p == ".." || p.is_empty()) {
+        if !is_podcast_file(&rel) || rel.split('/').any(|p| p == ".." || p.is_empty()) {
             return Err(PodcastError::Invalid("that file is not a podcast".into()));
         }
         match std::fs::remove_file(self.music_root.join(&rel)) {
@@ -586,10 +672,12 @@ impl Podcasts {
             .episodes
             .get(feed_id, id)
             .ok_or(PodcastError::NotFound)?;
-        let file = stored.file.clone().ok_or(PodcastError::NotDownloaded)?;
-        if !self.music_root.join(&file).is_file() {
+        let local = stored
+            .file
+            .clone()
+            .filter(|f| self.music_root.join(f).is_file());
+        if stored.file.is_some() && local.is_none() {
             let _ = self.episodes.update(feed_id, id, |e| e.file = None);
-            return Err(PodcastError::NotDownloaded);
         }
         let _ = self
             .episodes
@@ -598,14 +686,43 @@ impl Podcasts {
             .episodes
             .list(feed_id)
             .into_iter()
-            .filter(|e| e.published_ms > stored.published_ms && !e.played && e.file.is_some())
+            .filter(|e| e.published_ms > stored.published_ms && !e.played)
             .collect();
         newer.sort_by_key(|e| e.published_ms);
-        let next: Vec<String> = newer.into_iter().filter_map(|e| e.file).collect();
-        let lines = play::plan_play(&file, stored.position_ms, stored.played, from_start, &next)
-            .map_err(PodcastError::Invalid)?;
-        player
-            .run_list(&lines)
+        if let Some(file) = local {
+            let next: Vec<String> = newer.into_iter().filter_map(|e| e.file).collect();
+            let lines =
+                play::plan_play(&file, stored.position_ms, stored.played, from_start, &next)
+                    .map_err(PodcastError::Invalid)?;
+            return player
+                .run_list(&lines)
+                .await
+                .map_err(|e| PodcastError::Player(crate::engine::user_message(&e)));
+        }
+        let show = self.subs.get(feed_id).ok_or(PodcastError::NotFound)?;
+        let mut queue = vec![stored.clone()];
+        queue.extend(newer.into_iter().take(stream::MAX_NEXT_STREAMS));
+        let mut steps: Vec<play::Step> = Vec::new();
+        for e in &queue {
+            steps.push(
+                match e
+                    .file
+                    .as_ref()
+                    .filter(|f| self.music_root.join(f).is_file())
+                {
+                    Some(file) => play::Step::File(file.clone()),
+                    None => play::Step::Stream {
+                        url: self.stream_url(feed_id, &e.id).ok_or_else(|| {
+                            PodcastError::Player("Streaming is not available here.".into())
+                        })?,
+                        title: e.title.clone(),
+                        show: show.title.clone(),
+                    },
+                },
+            );
+        }
+        let seek = play::resume_at(stored.position_ms, stored.played, from_start);
+        play::run_steps(player.client(), &steps, seek)
             .await
             .map_err(|e| PodcastError::Player(crate::engine::user_message(&e)))
     }
@@ -622,7 +739,10 @@ impl Podcasts {
                 if !player.mpd_connected() {
                     continue;
                 }
-                let heard = listening(&player).await;
+                let heard = listening(&player).await.map(|h| {
+                    let stored = this.episode_of(&h.file).map(|(_, e)| e.duration_s);
+                    play::with_known_length(h, stored)
+                });
                 for p in tracker.observe(heard) {
                     this.record(&p);
                 }
@@ -630,8 +750,15 @@ impl Podcasts {
         });
     }
 
+    fn episode_of(&self, file: &str) -> Option<(u64, episodes::Stored)> {
+        match stream_ref(file) {
+            Some((feed_id, id)) => self.episodes.get(feed_id, &id).map(|e| (feed_id, e)),
+            None => self.episodes.find_file(file),
+        }
+    }
+
     fn record(&self, p: &play::Progress) {
-        let Some((feed_id, stored)) = self.episodes.find_file(&p.file) else {
+        let Some((feed_id, stored)) = self.episode_of(&p.file) else {
             return;
         };
         let moved = p.position_ms.abs_diff(stored.position_ms) >= SAVE_POSITION_EVERY_MS;

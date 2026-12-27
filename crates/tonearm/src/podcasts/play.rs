@@ -4,6 +4,8 @@ pub const FINISH_TAIL_MS: u32 = 15_000;
 pub const RESUME_FLOOR_MS: u32 = 5_000;
 pub const REWIND_MS: u32 = 3_000;
 
+const IN_ORDER: [&str; 4] = ["random 0", "repeat 0", "single 0", "play 0"];
+
 pub fn plan_play(
     file: &str,
     position_ms: u32,
@@ -20,12 +22,85 @@ pub fn plan_play(
     for next in next_files {
         lines.push(add(next)?);
     }
-    lines.extend(["random 0", "repeat 0", "single 0", "play 0"].map(str::to_owned));
-    if !from_start && !played && position_ms > RESUME_FLOOR_MS {
-        let at = position_ms.saturating_sub(REWIND_MS);
-        lines.push(format!("seekcur {}.{:03}", at / 1000, at % 1000));
+    lines.extend(IN_ORDER.map(str::to_owned));
+    if let Some(at) = resume_at(position_ms, played, from_start) {
+        lines.push(seek_line(at));
     }
     Ok(lines)
+}
+
+pub fn resume_at(position_ms: u32, played: bool, from_start: bool) -> Option<u32> {
+    (!from_start && !played && position_ms > RESUME_FLOOR_MS)
+        .then(|| position_ms.saturating_sub(REWIND_MS))
+}
+
+fn seek_line(at: u32) -> String {
+    format!("seekcur {}.{:03}", at / 1000, at % 1000)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    File(String),
+    Stream {
+        url: String,
+        title: String,
+        show: String,
+    },
+}
+
+pub fn tag_lines(id: &str, title: &str, show: &str) -> Vec<String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Vec::new();
+    }
+    [("Title", title), ("Artist", show), ("Album", show)]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .filter_map(|(tag, v)| quote(v).ok().map(|q| format!("addtagid {id} {tag} {q}")))
+        .collect()
+}
+
+pub async fn run_steps(
+    client: &crate::mpd::Client,
+    steps: &[Step],
+    seek_ms: Option<u32>,
+) -> Result<(), crate::mpd::MpdError> {
+    let to_error =
+        |_| crate::mpd::MpdError::Unsupported("a path or a title the player cannot take");
+    let mut lease = client.lease().await;
+    lease.command("clear").await?;
+    for step in steps {
+        match step {
+            Step::File(file) => {
+                lease
+                    .command(&format!("add {}", quote(file).map_err(to_error)?))
+                    .await?;
+            }
+            Step::Stream { url, title, show } => {
+                let added = lease
+                    .command(&format!("addid {}", quote(url).map_err(to_error)?))
+                    .await?;
+                for line in tag_lines(added.get("Id").unwrap_or_default(), title, show) {
+                    let _ = lease.command(&line).await;
+                }
+            }
+        }
+    }
+    for line in IN_ORDER {
+        lease.command(line).await?;
+    }
+    if let Some(at) = seek_ms {
+        let _ = lease.command(&seek_line(at)).await;
+    }
+    Ok(())
+}
+
+pub fn with_known_length(mut heard: Heard, stored_seconds: Option<u32>) -> Heard {
+    if heard.duration_ms == 0
+        && let Some(s) = stored_seconds
+    {
+        heard.duration_ms = s.saturating_mul(1000);
+    }
+    heard
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +197,44 @@ mod tests {
                 "{pos} {played} {from_start}"
             );
         }
+    }
+
+    #[test]
+    fn a_stream_is_added_with_its_title_and_show() {
+        assert_eq!(
+            tag_lines("12", "Ep \"one\"", "Show"),
+            [
+                r#"addtagid 12 Title "Ep \"one\"""#,
+                r#"addtagid 12 Artist "Show""#,
+                r#"addtagid 12 Album "Show""#
+            ]
+        );
+        assert!(tag_lines("", "t", "s").is_empty());
+        assert!(tag_lines("1 2", "t", "s").is_empty());
+        assert!(tag_lines("x", "t", "s").is_empty());
+        assert_eq!(tag_lines("3", "t", "").len(), 1);
+    }
+
+    #[test]
+    fn resuming_rewinds_a_little_and_never_for_a_played_or_restarted_episode() {
+        assert_eq!(resume_at(125_500, false, false), Some(122_500));
+        assert_eq!(resume_at(5_000, false, false), None);
+        assert_eq!(resume_at(5_001, false, false), Some(2_001));
+        assert_eq!(resume_at(125_500, true, false), None);
+        assert_eq!(resume_at(125_500, false, true), None);
+    }
+
+    #[test]
+    fn an_unknown_length_is_filled_in_from_the_feed() {
+        let h = |d| Heard {
+            file: "f".into(),
+            position_ms: 1,
+            duration_ms: d,
+        };
+        assert_eq!(with_known_length(h(0), Some(600)).duration_ms, 600_000);
+        assert_eq!(with_known_length(h(0), None).duration_ms, 0);
+        assert_eq!(with_known_length(h(90_000), Some(600)).duration_ms, 90_000);
+        assert_eq!(with_known_length(h(0), Some(0)).duration_ms, 0);
     }
 
     #[test]

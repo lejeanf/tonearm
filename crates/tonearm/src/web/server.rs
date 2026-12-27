@@ -72,6 +72,10 @@ pub struct WebConfig {
     pub discover_connect_to: Option<SocketAddr>,
     pub podcasts_base: Option<String>,
     #[doc(hidden)]
+    pub podcast_stream_base: Option<String>,
+    #[doc(hidden)]
+    pub podcast_stream_key: Option<String>,
+    #[doc(hidden)]
     pub listenbrainz_url: Option<String>,
     pub settings: Arc<Settings>,
     pub updater: Option<Arc<crate::update::Updater>>,
@@ -121,6 +125,8 @@ impl Default for WebConfig {
             list_settle: crate::library::list::SETTLE,
             discover_connect_to: None,
             podcasts_base: None,
+            podcast_stream_base: None,
+            podcast_stream_key: None,
             listenbrainz_url: None,
             settings: Settings::in_memory(Values::new()),
             updater: None,
@@ -149,6 +155,8 @@ impl WebConfig {
             directory_url: cfg.radio.directory_url.trim().to_owned(),
             podcasts_base: Some(cfg.podcasts.directory_url.trim().to_owned())
                 .filter(|u| !u.is_empty()),
+            podcast_stream_base: None,
+            podcast_stream_key: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
             musicbrainz_mirror: cfg.library.musicbrainz_url.trim().to_owned(),
@@ -273,6 +281,9 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         cfg.music_root.clone(),
         cfg.player.clone(),
     ));
+    if let Some(base) = cfg.podcast_stream_base.clone() {
+        podcasts.set_stream(base, cfg.podcast_stream_key.clone());
+    }
     podcasts.watch();
     let clock = cfg.automation_clock.clone().map_or_else(
         || std::sync::Arc::new(crate::automation::SystemClock::new()) as _,
@@ -502,7 +513,7 @@ fn routes(state: AppState) -> Router {
 
 pub async fn serve(
     listener: tokio::net::TcpListener,
-    cfg: WebConfig,
+    mut cfg: WebConfig,
     assets: &'static AssetSet,
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
@@ -510,6 +521,11 @@ pub async fn serve(
         hosts = %accepted_hosts(&cfg),
         "answering for these host names (others get 421; add yours to [web] allowed_hosts)"
     );
+    if cfg.podcast_stream_base.is_none()
+        && let Ok(at) = listener.local_addr()
+    {
+        cfg.podcast_stream_base = crate::podcasts::stream::base_for(at);
+    }
     let app = router(cfg, assets);
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));

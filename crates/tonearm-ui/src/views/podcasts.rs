@@ -1,8 +1,8 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::podcasts::{
-    Episode, EpisodeRef, EpisodeState, FeedRef, LibraryEpisode, PlayEpisode, PodcastSearch, Show,
-    ShowEpisodes,
+    DISCOVER_LANGUAGES, DiscoverCategories, DiscoverKind, Discovery, Episode, EpisodeRef,
+    EpisodeState, FeedRef, LibraryEpisode, PlayEpisode, PodcastSearch, Show, ShowEpisodes,
 };
 
 use crate::http;
@@ -15,6 +15,31 @@ const SEARCH: &str = "/api/podcasts/search?q=";
 const EPISODES: &str = "/api/podcasts/episodes?feed=";
 const BROWSE: &str = "/api/podcasts/browse";
 const POLL_MS: u64 = 2000;
+const DISCOVER: &str = "/api/podcasts/discover";
+const KEY_SIGNUP: &str = "https://api.podcastindex.org";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Shows,
+    Episodes,
+    Discover,
+}
+
+impl Pane {
+    const ALL: [Self; 3] = [Self::Shows, Self::Episodes, Self::Discover];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Shows => "Shows",
+            Self::Episodes => "Episodes",
+            Self::Discover => "Discover",
+        }
+    }
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|p| *p == self).unwrap_or(0)
+    }
+}
 
 type Found = Option<Result<PodcastSearch, String>>;
 
@@ -73,29 +98,199 @@ pub fn episode_line(e: &Episode) -> String {
 #[component]
 pub fn Podcasts() -> impl IntoView {
     let open: RwSignal<Option<Show>> = RwSignal::new(None);
-    let episodes = RwSignal::new(false);
+    let pane = RwSignal::new(Pane::Shows);
     move || {
         match open.get() {
         Some(show) => view! { <ShowPage show=show open=open/> }.into_any(),
         None => view! {
-            <div class="seg" role="group" aria-label="Podcasts view" style:--n="2" style:--i=move || usize::from(episodes.get()).to_string()>
-                <button type="button" aria-pressed=move || (!episodes.get()).to_string() on:click=move |_| episodes.set(false)>
-                    "Shows"
-                </button>
-                <button type="button" aria-pressed=move || episodes.get().to_string() on:click=move |_| episodes.set(true)>
-                    "Episodes"
-                </button>
+            <div class="seg" role="group" aria-label="Podcasts view" style:--n="3" style:--i=move || pane.get().index().to_string()>
+                {Pane::ALL
+                    .iter()
+                    .map(|p| {
+                        let p = *p;
+                        view! {
+                            <button type="button" aria-pressed=move || (pane.get() == p).to_string() on:click=move |_| pane.set(p)>
+                                {p.label()}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
             </div>
-            {move || {
-                if episodes.get() {
-                    view! { <Browse/> }.into_any()
-                } else {
-                    view! { <Directory open=open/> }.into_any()
-                }
+            {move || match pane.get() {
+                Pane::Episodes => view! { <Browse/> }.into_any(),
+                Pane::Discover => view! { <DiscoverShows open=open/> }.into_any(),
+                Pane::Shows => view! { <Directory open=open pane=pane/> }.into_any(),
             }}
         }
             .into_any(),
     }
+    }
+}
+
+#[component]
+fn KeyHelp(lead: &'static str) -> impl IntoView {
+    view! {
+        <section class="note pad" aria-label="Podcast Index key">
+            <p>{lead}</p>
+            <ol>
+                <li>
+                    "Sign up for a free key at "
+                    <a href=KEY_SIGNUP target="_blank" rel="noopener noreferrer">"api.podcastindex.org"</a>
+                    "."
+                </li>
+                <li>"Copy the key and the secret from the email they send."</li>
+                <li>
+                    "Paste both in "
+                    <a href=Route::Section(Section::Podcasts).href()>"Settings, Podcasts"</a>
+                    "."
+                </li>
+            </ol>
+        </section>
+    }
+}
+
+type Found2 = Option<Result<Discovery, String>>;
+
+#[component]
+fn DiscoverShows(open: RwSignal<Option<Show>>) -> impl IntoView {
+    let st = store();
+    let kind = RwSignal::new(DiscoverKind::Trending);
+    let category = RwSignal::new(String::new());
+    let language = RwSignal::new(String::new());
+    let data: RwSignal<Found2> = RwSignal::new(None);
+    let categories = RwSignal::new(Vec::<String>::new());
+    let keyed = RwSignal::new(false);
+    let turn = StoredValue::new(0u32);
+    let load = move || {
+        let url = format!(
+            "{DISCOVER}?kind={}&category={}&language={}",
+            kind.get_untracked().key(),
+            http::seg(&category.get_untracked()),
+            http::seg(&language.get_untracked()),
+        );
+        let n = turn.get_value() + 1;
+        turn.set_value(n);
+        spawn_local(async move {
+            let got = http::get::<Discovery>(&url).await.map_err(String::from);
+            if turn.try_get_value() == Some(n) {
+                if got.as_ref().is_ok_and(|f| f.key_set) {
+                    keyed.try_set(true);
+                }
+                data.try_set(Some(got));
+            }
+        });
+    };
+    Effect::new(move |_| {
+        kind.track();
+        category.track();
+        language.track();
+        load();
+    });
+    spawn_local(async move {
+        if let Ok(c) = http::get::<DiscoverCategories>("/api/podcasts/discover/categories").await {
+            categories.try_set(c.names);
+        }
+    });
+    let toggle = move |show: Show| {
+        let was = show.subscribed;
+        let path = if was {
+            "/api/podcasts/unsubscribe"
+        } else {
+            "/api/podcasts/subscribe"
+        };
+        spawn_local(async move {
+            match http::post(
+                path,
+                &FeedRef {
+                    feed_id: show.feed_id,
+                },
+            )
+            .await
+            {
+                Ok(_) if was => {
+                    st.flash("Unsubscribed");
+                    load();
+                }
+                Ok(_) => {
+                    st.flash("Subscribed");
+                    open.try_set(Some(Show {
+                        subscribed: true,
+                        ..show
+                    }));
+                }
+                Err(e) => st.flash(&e.text),
+            }
+        });
+    };
+    view! {
+        {move || {
+            keyed
+                .get()
+                .then(|| {
+                    view! {
+                        <div class="pad" role="group" aria-label="Discover filters">
+                            <div class="chips">
+                                {DiscoverKind::ALL
+                                    .iter()
+                                    .map(|k| {
+                                        let k = *k;
+                                        view! {
+                                            <button
+                                                class="chip"
+                                                type="button"
+                                                aria-pressed=move || (kind.get() == k).to_string()
+                                                on:click=move |_| kind.set(k)
+                                            >
+                                                {k.label()}
+                                            </button>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                            <select
+                                class="inp"
+                                aria-label="Category"
+                                on:change=move |e| category.set(event_target_value(&e))
+                            >
+                                <option value="">"Any category"</option>
+                                {move || {
+                                    categories.get().into_iter().map(|c| view! { <option>{c}</option> }).collect_view()
+                                }}
+                            </select>
+                            <select
+                                class="inp"
+                                aria-label="Language"
+                                on:change=move |e| language.set(event_target_value(&e))
+                            >
+                                <option value="">"Any language"</option>
+                                {DISCOVER_LANGUAGES
+                                    .iter()
+                                    .map(|(code, name)| view! { <option value=*code>{*name}</option> })
+                                    .collect_view()}
+                            </select>
+                        </div>
+                    }
+                })
+        }}
+        {move || match data.get() {
+            None => loading("Looking for shows…"),
+            Some(Err(e)) => failed(e),
+            Some(Ok(f)) if !f.key_set => {
+                view! {
+                    <KeyHelp lead="Add your free Podcast Index key and secret to discover shows and to search the web."/>
+                }
+                    .into_any()
+            }
+            Some(Ok(f)) => {
+                let none = f.shows.is_empty();
+                let title = kind.get_untracked().label();
+                view! {
+                    {none.then(|| view! { <p class="muted pad">"Nothing listed for these choices."</p> })}
+                    <Shows title=title shows=f.shows toggle=toggle open=open/>
+                }
+                    .into_any()
+            }
+        }}
     }
 }
 
@@ -281,7 +476,7 @@ fn Browse() -> impl IntoView {
                         .then(|| {
                             view! {
                                 <p class="muted pad">
-                                    "Subscribe to a show and open it once to see its episodes here."
+                                    "Subscribe to a show in Shows or Discover and open it once to see its episodes here."
                                 </p>
                             }
                         })}
@@ -323,7 +518,7 @@ fn browse_row(
 }
 
 #[component]
-fn Directory(open: RwSignal<Option<Show>>) -> impl IntoView {
+fn Directory(open: RwSignal<Option<Show>>, pane: RwSignal<Pane>) -> impl IntoView {
     let st = store();
     let query = RwSignal::new(String::new());
     let found: RwSignal<Found> = RwSignal::new(None);
@@ -406,10 +601,7 @@ fn Directory(open: RwSignal<Option<Show>>) -> impl IntoView {
                     {(!key_set)
                         .then(|| {
                             view! {
-                                <p class="note pad">
-                                    "Add your free Podcast Index key and secret to search the web: "
-                                    <a href=Route::Section(Section::Podcasts).href()>"Settings"</a>
-                                </p>
+                                <KeyHelp lead="Add your free Podcast Index key and secret to search the web and to discover shows."/>
                             }
                         })}
                     <Shows title="Your podcasts" shows=f.subscriptions toggle=toggle open=open/>
@@ -418,7 +610,19 @@ fn Directory(open: RwSignal<Option<Show>>) -> impl IntoView {
                         .then(|| view! { <p class="muted pad">"Nothing found."</p> })}
                     {(empty && q_empty)
                         .then(|| {
-                            view! { <p class="muted pad">"Search for a show to subscribe to it."</p> }
+                            view! {
+                                <p class="muted pad">"Search for a show to subscribe to it."</p>
+                                {key_set
+                                    .then(|| {
+                                        view! {
+                                            <p class="pad">
+                                                <button class="btn" type="button" on:click=move |_| pane.set(Pane::Discover)>
+                                                    "Discover shows"
+                                                </button>
+                                            </p>
+                                        }
+                                    })}
+                            }
                         })}
                 }
                     .into_any()
@@ -591,7 +795,11 @@ fn episode_row(
     let name = e.title.clone();
     let main = match e.state {
         EpisodeState::Downloaded => {
-            let label = if !e.played && e.position_ms > 0 { "Resume" } else { "Play" };
+            let label = if !e.played && e.position_ms > 0 {
+                "Resume"
+            } else {
+                "Play"
+            };
             let ep = e.clone();
             view! {
                 <button
@@ -603,24 +811,57 @@ fn episode_row(
                     {label}
                 </button>
             }
-                .into_any()
+            .into_any()
         }
-        EpisodeState::Downloading => view! {
-            <button class="btn ghost sm" type="button" disabled=true aria-label=format!("Downloading: {name}")>
-                {format!("{}%", e.percent)}
-            </button>
-        }
-            .into_any(),
-        EpisodeState::Remote | EpisodeState::Failed => {
-            let ep = e.clone();
+        EpisodeState::Downloading => {
+            let to_play = e.clone();
+            let label = if !e.played && e.position_ms > 0 {
+                "Resume"
+            } else {
+                "Play"
+            };
+            let play_label = format!("{label} online: {name}");
             view! {
                 <button
-                    class="btn ghost sm"
+                    class="btn sm"
+                    type="button"
+                    aria-label=play_label
+                    on:click=move |_| act("/api/podcasts/play", to_play.clone(), false, "")
+                >
+                    {label}
+                </button>
+                <button class="btn ghost sm" type="button" disabled=true aria-label=format!("Downloading: {name}")>
+                    {format!("{}%", e.percent)}
+                </button>
+            }
+                .into_any()
+        }
+        EpisodeState::Remote | EpisodeState::Failed => {
+            let ep = e.clone();
+            let to_play = e.clone();
+            let label = if !e.played && e.position_ms > 0 {
+                "Resume"
+            } else {
+                "Play"
+            };
+            let play_label = format!("{label} online: {name}");
+            view! {
+                <button
+                    class="btn sm"
+                    type="button"
+                    aria-label=play_label
+                    on:click=move |_| act("/api/podcasts/play", to_play.clone(), false, "")
+                >
+                    {label}
+                </button>
+                <button
+                    class="btn-ic"
                     type="button"
                     aria-label=format!("Download: {name}")
+                    title="Download"
                     on:click=move |_| act("/api/podcasts/download", ep.clone(), false, "Downloading")
                 >
-                    "Download"
+                    <Ic n="download"/>
                 </button>
             }
                 .into_any()
@@ -655,6 +896,12 @@ fn episode_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_three_views_are_numbered_in_the_order_of_the_switch() {
+        let labels: Vec<_> = Pane::ALL.iter().map(|p| (p.index(), p.label())).collect();
+        assert_eq!(labels, [(0, "Shows"), (1, "Episodes"), (2, "Discover")]);
+    }
 
     #[test]
     fn days_are_written_in_iso_form() {

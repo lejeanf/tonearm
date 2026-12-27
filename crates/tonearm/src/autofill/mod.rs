@@ -729,9 +729,6 @@ impl Keeper {
             Some(Hold::ThisQueue) => Some(Quiet::ThisQueue),
             Some(Hold::Automation) => Some(Quiet::Automation),
             None if options.repeat || options.single != Single::Off => Some(Quiet::Repeat),
-            None if now.q.tracks.iter().skip(from).any(|t| is_stream(&t.uri)) => {
-                Some(Quiet::Stream)
-            }
             None if now
                 .q
                 .tracks
@@ -740,6 +737,9 @@ impl Keeper {
                 .any(|t| tonearm_proto::podcasts::is_podcast_uri(&t.uri)) =>
             {
                 Some(Quiet::Podcast)
+            }
+            None if now.q.tracks.iter().skip(from).any(|t| is_stream(&t.uri)) => {
+                Some(Quiet::Stream)
             }
             None => None,
         }

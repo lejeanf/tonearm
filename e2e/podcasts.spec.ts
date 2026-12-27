@@ -94,14 +94,16 @@ test.describe("podcasts", () => {
     await expect(page.getByRole("button", { name: "Resume: Second one" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Play: Third one" })).toBeVisible();
 
+    await page.getByRole("button", { name: "Play online: First one" }).click();
     await page.getByRole("button", { name: "Download: First one" }).click();
     await expect(page.getByRole("button", { name: "Play: First one" })).toBeVisible();
     await page.getByRole("button", { name: "Resume: Second one" }).click();
     await page.getByRole("button", { name: "Remove the download: Third one" }).click();
-    await expect.poll(() => posts.length).toBe(3);
-    expect(posts[0]).toContain('"id":"0123456789abcdef"');
-    expect(posts[1]).toContain('play {"feed_id":11,"id":"1123456789abcdef","from_start":false}');
-    expect(posts[2]).toContain("remove-download");
+    await expect.poll(() => posts.length).toBe(4);
+    expect(posts[0]).toContain('play {"feed_id":11,"id":"0123456789abcdef","from_start":false}');
+    expect(posts[1]).toContain('download {"feed_id":11,"id":"0123456789abcdef"}');
+    expect(posts[2]).toContain('play {"feed_id":11,"id":"1123456789abcdef","from_start":false}');
+    expect(posts[3]).toContain("remove-download");
 
     await page.getByRole("button", { name: "Podcasts" }).click();
     await expect(page.getByRole("searchbox")).toBeVisible();
@@ -155,5 +157,36 @@ test.describe("podcasts", () => {
     expect(last.get("group")).toBe("topic");
     expect(last.get("downloaded")).toBe("1");
     expect(last.get("length")).toBe("any");
+  });
+
+  test("discover lists trending and new shows, filters them, and subscribing opens the show", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await gotoReady(page, `${target.url}/#/podcasts`);
+    await page.getByRole("button", { name: "Discover", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Trending" })).toBeVisible();
+    await expect(page.getByText("Studio Notes")).toBeVisible();
+    await expect(page.getByText("Long Drive")).toBeVisible();
+
+    await page.getByLabel("Language").selectOption("fr");
+    await expect(page.getByText("Studio Notes")).toHaveCount(0);
+    await expect(page.getByText("Long Drive")).toBeVisible();
+    await page.getByLabel("Language").selectOption("");
+    await page.getByLabel("Category").selectOption("Music");
+    await expect(page.getByText("Long Drive")).toHaveCount(0);
+    await expect(page.getByText("Synth Hour")).toBeVisible();
+
+    await page.getByRole("button", { name: "New shows" }).click();
+    await expect(page.getByRole("heading", { name: "New shows" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Subscribe: Synth Hour" }).click();
+    await expect(page.getByRole("heading", { name: "Synth Hour" })).toBeVisible();
+    await page.getByRole("button", { name: "Podcasts" }).click();
+    await page.getByRole("button", { name: "Subscribed: Synth Hour" }).click();
+
+    const asked: string[] = await (await fetch(`${directory!.url}/__seen`)).json();
+    expect(asked).toContain("/podcasts/trending?max=30&lang=fr");
+    expect(asked).toContain("/podcasts/trending?max=30&cat=Music");
+    expect(asked.some((u) => u.startsWith("/recent/feeds?max=30"))).toBe(true);
+    expect(asked.join(" ")).not.toContain("test-key");
   });
 });

@@ -1900,14 +1900,43 @@ lazy chunk, `views/podcasts.rs`).
   playing's picks), the cover and host probes. Keep playing adds nothing while a podcast is the
   current or a later queue entry (`Quiet::Podcast`).
 - **Playing and resuming.** `POST /api/podcasts/play` clears the queue, adds the episode and the newer
-  downloaded, unplayed episodes of the show (oldest first), turns random, repeat and single off so the series
-  plays in order and ends, plays, and seeks to the saved position
+  unplayed episodes of the show (oldest first; see Streaming), turns random, repeat and single off so the
+  series plays in order and ends, plays, and seeks to the saved position
   minus 3 seconds when it is more than 5 seconds in and the episode is not played. A watcher reads the
   player's `status` and `currentsong` every 5 seconds; for a `Podcasts/` file it saves the position
   (when it moved by 10 seconds) and marks the episode played when it ends within 15 seconds of its
   length or the player moves on after that point. Position is stored by Tonearm, not in the player's
   stickers. The −30/−15/+15/+30 buttons in the player seek relative to the current time and show only
-  for `Podcasts/` entries. Each save also stamps the episode's `listened_ms`, as does starting it.
+  for `Podcasts/` and streamed entries. Each save also stamps the episode's `listened_ms`, as does starting it.
+- **Discover.** `GET /api/podcasts/discover?kind=&category=&language=` lists what the directory
+  offers: `kind` is `trending` (`/podcasts/trending`) or `recent` (`/recent/feeds`, shown as New
+  shows), `category` is one name from `GET /api/podcasts/discover/categories`
+  (`/categories/list`, kept a day; commas are dropped before it is sent) and `language` is one of the
+  twelve codes of `DISCOVER_LANGUAGES` (any other value is a 422). Answers are `{key_set, shows}`
+  (30 at most, the same compact show as a search result, `subscribed` set from the subscriptions)
+  and are kept in memory for 10 minutes per kind, category and language (64 lists). Without a
+  key the answer is `key_set: false` and nothing goes out. What goes out is the kind and the two
+  filters, signed like a search. The page's third switch, **Discover**, draws the lists, a chip for
+  each kind and a category and a language menu; subscribing from it opens the show. Without a key it
+  shows the steps to get one (the directory's sign-up address and the Settings page), as does the
+  Shows view; with a key and no subscription the Shows view offers **Discover shows**.
+- **Streaming.** An episode that is not downloaded plays from the feed's address without being
+  saved. The player never receives that address: the queue entry is
+  `http://127.0.0.1:<port>/podcast-audio/<feed>/<id>?k=<key>` (the listening port, loopback form,
+  from `podcasts::stream::base_for`; a server bound to another specific address has no streaming). The key comes from the system's randomness; without it no key exists and nothing is streamed. An MPD reached over `TONEARM_MPD_TCP` on another machine cannot use a loopback address, so streaming does not work there.
+  `GET /podcast-audio/{feed}/{id}` answers only a caller whose peer address is loopback, that carries
+  no `X-Forwarded-For`, `Forwarded` or `X-Real-IP` header and whose `k` equals the random key made at
+  start (compared in constant time); anything else is a 403 with no body. It opens the stored
+  enclosure through `Fetcher::open`, which resolves every name, refuses non-public addresses at every
+  hop (at most 5 redirects, https only) and passes at most one plain `bytes=N-M` range, and relays the
+  body with `200` or `206`, `Accept-Ranges`, `Content-Length` and `Content-Range`, so the player can
+  seek when the host honours ranges (otherwise a resume starts from the beginning and a failed seek
+  is ignored). The page sees the episode's title and show (set as tags on the queue entry with
+  `addtagid`) and the stream address of this machine, never the enclosure address. Position, played
+  mark, `listened_ms`, the skip buttons and Keep playing's silence (`Quiet::Podcast`) work as for a
+  downloaded file: `podcasts::stream_ref` tells the watcher which episode a queue entry is, and an
+  unknown length comes from the feed's duration. The queue gets the episode and up to 5 newer
+  unplayed ones (downloaded ones as files, the rest as streams).
 - **Browsing.** `GET /api/podcasts/browse` takes `group` (`continue`, `new`, `topic`, `length`, `host`,
   `because`) and the filters `category`, `language`, `length` (`any`, `short`, `medium`, `long`),
   `recent` (`any`, `week`, `month`, `year`), `hide_explicit`, `downloaded` and `unplayed` (`1` to turn on).
