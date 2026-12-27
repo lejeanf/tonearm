@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import { startFakeGitHub } from "./fake-github.mjs";
 import { launchFake } from "./fake-server.mjs";
-import { gotoReady, useServer } from "./helpers";
+import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
 
 const github = fileURLToPath(new URL("./fake-github.mjs", import.meta.url));
 
@@ -115,9 +115,6 @@ test("check now lists the releases, and the chip shows pre-releases", async ({ p
   const newest = page.locator("li.ver", { hasText: "9.0.0" });
   await expect(newest.locator(".tag")).toHaveText("Latest");
   await expect(newest.getByRole("button", { name: "Install 9.0.0" })).toBeVisible();
-  await expect(page.getByText("The newest stable release")).toBeHidden();
-  await newest.locator("summary").click();
-  await expect(page.getByText("The newest stable release")).toBeVisible();
   const betas = page.getByRole("button", { name: "Betas" });
   await betas.click();
   await expect(betas).toHaveAttribute("aria-pressed", "true");
@@ -132,6 +129,44 @@ test("check now lists the releases, and the chip shows pre-releases", async ({ p
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(kept.getByText(/Restarts Tonearm/)).toBeVisible();
   await expect(page.getByText(/installer helper is not set up/)).toHaveCount(0);
+});
+
+test("the notes of a newer version are open and formatted, those of an older one open on a tap", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Check now" }).click();
+  const newest = page.locator("li.ver", { hasText: "9.0.0" });
+  const notes = newest.locator(".vnotes");
+  await expect(notes.getByRole("heading")).toHaveText(["Added", "Fixed"]);
+  await expect(notes.getByRole("listitem")).toHaveCount(5);
+  await expect(notes.locator("strong").first()).toHaveText("Sleep timer.");
+  await expect(notes.getByRole("link", { name: "the guide" })).toHaveAttribute("href", "https://example.com/guide");
+  await expect(notes.locator("code")).toHaveText("<b>Live</b>");
+  await expect(notes).not.toContainText("**");
+  const row = newest.getByRole("button", { name: /^9\.0\.0/ });
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await newest.getByRole("button", { name: "Install 9.0.0" }).click();
+  await expect(newest.getByRole("button", { name: "Tap again to install 9.0.0" })).toBeVisible();
+  await expect(notes.getByRole("heading")).toHaveCount(2);
+  await expectNoSeriousAxe(page);
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await expect(notes).toBeHidden();
+  const old = page.locator("li.ver", { hasText: "0.0.1" });
+  await expect(old.getByText("An old release")).toHaveCount(0);
+  await old.getByRole("button", { name: /^0\.0\.1/ }).click();
+  await expect(old.getByText("An old release")).toBeVisible();
+});
+
+test("notes that could not be fetched can be asked for again", async ({ page }) => {
+  let broken = true;
+  await page.route("**/api/updates/notes/9.0.0", (route) => (broken ? route.abort() : route.continue()));
+  await open(page);
+  await page.getByRole("button", { name: "Check now" }).click();
+  const notes = page.locator("li.ver", { hasText: "9.0.0" }).locator(".vnotes");
+  await expect(notes.getByRole("alert")).toHaveText("Tonearm could not be reached");
+  broken = false;
+  await notes.getByRole("button", { name: "Try again" }).click();
+  await expect(notes.getByRole("heading")).toHaveText(["Added", "Fixed"]);
 });
 
 test("install asks for a second tap, then shows its progress and why it stopped", async ({ page }) => {

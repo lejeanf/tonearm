@@ -2,9 +2,21 @@ import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { listen } from "./fake-server.mjs";
 
+const NOTES = `### Added
+
+- **Sleep timer.** Choose a time in **Settings > Playback** and the music fades out at its end.
+  - It also stops a radio station.
+- **Bigger covers** on the album page.
+
+### Fixed
+
+- **The queue keeps its place** after a song is removed. See [the guide](https://example.com/guide).
+- A folder named \`<b>Live</b>\` is shown as it is written.
+`;
+
 export const RELEASES = [
   { version: "9.1.0-rc.1", prerelease: true, date: "2026-12-05", body: "A beta for the brave" },
-  { version: "9.0.0", prerelease: false, date: "2026-12-01", body: "The newest stable release" },
+  { version: "9.0.0", prerelease: false, date: "2026-12-01", body: NOTES },
   { version: "0.0.1", prerelease: false, date: "2026-01-02", body: "An old release" },
 ];
 

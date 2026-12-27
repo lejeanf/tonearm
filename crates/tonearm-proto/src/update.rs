@@ -26,8 +26,6 @@ pub struct Release {
     pub version: String,
     pub date: String,
     pub prerelease: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub notes: String,
     pub installable: bool,
 }
 
@@ -225,7 +223,6 @@ mod tests {
                 version: "0.2.0".into(),
                 date: "2026-12-06".into(),
                 prerelease: false,
-                notes: "Fixes".into(),
                 installable: true,
             }],
             checked_at: Some(1),

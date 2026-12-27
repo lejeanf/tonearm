@@ -8,6 +8,13 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Settings > Updates shows what is new in each version.** Tap a version to read its full notes,
+  with headings and lists. When a newer version is out, its notes are already open above the
+  older ones. Versions up to 1.1.1 keep the short list of technical changes they were published
+  with.
+
 ## [1.1.1] - 2026-12-27
 
 ### Fixed
