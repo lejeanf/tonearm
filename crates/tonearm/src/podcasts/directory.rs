@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use sha1::{Digest, Sha1};
-use tonearm_proto::podcasts::{MAX_SEARCH_LEN, Show};
+use tonearm_proto::podcasts::{DiscoverKind, MAX_SEARCH_LEN, Show, is_discover_language};
 
 use crate::net::fetch::encode;
 use crate::net::{Fetcher, Request};
@@ -109,6 +109,7 @@ pub fn parse_show(v: &Value) -> Option<Show> {
             .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
         newest_ms: v
             .get("newestItemPubdate")
+            .or_else(|| v.get("newestItemPublishTime"))
             .and_then(Value::as_u64)
             .map_or(0, |s| s.saturating_mul(1000)),
         explicit: v.get("explicit").and_then(Value::as_bool).unwrap_or(false),
@@ -121,6 +122,38 @@ pub fn parse_search(v: &Value) -> Vec<Show> {
         .and_then(Value::as_array)
         .map(|feeds| feeds.iter().filter_map(parse_show).take(RESULTS).collect())
         .unwrap_or_default()
+}
+
+pub fn discover_path(kind: DiscoverKind, category: &str, language: &str) -> String {
+    let base = match kind {
+        DiscoverKind::Trending => "/podcasts/trending",
+        DiscoverKind::Recent => "/recent/feeds",
+    };
+    let mut path = format!("{base}?max={RESULTS}");
+    if is_discover_language(language) {
+        path.push_str(&format!("&lang={language}"));
+    }
+    let category: String = clean(category, 60).chars().filter(|c| *c != ',').collect();
+    if !category.is_empty() {
+        path.push_str(&format!("&cat={}", encode(&category)));
+    }
+    path
+}
+
+pub fn parse_categories(v: &Value) -> Vec<String> {
+    let mut names: Vec<String> = v
+        .get("feeds")
+        .and_then(Value::as_array)
+        .map(|all| {
+            all.iter()
+                .map(|c| text(c, "name"))
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
 }
 
 pub fn parse_feed(v: &Value) -> Option<Show> {
@@ -183,6 +216,24 @@ impl Directory {
         }
         let path = format!("/search/byterm?q={}&max={RESULTS}&clean=false", encode(&q));
         Ok(parse_search(&self.get(&path, key, secret).await?))
+    }
+
+    pub async fn discover(
+        &self,
+        kind: DiscoverKind,
+        category: &str,
+        language: &str,
+        key: &str,
+        secret: &str,
+    ) -> Result<Vec<Show>, String> {
+        let path = discover_path(kind, category, language);
+        Ok(parse_search(&self.get(&path, key, secret).await?))
+    }
+
+    pub async fn categories(&self, key: &str, secret: &str) -> Result<Vec<String>, String> {
+        Ok(parse_categories(
+            &self.get("/categories/list", key, secret).await?,
+        ))
     }
 
     pub async fn feed(
@@ -259,6 +310,41 @@ mod tests {
         v["artwork"] = json!("http://img.example.com/a.jpg");
         v["image"] = json!("javascript:alert(1)");
         assert_eq!(parse_show(&v).unwrap().image, "");
+    }
+
+    #[test]
+    fn a_discovery_is_asked_for_with_its_filters_encoded() {
+        assert_eq!(
+            discover_path(DiscoverKind::Trending, "", ""),
+            "/podcasts/trending?max=30"
+        );
+        assert_eq!(
+            discover_path(DiscoverKind::Recent, "News & Politics", "fr"),
+            "/recent/feeds?max=30&lang=fr&cat=News%20%26%20Politics"
+        );
+        assert_eq!(
+            discover_path(DiscoverKind::Trending, "Arts,Music\n", "xx"),
+            "/podcasts/trending?max=30&cat=ArtsMusic"
+        );
+    }
+
+    #[test]
+    fn categories_are_the_sorted_unique_names() {
+        let v = json!({"status": "true", "feeds": [
+            {"id": 2, "name": " Music "}, {"id": 1, "name": "Arts"}, {"id": 3, "name": "Music"},
+            {"id": 4, "name": ""}, {"id": 5}, 7
+        ]});
+        assert_eq!(parse_categories(&v), vec!["Arts", "Music"]);
+        assert!(parse_categories(&json!({"status": "true"})).is_empty());
+    }
+
+    #[test]
+    fn a_trending_feed_without_a_pubdate_still_becomes_a_show() {
+        let v = json!({"feeds": [{"id": 3, "title": "Hot", "url": "https://f.example.com/h.xml",
+            "newestItemPublishTime": 1_700_000_000u64, "language": "en"}]});
+        let shows = parse_search(&v);
+        assert_eq!(shows.len(), 1);
+        assert_eq!(shows[0].newest_ms, 1_700_000_000_000);
     }
 
     #[test]

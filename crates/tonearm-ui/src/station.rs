@@ -55,7 +55,7 @@ pub fn genre_line(s: &Station) -> String {
 }
 
 pub fn is_stream(t: &Track) -> bool {
-    t.uri.contains("://")
+    t.uri.contains("://") && !tonearm_proto::podcasts::is_podcast_uri(&t.uri)
 }
 
 pub fn stream_title(t: &Track) -> Option<String> {

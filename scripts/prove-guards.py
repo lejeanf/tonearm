@@ -1257,8 +1257,16 @@ MUTATIONS = [
         "lib|podcasts::play::tests::a_resumed",
         "left == right",
         "podcasts/play.rs",
-        '["random 0", "repeat 0", "single 0", "play 0"]',
-        '["play 0"]',
+        "lines.extend(IN_ORDER.map(str::to_owned));",
+        'lines.push("play 0".to_owned());',
+    ),
+    (
+        "a streamed podcast series played in any order",
+        "podcasts|a_streamed_series",
+        "is still on",
+        "podcasts/play.rs",
+        "    for line in IN_ORDER {",
+        '    for line in ["play 0"] {',
     ),
     (
         "Keep playing: a disliked song picked",
