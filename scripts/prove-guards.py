@@ -2648,6 +2648,22 @@ MUTATIONS = [
         "            n.parse().ok()?\n",
     ),
     (
+        "library list: a file with more after the date pruned as a list",
+        "lib|library::list::tests::only_the_oldest_lists_past_the_kept_ones_go_and_never_a_bigger_one",
+        "panicked",
+        "library/list.rs",
+        "        None if nth.is_empty() => 1,\n",
+        "        None => 1,\n",
+    ),
+    (
+        "library list: a shrink measured against a later day's list",
+        "lib|library::list::tests::a_shrink_is_measured_against_the_list_of_its_day_when_a_later_one_exists",
+        "2026-12-26-2.json",
+        "library/list.rs",
+        "            let there = if last == Some(kept) {\n",
+        "            let there = if last != Some(kept) {\n",
+    ),
+    (
         "library list: its status answered to another site",
         "gate::every_route_answers",
         "/api/library-list",
