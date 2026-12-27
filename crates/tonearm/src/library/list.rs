@@ -695,6 +695,24 @@ mod tests {
     }
 
     #[test]
+    fn a_shrink_is_measured_against_the_list_of_its_day_when_a_later_one_exists() {
+        let rig = Rig::new("list-later-day");
+        let nas = rig.dir.join("nas");
+        write(&rig.places, &library(10), DAY, WHEN).unwrap();
+        let today = std::fs::read(nas.join(named(DAY, 1))).unwrap();
+        write(&rig.places, &library(5), "2026-12-28", WHEN).unwrap();
+        let done = write(&rig.places, &library(6), DAY, WHEN).unwrap();
+        assert_eq!(
+            done.file.as_deref(),
+            Some("tonearm-library-list-2026-12-26-2.json"),
+            "6 albums against the 10 of the day is a shrink"
+        );
+        assert_eq!(std::fs::read(nas.join(named(DAY, 1))).unwrap(), today);
+        assert_eq!(read(&nas.join(named(DAY, 2))).unwrap().album_count, 6);
+        assert_eq!(rig.on_the_nas().len(), 3);
+    }
+
+    #[test]
     fn only_a_date_and_a_count_from_two_name_a_list() {
         let key = dated;
         assert_eq!(
@@ -716,6 +734,9 @@ mod tests {
             "tonearm-library-list-2026-12-26-.json",
             "tonearm-library-list-2026-12-26-2x.json",
             "tonearm-library-list-2026-12-26-+2.json",
+            "tonearm-library-list-2026-12-26x.json",
+            "tonearm-library-list-2026-12-26.bak.json",
+            "tonearm-library-list-2026-12-262.json",
             "tonearm-library-list-2026-12-26-99999999999.json",
             "tonearm-library-list-2026-12-2.json",
             "tonearm-library-list-2026x12-26.json",
@@ -855,6 +876,15 @@ mod tests {
         std::fs::write(nas.join(name(2)), vec![b'x'; 11]).unwrap();
         std::fs::write(nas.join("notes.txt"), b"mine").unwrap();
         std::fs::create_dir(nas.join(format!("{PREFIX}2026-10-01.json"))).unwrap();
+        let strays = [
+            format!("{PREFIX}2026-09-01x.json"),
+            format!("{PREFIX}2026-09-02.bak.json"),
+        ];
+        for stray in &strays {
+            std::fs::write(nas.join(stray), b"mine").unwrap();
+        }
+        let ours = lists(&nas).unwrap();
+        assert!(strays.iter().all(|s| !ours.contains(s)), "{ours:?}");
         assert_eq!(prune(&nas, 6), 0);
         assert_eq!(prune(&nas, 7), 0);
         assert_eq!(prune(&nas, 3), 2);
@@ -864,6 +894,8 @@ mod tests {
             left,
             [
                 "notes.txt".to_owned(),
+                strays[0].clone(),
+                strays[1].clone(),
                 format!("{PREFIX}2026-10-01.json"),
                 name(2),
                 name(4),
