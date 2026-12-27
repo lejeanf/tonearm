@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
 ### Added
 
 - **Keep playing has two modes**, chosen on the queue page or in **Settings > Playback**.
