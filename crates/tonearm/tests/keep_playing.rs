@@ -18,7 +18,7 @@ use tonearm::settings::{Settings, Values};
 use tonearm_proto::automation::{Action, Rule, Trigger};
 use tonearm_proto::keep_playing::Quiet;
 use tonearm_proto::library::LibItem;
-use tonearm_proto::setting::{PLAYBACK_KEEP_PLAYING, ROOM_CUEMIX_URL};
+use tonearm_proto::setting::{PLAYBACK_KEEP_PLAYING, PLAYBACK_KEEP_PLAYING_MODE, ROOM_CUEMIX_URL};
 use tonearm_proto::{ClientMsg, Command, KeepAct, KeepPlaying, Rating, ServerMsg, Single};
 
 type Failed = Box<dyn std::error::Error>;
@@ -1551,5 +1551,54 @@ async fn songs_you_already_heard_may_be_suggested_in_a_small_library() -> TestRe
         assert_eq!(removed, 0, "shuffle {shuffle}");
         rig.stays(there).await?;
     }
+    Ok(())
+}
+
+fn by_album() -> Values {
+    Values::from([(PLAYBACK_KEEP_PLAYING_MODE.to_owned(), "albums".to_owned())])
+}
+
+fn album_of(songs: &[String]) -> HashSet<&str> {
+    songs.iter().map(|u| artist(u)).collect()
+}
+
+#[tokio::test]
+async fn whole_albums_follow_one_after_the_other() -> TestResult {
+    let mut rig = Rig::with("albums", songs(20, 6), by_album()).await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(7).await?;
+    let first = artist(&q[1]).to_owned();
+    assert_ne!(first, "Artist 0", "another artist");
+    let whole = |a: &str| -> Vec<String> {
+        let n = a.trim_start_matches("Artist ").parse().unwrap_or_default();
+        (1..=6).map(|s| path(n, s)).collect()
+    };
+    assert_eq!(q[1..], whole(&first), "a whole album, in order");
+    assert_eq!(rig.suggested(6).await?.songs[0].why, "Krautrock, 1975");
+    for _ in 0..3 {
+        rig.next_song().await?;
+    }
+    rig.stays(7).await?;
+    rig.next_song().await?;
+    let q = rig.queue_of(13).await?;
+    let second = artist(&q[7]);
+    assert!(second != first && second != "Artist 0", "{second} again");
+    assert_eq!(q[7..], whole(second));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_other_mode_replaces_what_is_to_come() -> TestResult {
+    let mut rig = Rig::with("mode", songs(20, 6), Values::new()).await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    assert_eq!(album_of(&q).len(), 11, "every song by another artist");
+    rig.settings.set(PLAYBACK_KEEP_PLAYING_MODE, "albums")?;
+    let q = rig.queue_of(7).await?;
+    assert_eq!(album_of(&q[1..]).len(), 1, "one album: {q:?}");
+    rig.settings.set(PLAYBACK_KEEP_PLAYING_MODE, "radio")?;
+    let q = rig.queue_of(11).await?;
+    assert_eq!(album_of(&q).len(), 11);
+    assert!(rig.mpd.mpd.is_playing());
     Ok(())
 }

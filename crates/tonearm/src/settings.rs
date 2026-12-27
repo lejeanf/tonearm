@@ -11,7 +11,7 @@ pub const FILE_NAME: &str = "settings.json";
 
 pub type Values = BTreeMap<String, String>;
 
-const KNOWN: [(&str, &str); 18] = [
+const KNOWN: [(&str, &str); 19] = [
     (setting::LIDARR_URL, ""),
     (setting::SLSKD_URL, ""),
     (setting::SLSKD_DOWNLOADS, ""),
@@ -30,6 +30,7 @@ const KNOWN: [(&str, &str); 18] = [
     (setting::PLAYBACK_REPLAYGAIN, "off"),
     (setting::PLAYBACK_GAPLESS, "on"),
     (setting::PLAYBACK_KEEP_PLAYING, "on"),
+    (setting::PLAYBACK_KEEP_PLAYING_MODE, "radio"),
 ];
 
 fn with_known(mut defaults: Values) -> Values {
@@ -67,6 +68,10 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         setting::PLAYBACK_REPLAYGAIN if setting::REPLAYGAINS.contains(&value) => {
             Ok(value.to_owned())
         }
+        setting::PLAYBACK_KEEP_PLAYING_MODE if setting::KEEP_PLAYING_MODES.contains(&value) => {
+            Ok(value.to_owned())
+        }
+        setting::PLAYBACK_KEEP_PLAYING_MODE => Err("Expected radio or albums".to_owned()),
         setting::PLAYBACK_REPLAYGAIN => Err("Expected off, track or album".to_owned()),
         setting::UPDATE_INTERVAL_H if setting::UPDATE_INTERVALS.contains(&value) => {
             Ok(value.to_owned())

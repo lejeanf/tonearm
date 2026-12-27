@@ -1,8 +1,9 @@
 use leptos::prelude::*;
 use tonearm_proto::keep_playing::Quiet;
-use tonearm_proto::{Command, KeepAct, KeepPlaying};
+use tonearm_proto::{Command, KeepAct, KeepPlaying, setting};
 
-use crate::ui::{Answer, Switch, echoed, store};
+use super::updates::bound_choice;
+use crate::ui::{Answer, Seg, Switch, echoed, store};
 use crate::ws::Conn;
 
 fn act(conn: Conn, act: KeepAct) {
@@ -33,6 +34,16 @@ pub(super) fn keep_switch(conn: Conn) -> RwSignal<bool> {
     })
 }
 
+pub(super) const MODES: &[&str] = &["Radio mix", "Albums"];
+
+pub(super) fn keep_mode(conn: Conn) -> RwSignal<usize> {
+    let (key, values) = (
+        setting::PLAYBACK_KEEP_PLAYING_MODE,
+        &setting::KEEP_PLAYING_MODES,
+    );
+    bound_choice(conn, key, values, 0)
+}
+
 fn status(k: &KeepPlaying, listed: bool) -> &'static str {
     match k.quiet {
         _ if !k.on => "The music stops at the end of your queue.",
@@ -54,6 +65,7 @@ fn status(k: &KeepPlaying, listed: bool) -> &'static str {
 pub(super) fn KeepHead(#[prop(into)] listed: Signal<bool>) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let on = keep_switch(conn);
+    let mode = keep_mode(conn);
     let held = Memo::new(move |_| {
         conn.keep
             .with(|k| k.on && matches!(k.quiet, Some(Quiet::ThisQueue | Quiet::Automation)))
@@ -92,6 +104,9 @@ pub(super) fn KeepHead(#[prop(into)] listed: Signal<bool>) -> impl IntoView {
                 }
             }}
             <Switch on=on label="Keep playing"/>
+        </div>
+        <div class="kp-mode" hidden=move || !on.get()>
+            <Seg label="Keep playing with" options=MODES value=mode/>
         </div>
         <p class="kp-say muted">{move || conn.keep.with(|k| status(k, listed.get()))}</p>
     }

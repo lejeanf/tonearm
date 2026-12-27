@@ -1,3 +1,4 @@
+mod mood;
 pub mod pick;
 mod state;
 
@@ -69,6 +70,7 @@ pub struct KeepPlaying {
 impl KeepPlaying {
     pub fn start(cfg: Config) -> Self {
         let on = cfg.settings.get(setting::PLAYBACK_KEEP_PLAYING) == "on";
+        let by_album = by_album(&cfg.settings);
         let first = View {
             on,
             ..View::default()
@@ -111,6 +113,7 @@ impl KeepPlaying {
             skipped: None,
             had_songs: false,
             random: false,
+            by_album,
             touches: 0,
             explained: 0,
             failures: 0,
@@ -212,6 +215,7 @@ struct Keeper {
     skipped: Option<u32>,
     had_songs: bool,
     random: bool,
+    by_album: bool,
     touches: u64,
     explained: u64,
     failures: u8,
@@ -260,6 +264,10 @@ impl<'a> Now<'a> {
     fn uris(&self, from: usize) -> impl Iterator<Item = String> + '_ {
         self.q.tracks.iter().skip(from).map(|t| t.uri.clone())
     }
+}
+
+fn by_album(settings: &Settings) -> bool {
+    settings.get(setting::PLAYBACK_KEEP_PLAYING_MODE) == "albums"
 }
 
 fn is_stream(uri: &str) -> bool {
@@ -478,11 +486,13 @@ impl Keeper {
             return;
         }
         let known = self.known.clone();
-        let seen = (self.random, self.touches, self.skipped_disliked);
+        let modes = (self.random, self.by_album);
+        let seen = (self.touches, self.skipped_disliked);
         if self.settle(&now).await {
             if std::mem::take(&mut self.behind) {
                 self.known = known;
-                (self.random, self.touches, self.skipped_disliked) = seen;
+                (self.random, self.by_album) = modes;
+                (self.touches, self.skipped_disliked) = seen;
             }
             return;
         }
@@ -571,6 +581,11 @@ impl Keeper {
         let options = &now.p.options;
         let shuffled = options.random && !self.random;
         self.random = options.random;
+        let by_album = by_album(&self.settings);
+        let other_mode = std::mem::replace(&mut self.by_album, by_album) != by_album;
+        if other_mode {
+            self.few = Weak::new();
+        }
         let ours: HashSet<u32> = self.st.songs.iter().map(|k| k.id).collect();
         let first = self
             .st
@@ -596,6 +611,7 @@ impl Keeper {
             || self.st.hold.is_some()
             || looped
             || shuffled
+            || other_mode
             || options.random && last_new.is_some()
         {
             self.drop_ahead(now).await;
@@ -832,7 +848,9 @@ impl Keeper {
             lately.splice(0..0, now.uris(0).take(ahead_from));
         }
         let before: Vec<String> = if random {
-            current.collect()
+            let from = self.st.offered.len().saturating_sub(pick::ARTIST_APART - 2);
+            let offered = self.st.offered[from..].iter().cloned();
+            offered.chain(current).collect()
         } else {
             let from = now.q.tracks.len().saturating_sub(pick::ARTIST_APART - 1);
             now.uris(from).collect()
@@ -840,6 +858,8 @@ impl Keeper {
         let skips = self.st.skips.iter().filter(|(_, n)| **n >= SKIPS_TO_DROP);
         let dropped: HashSet<String> = skips.map(|(artist, _)| artist.clone()).collect();
         let of = Arc::downgrade(&index);
+        let (played, by_album) = (self.st.played, self.by_album);
+        let heard = self.st.albums.clone();
         let picked = tokio::task::spawn_blocking(move || {
             let ready = ready.unwrap_or_else(|| Arc::new(Prepared::new(&index)));
             let ask = Ask {
@@ -851,8 +871,14 @@ impl Keeper {
                 taste: &taste,
                 seed: crate::util::seed(),
                 want: BATCH.saturating_sub(ahead),
+                played,
             };
-            let picks = pick::pick(&ready, &index, &ask).map(|picks| {
+            let picks = if by_album {
+                pick::pick_album(&ready, &index, &ask, &heard)
+            } else {
+                pick::pick(&ready, &index, &ask)
+            };
+            let picks = picks.map(|picks| {
                 picks
                     .into_iter()
                     .map(|p| Kept {
@@ -886,6 +912,11 @@ impl Keeper {
         for mut song in songs.iter().cloned() {
             let Ok(uri) = quote(&song.uri) else { continue };
             self.st.offer(&song.uri);
+            if self.by_album
+                && let Some((al, _)) = self.library.index().track(&song.uri)
+            {
+                self.st.heard_album(al.id);
+            }
             match lease.command(&format!("addid {uri}")).await {
                 Ok(r) => {
                     if let Some(id) = r.get("Id").and_then(|id| id.parse().ok()) {
@@ -904,6 +935,7 @@ impl Keeper {
             }
         }
         let Ok(mut after) = status(&mut lease).await else {
+            self.st.played += added.len();
             self.st.songs.extend(added);
             return true;
         };
@@ -914,6 +946,7 @@ impl Keeper {
                 .song_id
                 .is_some_and(|id| now.at.contains_key(&id) || ours(&id));
         if still_there {
+            self.st.played += added.len();
             self.st.songs.extend(added);
         } else {
             let ids: Vec<u32> = added.iter().map(|k| k.id).collect();

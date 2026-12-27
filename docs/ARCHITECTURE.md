@@ -85,7 +85,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
-| `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the choice of songs (`pick`, pure). |
+| `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the choice of songs or an album (`pick`, pure), the mood of a genre (`mood`, pure). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
 | `fileerror.rs` | `FileError`: why a file could not be read, written or moved, the sentence the page shows for it and whether trying again can help. Tags & names, Duplicates and the trash share it. |
 | `jobs.rs` | One long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end, a count of what moved and failed (`step`, with the keys to try again), a queue of work that joins the running job (`Queue`) and a guard that ends the job if its task panics. [Writing](#writing) and [the trash](#trash) use it. |
@@ -250,7 +250,7 @@ What `tonearm-proto` means beyond its names. Each feature section below has the 
 - Setting values (`on`/`off` are strings; the default is named first): the cuemix address is
   `http://host[:port]` or empty; Headphones box on; history hours 24 (6, 12, 168); automatic
   updates off; artist photos on (off: album covers only); crossfade 2 s (`CROSSFADES`);
-  ReplayGain off (`REPLAYGAINS`); no crossfade inside an album on; Keep playing on; Lidarr
+  ReplayGain off (`REPLAYGAINS`); no crossfade inside an album on; Keep playing on, with the radio mix; Lidarr
   `http://host:8686` with an optional URL base, or empty; slskd's address, empty is off, and
   its download folder as Lidarr sees it (for a Soulseek folder the user gives); Lidarr's
   root folder and profiles by Lidarr's names, empty is the first; similar artists
@@ -1540,23 +1540,46 @@ and the count starts anew once a song has played. However many *Next* commands a
 the song changes, that song counts as skipped once. A skip belongs to the song the engine shows
 as current when the command arrives, so it counts however far behind the task is.
 
+**The mode** is the setting `playback.keep_playing_mode`: `radio` (default) or `albums`. A change
+takes out the suggestions that were not played and fills again.
+
 **The choice** (`pick.rs`) is a pure function of the prepared index, the queue, the ratings and a
 seed. Seeds are the last 20 songs the listener chose, liked suggestions and the listener's songs
-ahead. Against its best seed a song gets 3 points for a genre in common (1.5 for a shared word),
-2 for the same artist and up to 1 for the year (all of it within 5 years, none from 20). Songs
-with 1.5 points or more come first, then any points, then liked songs, then the rest; inside a
-step the draw is random with weight points² × the [rating's weight](#ratings). An album without a
-genre takes the artist's most common one, and a track on a compilation counts for its own
-artist.
+ahead. Against its best seed a song gets 3 points for a genre in common, 1.5 for a shared word, up
+to 1.5 for a close mood or 2 for the same artist, whichever is most, and up to 1 for the year (all
+of it within 5 years, none from 20). Songs with 0.75 points or more before the year are close; then
+come any points, then liked songs, then the rest. An album without a genre takes the artist's most
+common one, and a track on a compilation counts for its own artist.
 
-Never picked: disliked songs, albums and artists, songs shorter than 1 or longer than 15
-minutes, what is ahead in the queue, a suggestion the listener removed, an artist whose
-suggestions were skipped twice. Loosened in this order when a library is too small: one song per
-album in a batch, 4 songs between two of an artist, no song offered or played lately (the latest
-half of the library stays out).
+**Mood** (`mood.rs`) comes from tags alone: a table gives each known genre an energy, a brightness
+and a family, and a few title words calm or lift a song. Two moods are close by their distance in
+energy and brightness; another family counts for less than half. Nothing is measured from the
+sound.
+
+**Radio mix.** The draw is random with weight points² × the [rating's weight](#ratings), divided
+by the square root of the artist's number of songs, halved for each of the artist's songs among the
+last 60, and multiplied by how well the song fits the moment. The moment is an arc of 12 songs
+around the mean energy of the seeds: it climbs for five, peaks, falls and rests; a sudden change of
+brightness also counts against a song. The place in the arc is saved and starts again with a new
+queue. Loosened in this order when too little fits: 11 songs between two of an artist, then 7, then
+songs that are less close, then one song per album in a batch, then 3 songs between two of an
+artist, 1, none, and last no song offered or played lately (the latest half of the library stays
+out). Widening the genre before repeating an artist is what keeps a small genre from going round.
+
+**Albums.** One whole album is added at a time, in track order, without its disliked songs. An
+album needs 4 songs or 20 minutes, at most 3 hours, and no more than half of it disliked. Its first
+song is scored as above; the weight is divided by the artist's number of albums. Three other artists come between
+two albums of one, and an album added before, or half of it played or offered lately, waits. Close
+albums come first, then less close ones, then nearer repeats of an artist, then albums heard before
+(never the latest half).
+
+Never picked: disliked songs, albums and artists, what is ahead in the queue, a suggestion the
+listener removed, an artist whose suggestions were skipped twice, and in the radio mix songs shorter
+than 1 or longer than 15 minutes.
 
 The reason sent with a song is the strongest signal of its best seed: "Krautrock, 1975", "Deep
-House, close to House", "More by Neu!", "From 1975", "You like this", "Random pick".
+House, close to House", "Funk, a mood like Disco", "More by Neu!", "From 1975", "You like this",
+"Random pick".
 
 **After a restart** the saved suggestions are matched with the queue by id and path, or by the
 longest run of the same paths at its end when MPD numbered it anew; what does not match is the
@@ -1877,7 +1900,8 @@ lazy chunk, `views/podcasts.rs`).
   playing's picks), the cover and host probes. Keep playing adds nothing while a podcast is the
   current or a later queue entry (`Quiet::Podcast`).
 - **Playing and resuming.** `POST /api/podcasts/play` clears the queue, adds the episode and the newer
-  downloaded, unplayed episodes of the show (oldest first), plays, and seeks to the saved position
+  downloaded, unplayed episodes of the show (oldest first), turns random, repeat and single off so the series
+  plays in order and ends, plays, and seeks to the saved position
   minus 3 seconds when it is more than 5 seconds in and the episode is not played. A watcher reads the
   player's `status` and `currentsong` every 5 seconds; for a `Podcasts/` file it saves the position
   (when it moved by 10 seconds) and marks the episode played when it ends within 15 seconds of its

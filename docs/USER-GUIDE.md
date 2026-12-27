@@ -709,8 +709,19 @@ The **queue** shows what is playing, what comes next and a short history. Reorde
 arrows, remove a track with the cross, switch shuffle and repeat on or off, **Add to
 playlist** to keep it in a new or existing playlist, or **Clear** to empty it.
 
-**Keep playing.** When your queue is about to end, Tonearm adds songs from your own library that
-go with it: the same genre, the same artist or the same years, never something you dislike. They
+**Keep playing.** When your queue is about to end, Tonearm adds music from your own library that
+goes with it, never something you dislike. Choose how under its switch, or in Settings > Playback:
+
+- **Radio mix**: song by song, from artist to artist, in your genre and moods close to it. The
+  energy builds, peaks and rests over about twelve songs, like a radio show. The mood is an
+  estimate from the genre tag and words such as "acoustic" or "remix" in the title, so good genre
+  tags make a better mix.
+- **Albums**: a whole album in order, then another one of a similar genre, mood or time. The same
+  artist comes back only after three others, when the library is large enough. Singles are left out.
+
+Changing the mode replaces the songs to come. A podcast is followed by the newer episodes you
+downloaded of the same show, in order, and then the player stops. Playing one turns shuffle and
+repeat off. The added songs
 are listed in grey under **Keep playing**, each with the reason it was picked, and the full player
 shows the reason too. Songs you add always play before them. Move one up among your own songs to
 keep it, or remove it with the cross and it is not offered again for this queue. **Not this
