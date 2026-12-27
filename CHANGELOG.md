@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-27
+
 ### Fixed
 
 - **Podcasts: the menus no longer touch each other**, and the back button of a show has no grey
