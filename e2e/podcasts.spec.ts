@@ -167,6 +167,11 @@ test.describe("podcasts", () => {
     await expect(page.getByText("Studio Notes")).toBeVisible();
     await expect(page.getByText("Long Drive")).toBeVisible();
 
+    const [category, language] = await Promise.all(["Category", "Language"].map((name) => page.getByLabel(name).boundingBox()));
+    expect(language!.y - (category!.y + category!.height), "menus touch").toBe(8);
+    await expect(page.getByLabel("Category")).toHaveCSS("appearance", "none");
+    await expect(page.getByLabel("Category")).toHaveCSS("background-position", "calc(100% - 12px) 50%");
+
     await page.getByLabel("Language").selectOption("fr");
     await expect(page.getByText("Studio Notes")).toHaveCount(0);
     await expect(page.getByText("Long Drive")).toBeVisible();
@@ -180,7 +185,15 @@ test.describe("podcasts", () => {
 
     await page.getByRole("button", { name: "Subscribe: Synth Hour" }).click();
     await expect(page.getByRole("heading", { name: "Synth Hour" })).toBeVisible();
-    await page.getByRole("button", { name: "Podcasts" }).click();
+    const back = page.getByRole("button", { name: "Podcasts" });
+    await expect(back).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await back.click();
+    const wide = async (name: string) => (await page.getByRole("button", { name }).boundingBox())!.width;
+    for (const size of ["", "20px"]) {
+      await page.evaluate((s) => (document.body.style.fontSize = s), size);
+      expect(await wide("Subscribed: Synth Hour"), `text size ${size || "normal"}`).toBe(await wide("Subscribe: Long Drive"));
+    }
+    await page.evaluate(() => (document.body.style.fontSize = ""));
     await page.getByRole("button", { name: "Subscribed: Synth Hour" }).click();
 
     const asked: string[] = await (await fetch(`${directory!.url}/__seen`)).json();

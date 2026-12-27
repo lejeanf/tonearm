@@ -8,6 +8,19 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-27
+
+### Fixed
+
+- **Podcasts: the menus no longer touch each other**, and the back button of a show has no grey
+  background.
+- **The arrow of a drop-down menu keeps its distance from the edge**, everywhere in the app.
+- **Subscribe and Subscribed are the same width** in the lists of shows.
+
+### Changed
+
+- **The Music tab downloads about 13 KB less** before it opens.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added
