@@ -1728,6 +1728,22 @@ MUTATIONS = [
         "if false {",
     ),
     (
+        "Keep playing: blissify is let in without the password",
+        "keep_playing|blissify_reaches_an_mpd",
+        "ACK",
+        "map/door.rs",
+        "let done = match Conn::connect(&mpd, password.as_ref()).await {",
+        "let done = match Conn::connect(&mpd, password.as_ref().filter(|_| false)).await {",
+    ),
+    (
+        "Keep playing: blissify keeps the old music folder",
+        "keep_playing|blissify_starts_over",
+        "another folder",
+        "map/listen.rs",
+        "let here = known.mpd_base_path.as_ref() == Some(&self.music_root);",
+        "let here = known.mpd_base_path.is_some();",
+    ),
+    (
         "Keep playing: listening is asked for while music plays",
         "keep_playing|songs_that_sound_alike",
         "no request while music plays",

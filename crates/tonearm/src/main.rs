@@ -299,23 +299,12 @@ async fn listen(config: &Config) -> Result<()> {
         bail!("blissify is not installed (see docs/INSTALL.md)");
     };
     let (secrets, _) = load_secrets(config)?;
-    let (host, mpd_port) = match &config.mpd.tcp {
-        Some(tcp) => match tcp.rsplit_once(':') {
-            Some((host, port)) => (host.to_owned(), Some(port.to_owned())),
-            None => (tcp.clone(), None),
-        },
-        None => (config.mpd.socket.display().to_string(), None),
-    };
-    let mpd_host = match secrets.get(MPD_PASSWORD_SECRET) {
-        Some(password) => format!("{}@{host}", password.expose()),
-        None => host,
-    };
     let helper = Helper {
         program,
         state_dir: config.storage.state_dir.clone(),
         music_root: config.library.music_root.clone(),
-        mpd_host,
-        mpd_port,
+        mpd: mpd_endpoint(config),
+        password: secrets.get(MPD_PASSWORD_SECRET).cloned(),
         look_every: std::time::Duration::from_secs(1),
     };
     helper.run().await

@@ -540,6 +540,8 @@ except its state directory, no devices and a system-call filter.
 
 - It runs blissify as the user `tonearm`, not as root, with no capabilities and a read-only system
   except the state directory. The request holds one number, and removing `listen-running` ends it.
+- It logs in to MPD itself and gives blissify a socket in the state directory (0600), so the password
+  reaches neither blissify's environment nor its files.
 - `MemoryMax=1G` is its own, so a very long recording cannot take memory from the player; the idle
   classes and `Nice=19` leave the processor and the disk to everything else.
 - `MemoryDenyWriteExecute` is left out because the audio decoders blissify uses may need it. It may

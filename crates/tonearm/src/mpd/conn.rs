@@ -151,6 +151,24 @@ impl Conn {
         self.version
     }
 
+    #[cfg(unix)]
+    pub async fn lend(self, guest: tokio::net::UnixStream) -> Result<(), MpdError> {
+        let Self {
+            mut reader,
+            mut writer,
+            version: (a, b, c),
+            ..
+        } = self;
+        let (mut from, mut to) = guest.into_split();
+        to.write_all(format!("OK MPD {a}.{b}.{c}\n").as_bytes())
+            .await?;
+        tokio::select! {
+            r = tokio::io::copy(&mut from, &mut writer) => r?,
+            r = tokio::io::copy(&mut reader, &mut to) => r?,
+        };
+        Ok(())
+    }
+
     async fn read_line(&mut self, limit: Duration) -> Result<Vec<u8>, MpdError> {
         self.line.clear();
         let mut total = 0usize;

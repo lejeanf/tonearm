@@ -1,3 +1,4 @@
+mod door;
 pub mod listen;
 pub mod sound;
 mod ties;

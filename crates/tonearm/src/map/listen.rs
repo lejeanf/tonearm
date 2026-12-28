@@ -7,7 +7,10 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
+use super::door::Door;
 use super::sound::{self, Sounds};
+use crate::mpd::conn::Endpoint;
+use crate::secrets::Secret;
 use crate::util::now_ms;
 
 pub const REQUEST: &str = "listen-request";
@@ -15,6 +18,9 @@ pub const RUNNING: &str = "listen-running";
 pub const STATUS: &str = "listen-status.json";
 const FOLDER: &str = "blissify";
 const LOG: &str = "last-run.log";
+const CONFIG: &str = "config.json";
+const SONGS: &str = "songs.db";
+const DOOR: &str = "mpd";
 const LOG_SHOWN: usize = 300;
 const EXPORT_EVERY: Duration = Duration::from_secs(600);
 const ALIVE_EVERY: Duration = Duration::from_secs(20);
@@ -34,8 +40,8 @@ pub struct Helper {
     pub program: PathBuf,
     pub state_dir: PathBuf,
     pub music_root: PathBuf,
-    pub mpd_host: String,
-    pub mpd_port: Option<String>,
+    pub mpd: Endpoint,
+    pub password: Option<Secret>,
     pub look_every: Duration,
 }
 
@@ -63,30 +69,48 @@ impl Helper {
         self.at(FOLDER)
     }
 
+    fn is_known(&self) -> bool {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Known {
+            mpd_base_path: Option<PathBuf>,
+        }
+        let known: Known = crate::fsutil::load_json(&self.folder().join(CONFIG));
+        let here = known.mpd_base_path.as_ref() == Some(&self.music_root);
+        here && self.folder().join(SONGS).is_file()
+    }
+
+    fn forget(&self) -> std::io::Result<()> {
+        for name in [CONFIG, SONGS, "songs.db-wal", "songs.db-shm"] {
+            match std::fs::remove_file(self.folder().join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(&self.program);
         c.args(args)
             .arg("-c")
-            .arg(self.folder().join("config.json"))
+            .arg(self.folder().join(CONFIG))
             .env_clear()
             .env("HOME", self.folder())
-            .env("MPD_HOST", &self.mpd_host)
+            .env("MPD_HOST", self.folder().join(DOOR))
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        if let Some(port) = &self.mpd_port {
-            c.env("MPD_PORT", port);
-        }
         c
     }
 
     fn start(&self) -> Result<Child> {
         let folder = self.folder();
-        let known = folder.join("config.json").is_file() && folder.join("songs.db").is_file();
-        let mut c = if known {
+        let mut c = if self.is_known() {
             self.command(&["update", "--number-cores", "1"])
         } else {
+            self.forget().context("cannot start over")?;
             let mut c = self.command(&["init", "--number-cores", "1"]);
-            c.arg("-d").arg(folder.join("songs.db"));
+            c.arg("-d").arg(folder.join(SONGS));
             c.arg(&self.music_root);
             c
         };
@@ -154,6 +178,8 @@ impl Helper {
 
     async fn listen(&self) -> Result<Ended> {
         std::fs::create_dir_all(self.folder()).context("cannot create the folder")?;
+        let door = self.folder().join(DOOR);
+        let _door = Door::open(door, self.mpd.clone(), self.password.clone()).await?;
         let mut child = self.start()?;
         let ended = self.watch(&mut child).await?;
         let songs = self.export().await;

@@ -15,7 +15,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tonearm::autofill::FILE_NAME;
 use tonearm::automation::{ClockRef, FixedClock};
 use tonearm::map::listen::{Helper, REQUEST, RUNNING, STATUS};
-use tonearm::mpd::fake::{FakeMpd, FakeSong};
+use tonearm::mpd::conn::Endpoint;
+use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
+use tonearm::secrets::Secret;
 use tonearm::settings::{Settings, Values};
 use tonearm_proto::automation::{Action, Rule, Trigger};
 use tonearm_proto::keep_playing::Quiet;
@@ -1790,13 +1792,20 @@ fn fake_blissify(dir: &Path, analyse: &str, listing: &str) -> TestResult {
     Ok(())
 }
 
+const LOCKED: &str = "s3cret @word";
+
+fn locked_mpd(dir: &Path) -> std::io::Result<Server> {
+    let mpd = FakeMpd::new(songs(1, 1)).with_password(LOCKED);
+    Ok(serve_fake(&mpd, dir)?.0)
+}
+
 fn helper(dir: &Path) -> Helper {
     Helper {
         program: dir.join("blissify"),
         state_dir: dir.join("state"),
         music_root: dir.join("music"),
-        mpd_host: "/run/mpd/socket".into(),
-        mpd_port: None,
+        mpd: Endpoint::Unix(dir.join("mpd.sock")),
+        password: Some(Secret::new(LOCKED)),
         look_every: Duration::from_millis(20),
     }
 }
@@ -1809,6 +1818,7 @@ fn result_of(dir: &Path) -> serde_json::Value {
 #[tokio::test]
 async fn the_helper_runs_blissify_on_one_core_and_keeps_its_numbers() -> TestResult {
     let dir = TempDir::new("listen-whole")?;
+    let _mpd = locked_mpd(&dir)?;
     let state = dir.join("state");
     std::fs::create_dir_all(&state)?;
     fake_blissify(
@@ -1829,16 +1839,19 @@ async fn the_helper_runs_blissify_on_one_core_and_keeps_its_numbers() -> TestRes
     assert!(kept.contains(&path(1, 1)), "{kept}");
     let args = std::fs::read_to_string(dir.join("args"))?;
     let first = args.lines().next().unwrap_or_default();
+    let door = state.join("blissify/mpd").display().to_string();
     assert!(
-        first.starts_with("/run/mpd/socket init --number-cores 1 "),
+        first.starts_with(&format!("{door} init --number-cores 1 ")),
         "{args}"
     );
+    assert!(!args.contains(LOCKED), "the password stays in Tonearm");
     Ok(())
 }
 
 #[tokio::test]
 async fn blissify_ends_at_once_when_music_starts() -> TestResult {
     let dir = TempDir::new("listen-stop")?;
+    let _mpd = locked_mpd(&dir)?;
     let state = dir.join("state");
     std::fs::create_dir_all(&state)?;
     let pid = dir.join("pid");
@@ -1868,8 +1881,92 @@ async fn blissify_ends_at_once_when_music_starts() -> TestResult {
 }
 
 #[tokio::test]
+async fn blissify_reaches_an_mpd_that_asks_for_a_password() -> TestResult {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let dir = TempDir::new("listen-door")?;
+    let _mpd = locked_mpd(&dir)?;
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state)?;
+    fake_blissify(&dir, "exec /bin/sleep 60", "")?;
+    std::fs::write(state.join(REQUEST), "42")?;
+    let run = tokio::spawn({
+        let helper = helper(&dir);
+        async move { helper.run().await }
+    });
+    let args = dir.join("args");
+    let there = || std::fs::read_to_string(&args).is_ok_and(|a| a.ends_with('\n'));
+    eventually("blissify", LONG, there).await?;
+    let given = std::fs::read_to_string(&args)?;
+    let host = given.split(" init ").next().unwrap_or_default().to_owned();
+    for _ in 0..2 {
+        let mut mpd = BufReader::new(tokio::net::UnixStream::connect(&host).await?);
+        let mut line = String::new();
+        mpd.read_line(&mut line).await?;
+        assert!(line.starts_with("OK MPD "), "{line}");
+        mpd.write_all(b"status\n").await?;
+        line.clear();
+        mpd.read_line(&mut line).await?;
+        assert!(!line.starts_with("ACK"), "{line}");
+    }
+    std::fs::remove_file(state.join(RUNNING))?;
+    tokio::time::timeout(Duration::from_secs(4), run).await???;
+    assert!(!Path::new(&host).exists(), "the way in is closed");
+    std::fs::write(state.join(REQUEST), "42")?;
+    let wrong = Helper {
+        password: Some(Secret::new("wrong")),
+        ..helper(&dir)
+    };
+    wrong.run().await?;
+    let error = result_of(&dir)["error"].to_string();
+    assert!(error.contains("MPD refused the password"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn blissify_starts_over_when_the_music_folder_changes() -> TestResult {
+    let dir = TempDir::new("listen-moved")?;
+    let _mpd = locked_mpd(&dir)?;
+    let (state, folder) = (dir.join("state"), dir.join("state").join("blissify"));
+    std::fs::create_dir_all(&state)?;
+    let keeps = format!(
+        r#"if [ "$1" = init ]; then
+for ROOT; do :; done
+[ -e {0}/songs.db ] && exit 4
+echo "{{\"mpd_base_path\": \"$ROOT\"}}" > {0}/config.json
+echo "$ROOT" > {0}/songs.db
+fi"#,
+        folder.display()
+    );
+    let ran = |root: &str| {
+        let helper = Helper {
+            music_root: dir.join(root),
+            ..helper(&dir)
+        };
+        let (state, dir) = (state.clone(), &dir);
+        async move {
+            let _ = std::fs::remove_file(dir.join("args"));
+            std::fs::write(state.join(REQUEST), "42")?;
+            helper.run().await?;
+            assert_eq!(result_of(dir)["error"], serde_json::Value::Null);
+            let args = std::fs::read_to_string(dir.join("args"))?;
+            let verb = args.split(' ').nth(1).unwrap_or_default().to_owned();
+            Ok::<_, Failed>(verb)
+        }
+    };
+    fake_blissify(&dir, &keeps, "")?;
+    assert_eq!(ran("music").await?, "init");
+    assert_eq!(ran("music").await?, "update", "goes on from there");
+    assert_eq!(ran("moved").await?, "init", "another folder");
+    let base = std::fs::read_to_string(folder.join("songs.db"))?;
+    assert!(base.trim().ends_with("/moved"), "{base}");
+    assert_eq!(ran("moved").await?, "update");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_failure_of_blissify_is_told_in_its_own_words() -> TestResult {
     let dir = TempDir::new("listen-fail")?;
+    let _mpd = locked_mpd(&dir)?;
     std::fs::create_dir_all(dir.join("state"))?;
     fake_blissify(&dir, "echo 'no such database' >&2\nexit 3", "")?;
     std::fs::write(dir.join("state").join(REQUEST), "42")?;
@@ -1910,6 +2007,8 @@ async fn songs_that_sound_alike_follow_and_only_silence_asks_for_more() -> TestR
     let own = Helper {
         program: rig.dir.join("blissify"),
         state_dir: state.clone(),
+        mpd: Endpoint::Unix(rig.dir.join("mpd.sock")),
+        password: None,
         ..helper(&dir)
     };
     own.run().await?;
