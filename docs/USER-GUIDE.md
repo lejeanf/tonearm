@@ -99,11 +99,13 @@ them on that site, then enter them in **Settings > Advanced > Podcasts**. Until 
 search words, signed with the key, to the directory, and keeps the key on the server. Without a
 key you can still look through your subscriptions.
 
-The **Discover** switch lists what is trending and new shows in the Podcast Index. Pick a category
-or a language to narrow it. **Subscribe** adds the show and opens its episodes. With no subscriptions yet,
+The **Discover** switch lists what is trending and new shows in the Podcast Index, and its search bar
+finds shows by keywords. Pick a category or a language to narrow either; each menu shows what is
+chosen. Tap a show to see its episodes and play them without subscribing. **Subscribe** adds the show
+and opens its episodes; it is needed to follow new episodes and to download. With no subscriptions yet,
 the **Shows** view has a **Discover shows** button.
 
-Tap a subscribed show to see its episodes, newest first. **Play** (or **Resume**, when you stopped part-way) starts an episode at once, streamed, from where you
+Tap a show to see its episodes, newest first. **Play** (or **Resume**, when you stopped part-way) starts an episode at once, streamed, from where you
 left off, a few seconds earlier; nothing is saved. The download button also fetches it onto the music share, in
 the `Podcasts` folder, one at a time, so it plays without reaching the show's host. The player shows **−30 −15 +15
 +30** buttons while an episode plays. When an episode ends, the next newer episode that

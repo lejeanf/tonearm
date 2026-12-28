@@ -8,6 +8,25 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Listen to a podcast before subscribing.** Tap a show in **Podcasts > Discover**, or in the search
+  results, to see its episodes and play them. **Subscribe** is at the top of its page, to follow new
+  episodes and to download.
+- **Discover has a search bar.** Type keywords to search the Podcast Index; the chosen category and
+  language narrow the results.
+
+### Changed
+
+- **The category and language menus of Discover are easier to tap.** They open a list with large
+  rows, and a search field for the categories. The choice stays when you open a show and come back.
+
+### Fixed
+
+- **The Discover menus show what you chose**, such as **Category: Music**. The category went back to
+  **Any category** as soon as the shows arrived.
+- **The search bar in Podcasts no longer touches the buttons above it.**
+
 ## [1.2.0] - 2026-12-27
 
 ### Added

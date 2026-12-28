@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -12,6 +12,7 @@ pub const FILE_NAME: &str = "podcast-episodes.json";
 const SCHEMA_VERSION: u32 = 1;
 const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 pub const KEPT_PER_SHOW: usize = 200;
+pub const MAX_VISITED: usize = 50;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stored {
@@ -32,6 +33,12 @@ pub struct Stored {
     pub played: bool,
     #[serde(default)]
     pub listened_ms: u64,
+}
+
+impl Stored {
+    fn started(&self) -> bool {
+        self.file.is_some() || self.position_ms > 0 || self.played || self.listened_ms > 0
+    }
 }
 
 pub fn episode_id(guid: &str) -> String {
@@ -55,8 +62,46 @@ struct FileData {
 #[derive(Debug)]
 pub struct Episodes {
     path: Option<PathBuf>,
-    feeds: Mutex<BTreeMap<u64, Vec<Stored>>>,
+    feeds: Mutex<Feeds>,
     blocked: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct Feeds {
+    all: BTreeMap<u64, Vec<Stored>>,
+    visited: VecDeque<u64>,
+}
+
+impl Feeds {
+    fn visit(&mut self, feed_id: u64) -> Option<u64> {
+        self.visited.retain(|f| *f != feed_id);
+        self.visited.push_back(feed_id);
+        if self.visited.len() <= MAX_VISITED {
+            return None;
+        }
+        let gone = self.visited.pop_front()?;
+        if let Some(list) = self.all.get_mut(&gone) {
+            list.retain(Stored::started);
+            if list.is_empty() {
+                self.all.remove(&gone);
+            }
+        }
+        Some(gone)
+    }
+
+    fn to_save(&self) -> BTreeMap<u64, Vec<Stored>> {
+        self.all
+            .iter()
+            .filter_map(|(feed, list)| {
+                let kept: Vec<Stored> = if self.visited.contains(feed) {
+                    list.iter().filter(|e| e.started()).cloned().collect()
+                } else {
+                    list.clone()
+                };
+                (!kept.is_empty()).then_some((*feed, kept))
+            })
+            .collect()
+    }
 }
 
 impl Episodes {
@@ -64,7 +109,7 @@ impl Episodes {
         let Some(dir) = dir else {
             return Self {
                 path: None,
-                feeds: Mutex::new(BTreeMap::new()),
+                feeds: Mutex::new(Feeds::default()),
                 blocked: None,
             };
         };
@@ -80,17 +125,25 @@ impl Episodes {
         };
         Self {
             path: Some(path),
-            feeds: Mutex::new(feeds),
+            feeds: Mutex::new(Feeds {
+                all: feeds,
+                visited: VecDeque::new(),
+            }),
             blocked,
         }
     }
 
     pub fn list(&self, feed_id: u64) -> Vec<Stored> {
-        lock(&self.feeds).get(&feed_id).cloned().unwrap_or_default()
+        lock(&self.feeds)
+            .all
+            .get(&feed_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn get(&self, feed_id: u64, id: &str) -> Option<Stored> {
         lock(&self.feeds)
+            .all
             .get(&feed_id)?
             .iter()
             .find(|e| e.id == id)
@@ -98,13 +151,26 @@ impl Episodes {
     }
 
     pub fn merge(&self, feed_id: u64, items: &[Item]) -> Result<Vec<Stored>, String> {
+        self.merge_as(feed_id, items, true).map(|(list, _)| list)
+    }
+
+    pub fn merge_visited(&self, feed_id: u64, items: &[Item]) -> Result<Option<u64>, String> {
+        self.merge_as(feed_id, items, false).map(|(_, gone)| gone)
+    }
+
+    fn merge_as(
+        &self,
+        feed_id: u64,
+        items: &[Item],
+        subscribed: bool,
+    ) -> Result<(Vec<Stored>, Option<u64>), String> {
         let mut feeds = lock(&self.feeds);
         if let Some(why) = &self.blocked {
             return Err(format!(
                 "the episode file cannot be used ({why}); fix or move {FILE_NAME} in the state directory"
             ));
         }
-        let list = feeds.entry(feed_id).or_default();
+        let list = feeds.all.entry(feed_id).or_default();
         for item in items {
             let id = episode_id(&item.guid);
             match list.iter_mut().find(|e| e.id == id) {
@@ -137,8 +203,23 @@ impl Episodes {
             seen <= KEPT_PER_SHOW || e.file.is_some() || e.position_ms > 0
         });
         let out = list.clone();
-        self.save(&feeds)?;
-        Ok(out)
+        if subscribed {
+            feeds.visited.retain(|f| *f != feed_id);
+            self.save(&feeds)?;
+            return Ok((out, None));
+        }
+        let gone = feeds.visit(feed_id);
+        Ok((out, gone))
+    }
+
+    pub fn keep_all(&self, feed_id: u64) -> Result<(), String> {
+        let mut feeds = lock(&self.feeds);
+        let before = feeds.visited.len();
+        feeds.visited.retain(|f| *f != feed_id);
+        if feeds.visited.len() == before {
+            return Ok(());
+        }
+        self.save(&feeds)
     }
 
     pub fn update(
@@ -149,6 +230,7 @@ impl Episodes {
     ) -> Result<bool, String> {
         let mut feeds = lock(&self.feeds);
         let Some(e) = feeds
+            .all
             .get_mut(&feed_id)
             .and_then(|l| l.iter_mut().find(|e| e.id == id))
         else {
@@ -163,14 +245,14 @@ impl Episodes {
     }
 
     pub fn find_file(&self, file: &str) -> Option<(u64, Stored)> {
-        lock(&self.feeds).iter().find_map(|(feed, list)| {
+        lock(&self.feeds).all.iter().find_map(|(feed, list)| {
             list.iter()
                 .find(|e| e.file.as_deref() == Some(file))
                 .map(|e| (*feed, e.clone()))
         })
     }
 
-    fn save(&self, feeds: &BTreeMap<u64, Vec<Stored>>) -> Result<(), String> {
+    fn save(&self, feeds: &Feeds) -> Result<(), String> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -179,7 +261,7 @@ impl Episodes {
         }
         let bytes = serde_json::to_vec(&FileData {
             version: SCHEMA_VERSION,
-            feeds: feeds.clone(),
+            feeds: feeds.to_save(),
         })
         .map_err(|e| e.to_string())?;
         crate::fsutil::write_atomic(path, &bytes, 0o640)
@@ -250,6 +332,49 @@ mod tests {
         let merged = eps.merge(1, &items).unwrap();
         assert_eq!(merged.len(), KEPT_PER_SHOW + 1);
         assert!(merged.iter().any(|e| e.id == episode_id("g0")));
+    }
+
+    #[test]
+    fn a_visited_show_is_saved_only_where_it_was_listened_to_until_it_is_kept() {
+        let dir = std::env::temp_dir().join(format!("tonearm-visited-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let eps = Episodes::open(Some(&dir));
+        let saved = |feed| {
+            let titles = Episodes::open(Some(&dir)).list(feed).into_iter();
+            titles.map(|e| e.title).collect::<Vec<_>>()
+        };
+        eps.merge_visited(7, &[item("a", "A", 10), item("b", "B", 20)])
+            .unwrap();
+        eps.merge(8, &[item("c", "C", 30)]).unwrap();
+        assert_eq!(eps.list(7).len(), 2);
+        assert_eq!(saved(7), [""; 0]);
+        assert_eq!(saved(8), ["C"]);
+        eps.update(7, &episode_id("a"), |e| e.position_ms = 50_000)
+            .unwrap();
+        assert_eq!(saved(7), ["A"]);
+        eps.keep_all(7).unwrap();
+        assert_eq!(saved(7), ["B", "A"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_oldest_visited_show_is_let_go_except_what_was_listened_to() {
+        let eps = Episodes::open(None);
+        let visit = |feed| {
+            eps.merge_visited(feed, &[item("a", "A", 10), item("b", "B", 20)])
+                .unwrap()
+        };
+        for feed in 1..=MAX_VISITED as u64 {
+            assert_eq!(visit(feed), None);
+        }
+        eps.update(2, &episode_id("a"), |e| e.played = true)
+            .unwrap();
+        assert_eq!(visit(1), None, "a second visit makes it the latest");
+        assert_eq!(visit(900), Some(2));
+        assert_eq!(eps.list(2).len(), 1);
+        assert_eq!(visit(901), Some(3));
+        assert!(eps.list(3).is_empty());
+        assert_eq!(eps.list(1).len(), 2);
     }
 
     #[test]

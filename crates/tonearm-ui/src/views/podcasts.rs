@@ -1,20 +1,23 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use tonearm_proto::FilterValue;
 use tonearm_proto::podcasts::{
     DISCOVER_LANGUAGES, DiscoverCategories, DiscoverKind, Discovery, Episode, EpisodeRef,
     EpisodeState, FeedRef, LibraryEpisode, PlayEpisode, PodcastSearch, Show, ShowEpisodes,
 };
 
+use super::choice_list::choice_list;
 use crate::http;
 use crate::live::fmt_ms;
 use crate::route::{Route, Section};
-use crate::ui::{Ic, failed, loading, store};
+use crate::ui::{Counter, Ic, Sheet, failed, loading, store};
 use tonearm_proto::podcast_browse::{BrowseView, Filters, Grouping, Length, Recent};
 
 const SEARCH: &str = "/api/podcasts/search?q=";
 const EPISODES: &str = "/api/podcasts/episodes?feed=";
 const BROWSE: &str = "/api/podcasts/browse";
 const POLL_MS: u64 = 2000;
+const TYPING: std::time::Duration = std::time::Duration::from_millis(400);
 const DISCOVER: &str = "/api/podcasts/discover";
 const KEY_SIGNUP: &str = "https://api.podcastindex.org";
 
@@ -99,9 +102,10 @@ pub fn episode_line(e: &Episode) -> String {
 pub fn Podcasts() -> impl IntoView {
     let open: RwSignal<Option<Show>> = RwSignal::new(None);
     let pane = RwSignal::new(Pane::Shows);
+    let kept = Kept::new();
     move || {
         match open.get() {
-        Some(show) => view! { <ShowPage show=show open=open/> }.into_any(),
+        Some(show) => view! { <ShowPage show=show open=open kept=kept/> }.into_any(),
         None => view! {
             <div class="seg" role="group" aria-label="Podcasts view" style:--n="3" style:--i=move || pane.get().index().to_string()>
                 {Pane::ALL
@@ -118,8 +122,8 @@ pub fn Podcasts() -> impl IntoView {
             </div>
             {move || match pane.get() {
                 Pane::Episodes => view! { <Browse/> }.into_any(),
-                Pane::Discover => view! { <DiscoverShows open=open/> }.into_any(),
-                Pane::Shows => view! { <Directory open=open pane=pane/> }.into_any(),
+                Pane::Discover => view! { <DiscoverShows open=open kept=kept/> }.into_any(),
+                Pane::Shows => view! { <Directory open=open pane=pane kept=kept/> }.into_any(),
             }}
         }
             .into_any(),
@@ -149,130 +153,235 @@ fn KeyHelp(lead: &'static str) -> impl IntoView {
     }
 }
 
-type Found2 = Option<Result<Discovery, String>>;
+type Listed = Option<Result<Discovery, String>>;
+type Categories = Option<Result<Vec<FilterValue>, String>>;
+
+#[derive(Clone, Copy)]
+struct Kept {
+    kind: RwSignal<DiscoverKind>,
+    category: RwSignal<Option<FilterValue>>,
+    language: RwSignal<Option<FilterValue>>,
+    words: RwSignal<String>,
+    listed: RwSignal<Listed>,
+    query: RwSignal<String>,
+    found: RwSignal<Found>,
+    left_at: RwSignal<i32>,
+}
+
+impl Kept {
+    fn new() -> Self {
+        Self {
+            kind: RwSignal::new(DiscoverKind::Trending),
+            category: RwSignal::new(None),
+            language: RwSignal::new(None),
+            words: RwSignal::new(String::new()),
+            listed: RwSignal::new(None),
+            query: RwSignal::new(String::new()),
+            found: RwSignal::new(None),
+            left_at: RwSignal::new(0),
+        }
+    }
+}
+
+fn shell() -> Option<web_sys::Element> {
+    document().query_selector(".shell").ok().flatten()
+}
+
+fn choice(value: &str, label: &str) -> FilterValue {
+    FilterValue {
+        value: value.to_owned(),
+        label: label.to_owned(),
+        count: 0,
+    }
+}
+
+fn chosen(of: RwSignal<Option<FilterValue>>) -> String {
+    of.get_untracked().map(|v| v.value).unwrap_or_default()
+}
+
+fn after_typing(words: RwSignal<String>, ask: impl Fn() + Copy + 'static) {
+    let latest = Counter::new();
+    Effect::new(move |previous: Option<String>| {
+        let now = words.get();
+        if previous.is_some_and(|p| p != now) {
+            let id = latest.take();
+            set_timeout(
+                move || {
+                    if latest.is_latest(id) {
+                        ask();
+                    }
+                },
+                TYPING,
+            );
+        }
+        now
+    });
+}
+
+fn search_box(words: RwSignal<String>, label: &'static str, hint: &'static str) -> impl IntoView {
+    view! {
+        <div class="msticky pod-find">
+            <div class="search">
+                <Ic n="search"/>
+                <input
+                    type="search"
+                    aria-label=label
+                    placeholder=hint
+                    autocomplete="off"
+                    spellcheck="false"
+                    prop:value=move || words.get()
+                    on:input=move |e| words.set(event_target_value(&e))
+                />
+            </div>
+        </div>
+    }
+}
+
+fn menu(
+    name: &'static str,
+    any: &'static str,
+    picked: RwSignal<Option<FilterValue>>,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    view! {
+        <button
+            class="inp pod-menu"
+            type="button"
+            aria-haspopup="dialog"
+            aria-pressed=move || picked.with(Option::is_some).to_string()
+            on:click=move |_| open.set(true)
+        >
+            <span class="grow">
+                {move || match picked.get() {
+                    None => any.to_owned(),
+                    Some(v) => format!("{name}: {}", v.label),
+                }}
+            </span>
+            <Ic n="chevron-down"/>
+        </button>
+    }
+}
 
 #[component]
-fn DiscoverShows(open: RwSignal<Option<Show>>) -> impl IntoView {
+fn DiscoverShows(open: RwSignal<Option<Show>>, kept: Kept) -> impl IntoView {
     let st = store();
-    let kind = RwSignal::new(DiscoverKind::Trending);
-    let category = RwSignal::new(String::new());
-    let language = RwSignal::new(String::new());
-    let data: RwSignal<Found2> = RwSignal::new(None);
-    let categories = RwSignal::new(Vec::<String>::new());
-    let keyed = RwSignal::new(false);
-    let turn = StoredValue::new(0u32);
+    let Kept {
+        kind,
+        category,
+        language,
+        words,
+        listed,
+        ..
+    } = kept;
+    let latest = Counter::new();
     let load = move || {
+        let typed = words.get_untracked();
+        let typed = typed.trim();
+        let start = if typed.is_empty() {
+            format!("{DISCOVER}?kind={}", kind.get_untracked().key())
+        } else {
+            format!("{SEARCH}{}", http::seg(typed))
+        };
         let url = format!(
-            "{DISCOVER}?kind={}&category={}&language={}",
-            kind.get_untracked().key(),
-            http::seg(&category.get_untracked()),
-            http::seg(&language.get_untracked()),
+            "{start}&category={}&language={}",
+            http::seg(&chosen(category)),
+            http::seg(&chosen(language)),
         );
-        let n = turn.get_value() + 1;
-        turn.set_value(n);
+        let searching = !typed.is_empty();
+        let id = latest.take();
         spawn_local(async move {
-            let got = http::get::<Discovery>(&url).await.map_err(String::from);
-            if turn.try_get_value() == Some(n) {
-                if got.as_ref().is_ok_and(|f| f.key_set) {
-                    keyed.try_set(true);
-                }
-                data.try_set(Some(got));
+            let got = if searching {
+                http::get::<PodcastSearch>(&url).await.map(|f| Discovery {
+                    key_set: f.key_set,
+                    shows: f.web,
+                })
+            } else {
+                http::get::<Discovery>(&url).await
+            };
+            if latest.is_latest(id) {
+                listed.try_set(Some(got.map_err(String::from)));
             }
         });
     };
-    Effect::new(move |_| {
+    let ask = move || {
+        listed.set(None);
+        load();
+    };
+    load();
+    after_typing(words, ask);
+    Effect::new(move |previous: Option<()>| {
         kind.track();
         category.track();
         language.track();
-        load();
-    });
-    spawn_local(async move {
-        if let Ok(c) = http::get::<DiscoverCategories>("/api/podcasts/discover/categories").await {
-            categories.try_set(c.names);
+        if previous.is_some() {
+            ask();
         }
     });
+    let categories: RwSignal<Categories> = RwSignal::new(None);
+    let load_categories = move || {
+        categories.set(None);
+        spawn_local(async move {
+            let got = http::get::<DiscoverCategories>("/api/podcasts/discover/categories").await;
+            categories.try_set(Some(match got {
+                Ok(c) => Ok(c.names.iter().map(|n| choice(n, n)).collect()),
+                Err(e) => Err(e.text),
+            }));
+        });
+    };
+    load_categories();
+    let picking_category = RwSignal::new(false);
+    let picking_language = RwSignal::new(false);
+    let keyless = Memo::new(move |_| listed.with(|l| matches!(l, Some(Ok(f)) if !f.key_set)));
+    let searching = Memo::new(move |_| words.with(|w| !w.trim().is_empty()));
     let toggle = move |show: Show| {
         let was = show.subscribed;
-        let path = if was {
-            "/api/podcasts/unsubscribe"
-        } else {
-            "/api/podcasts/subscribe"
-        };
-        spawn_local(async move {
-            match http::post(
-                path,
-                &FeedRef {
-                    feed_id: show.feed_id,
-                },
-            )
-            .await
-            {
-                Ok(_) if was => {
-                    st.flash("Unsubscribed");
-                    load();
-                }
-                Ok(_) => {
-                    st.flash("Subscribed");
-                    open.try_set(Some(Show {
-                        subscribed: true,
-                        ..show
-                    }));
-                }
-                Err(e) => st.flash(&e.text),
+        subscription(st, show, move |show| {
+            if was {
+                load();
+            } else {
+                open.try_set(Some(show));
             }
         });
     };
     view! {
         {move || {
-            keyed
-                .get()
+            (!keyless.get())
                 .then(|| {
                     view! {
-                        <div class="pad pod-filters" role="group" aria-label="Discover filters">
-                            <div class="chips">
-                                {DiscoverKind::ALL
-                                    .iter()
-                                    .map(|k| {
-                                        let k = *k;
+                        {search_box(words, "Search for shows to discover", "Search by keywords")}
+                        <div class="pad pod-filters discover" role="group" aria-label="Discover filters">
+                            {move || {
+                                (!searching.get())
+                                    .then(|| {
                                         view! {
-                                            <button
-                                                class="chip"
-                                                type="button"
-                                                aria-pressed=move || (kind.get() == k).to_string()
-                                                on:click=move |_| kind.set(k)
-                                            >
-                                                {k.label()}
-                                            </button>
+                                            <div class="chips">
+                                                {DiscoverKind::ALL
+                                                    .iter()
+                                                    .map(|k| {
+                                                        let k = *k;
+                                                        view! {
+                                                            <button
+                                                                class="chip"
+                                                                type="button"
+                                                                aria-pressed=move || (kind.get() == k).to_string()
+                                                                on:click=move |_| kind.set(k)
+                                                            >
+                                                                {k.label()}
+                                                            </button>
+                                                        }
+                                                    })
+                                                    .collect_view()}
+                                            </div>
                                         }
                                     })
-                                    .collect_view()}
-                            </div>
-                            <select
-                                class="inp"
-                                aria-label="Category"
-                                on:change=move |e| category.set(event_target_value(&e))
-                            >
-                                <option value="">"Any category"</option>
-                                {move || {
-                                    categories.get().into_iter().map(|c| view! { <option>{c}</option> }).collect_view()
-                                }}
-                            </select>
-                            <select
-                                class="inp"
-                                aria-label="Language"
-                                on:change=move |e| language.set(event_target_value(&e))
-                            >
-                                <option value="">"Any language"</option>
-                                {DISCOVER_LANGUAGES
-                                    .iter()
-                                    .map(|(code, name)| view! { <option value=*code>{*name}</option> })
-                                    .collect_view()}
-                            </select>
+                            }}
+                            {menu("Category", "Any category", category, picking_category)}
+                            {menu("Language", "Any language", language, picking_language)}
                         </div>
                     }
                 })
         }}
-        {move || match data.get() {
+        {move || match listed.get() {
             None => loading("Looking for shows…"),
             Some(Err(e)) => failed(e),
             Some(Ok(f)) if !f.key_set => {
@@ -283,7 +392,11 @@ fn DiscoverShows(open: RwSignal<Option<Show>>) -> impl IntoView {
             }
             Some(Ok(f)) => {
                 let none = f.shows.is_empty();
-                let title = kind.get_untracked().label();
+                let title = if searching.get_untracked() {
+                    "Results"
+                } else {
+                    kind.get_untracked().label()
+                };
                 view! {
                     {none.then(|| view! { <p class="muted pad">"Nothing listed for these choices."</p> })}
                     <Shows title=title shows=f.shows toggle=toggle open=open/>
@@ -291,7 +404,57 @@ fn DiscoverShows(open: RwSignal<Option<Show>>) -> impl IntoView {
                     .into_any()
             }
         }}
+        <Sheet open=picking_category title="Category">
+            {move || match categories.get() {
+                None => loading("Loading…"),
+                Some(Ok(all)) if !all.is_empty() => {
+                    choice_list("Category", all, category, picking_category)
+                }
+                other => {
+                    let why = match other {
+                        Some(Err(why)) => why,
+                        _ => "The podcast directory listed no categories.".to_owned(),
+                    };
+                    view! {
+                        {failed(why)}
+                        <div class="btns">
+                            <button class="btn ghost" type="button" on:click=move |_| load_categories()>
+                                "Try again"
+                            </button>
+                        </div>
+                    }
+                        .into_any()
+                }
+            }}
+        </Sheet>
+        <Sheet open=picking_language title="Language">
+            {move || {
+                let all = DISCOVER_LANGUAGES.iter().map(|(code, name)| choice(code, name)).collect();
+                choice_list("Language", all, language, picking_language)
+            }}
+        </Sheet>
     }
+}
+
+fn subscription(st: crate::ui::Store, show: Show, then: impl Fn(Show) + 'static) {
+    let (path, said) = if show.subscribed {
+        ("/api/podcasts/unsubscribe", "Unsubscribed")
+    } else {
+        ("/api/podcasts/subscribe", "Subscribed")
+    };
+    spawn_local(async move {
+        let feed_id = show.feed_id;
+        match http::post(path, &FeedRef { feed_id }).await {
+            Ok(_) => {
+                st.flash(said);
+                then(Show {
+                    subscribed: !show.subscribed,
+                    ..show
+                });
+            }
+            Err(e) => st.flash(&e.text),
+        }
+    });
 }
 
 fn act_on(
@@ -514,82 +677,32 @@ fn browse_row(
     let act = move |path: &'static str, ep: Episode, from_start: bool, done: &'static str| {
         act_on(st, feed_id, path, ep, from_start, done, load)
     };
-    episode_row(item.episode, item.show, act)
+    episode_row(item.episode, item.show, true, act)
 }
 
 #[component]
-fn Directory(open: RwSignal<Option<Show>>, pane: RwSignal<Pane>) -> impl IntoView {
+fn Directory(open: RwSignal<Option<Show>>, pane: RwSignal<Pane>, kept: Kept) -> impl IntoView {
     let st = store();
-    let query = RwSignal::new(String::new());
-    let found: RwSignal<Found> = RwSignal::new(None);
-    let ask = move |q: String| {
-        found.set(None);
+    let Kept { query, found, .. } = kept;
+    let latest = Counter::new();
+    let load = move || {
+        let url = format!("{SEARCH}{}", http::seg(&query.get_untracked()));
+        let id = latest.take();
         spawn_local(async move {
-            let url = format!("{SEARCH}{}", http::seg(&q));
             let got = http::get::<PodcastSearch>(&url).await.map_err(String::from);
-            found.try_set(Some(got));
-        });
-    };
-    ask(String::new());
-    let tick = RwSignal::new(0u32);
-    Effect::new(move |previous: Option<String>| {
-        let q = query.get();
-        if previous.is_some_and(|p| p != q) {
-            let now = tick.get_untracked() + 1;
-            tick.set(now);
-            set_timeout(
-                move || {
-                    if tick.get_untracked() == now {
-                        ask(q);
-                    }
-                },
-                std::time::Duration::from_millis(400),
-            );
-        }
-        query.get_untracked()
-    });
-    let toggle = move |show: Show| {
-        let path = if show.subscribed {
-            "/api/podcasts/unsubscribe"
-        } else {
-            "/api/podcasts/subscribe"
-        };
-        spawn_local(async move {
-            match http::post(
-                path,
-                &FeedRef {
-                    feed_id: show.feed_id,
-                },
-            )
-            .await
-            {
-                Ok(_) => {
-                    st.flash(if show.subscribed {
-                        "Unsubscribed"
-                    } else {
-                        "Subscribed"
-                    });
-                    ask(query.get_untracked());
-                }
-                Err(e) => st.flash(&e.text),
+            if latest.is_latest(id) {
+                found.try_set(Some(got));
             }
         });
     };
+    load();
+    after_typing(query, move || {
+        found.set(None);
+        load();
+    });
+    let toggle = move |show: Show| subscription(st, show, move |_| load());
     view! {
-        <div class="msticky">
-            <div class="search">
-                <Ic n="search"/>
-                <input
-                    type="search"
-                    aria-label="Search podcasts"
-                    placeholder="Search your podcasts and the web"
-                    autocomplete="off"
-                    spellcheck="false"
-                    prop:value=move || query.get()
-                    on:input=move |e| query.set(event_target_value(&e))
-                />
-            </div>
-        </div>
+        {search_box(query, "Search podcasts", "Search your podcasts and the web")}
         {move || match found.get() {
             None => loading("Searching…"),
             Some(Err(e)) => failed(e),
@@ -651,31 +764,17 @@ fn Shows(
                         let aria = format!("{label}: {name}");
                         let pick = show.clone();
                         let shown = show.clone();
-                        let show_open = show.subscribed;
                         view! {
                             <li class="row">
-                                {if show_open {
-                                    view! {
-                                        <button
-                                            class="rt grow plain"
-                                            type="button"
-                                            aria-label=format!("Episodes of {name}")
-                                            on:click=move |_| open.set(Some(shown.clone()))
-                                        >
-                                            {name.clone()}
-                                            <small class="muted">{line}</small>
-                                        </button>
-                                    }
-                                        .into_any()
-                                } else {
-                                    view! {
-                                        <span class="rt grow">
-                                            {name.clone()}
-                                            <small class="muted">{line}</small>
-                                        </span>
-                                    }
-                                        .into_any()
-                                }}
+                                <button
+                                    class="rt grow plain"
+                                    type="button"
+                                    aria-label=format!("Episodes of {name}")
+                                    on:click=move |_| open.set(Some(shown.clone()))
+                                >
+                                    {name.clone()}
+                                    <small class="muted">{line}</small>
+                                </button>
                                 <button
                                     class="btn ghost pod-sub"
                                     type="button"
@@ -697,8 +796,21 @@ fn Shows(
 type Page = Option<Result<ShowEpisodes, String>>;
 
 #[component]
-fn ShowPage(show: Show, open: RwSignal<Option<Show>>) -> impl IntoView {
+fn ShowPage(show: Show, open: RwSignal<Option<Show>>, kept: Kept) -> impl IntoView {
     let st = store();
+    if let Some(s) = shell() {
+        kept.left_at.set(s.scroll_top());
+        s.set_scroll_top(0);
+    }
+    let back = move |_| {
+        open.set(None);
+        request_animation_frame(move || {
+            if let Some(s) = shell() {
+                s.set_scroll_top(kept.left_at.get_untracked());
+            }
+        });
+    };
+    let shown = RwSignal::new(show.clone());
     let page: RwSignal<Page> = RwSignal::new(None);
     let alive = StoredValue::new(true);
     on_cleanup(move || alive.set_value(false));
@@ -746,13 +858,44 @@ fn ShowPage(show: Show, open: RwSignal<Option<Show>>) -> impl IntoView {
     let author = show.author.clone();
     view! {
         <div class="msticky">
-            <button class="back" type="button" on:click=move |_| open.set(None)>
+            <button class="back" type="button" on:click=back>
                 <Ic n="chevron-left"/>
                 <span>"Podcasts"</span>
             </button>
         </div>
         <h2 class="sub">{title}</h2>
         {(!author.is_empty()).then(|| view! { <p class="muted pad">{author}</p> })}
+        <p class="pad">
+            {move || {
+                let show = shown.get();
+                let label = if show.subscribed { "Subscribed" } else { "Subscribe" };
+                let pick = show.clone();
+                view! {
+                    <button
+                        class="btn pod-sub"
+                        class:ghost=show.subscribed
+                        type="button"
+                        aria-label=format!("{label}: {}", show.title)
+                        aria-pressed=show.subscribed.to_string()
+                        on:click=move |_| {
+                            subscription(st, pick.clone(), move |s| {
+                                shown.try_set(s);
+                            });
+                        }
+                    >
+                        {label}
+                    </button>
+                    {(!show.subscribed)
+                        .then(|| {
+                            view! {
+                                <small class="muted pod-why">
+                                    "Play without subscribing. Subscribe to follow new episodes and download."
+                                </small>
+                            }
+                        })}
+                }
+            }}
+        </p>
         {move || match page.get() {
             None => loading("Reading the feed…"),
             Some(Err(e)) => failed(e),
@@ -766,7 +909,7 @@ fn ShowPage(show: Show, open: RwSignal<Option<Show>>) -> impl IntoView {
                         {p
                             .episodes
                             .into_iter()
-                            .map(|e| episode_row(e, String::new(), act))
+                            .map(|e| episode_row(e, String::new(), shown.with(|s| s.subscribed), act))
                             .collect_view()}
                     </ul>
                     <p class="pad">
@@ -784,6 +927,7 @@ fn ShowPage(show: Show, open: RwSignal<Option<Show>>) -> impl IntoView {
 fn episode_row(
     e: Episode,
     show: String,
+    keeps: bool,
     act: impl Fn(&'static str, Episode, bool, &'static str) + Copy + 'static,
 ) -> impl IntoView {
     let line = if show.is_empty() {
@@ -853,6 +997,9 @@ fn episode_row(
                 >
                     {label}
                 </button>
+                {keeps
+                    .then(|| {
+                        view! {
                 <button
                     class="btn-ic"
                     type="button"
@@ -862,6 +1009,8 @@ fn episode_row(
                 >
                     <Ic n="download"/>
                 </button>
+                        }
+                    })}
             }
                 .into_any()
         }

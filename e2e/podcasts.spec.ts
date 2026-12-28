@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { launchFakePodcastIndex } from "./fake-podcast-index.mjs";
 import { gotoReady, SAMPLE, useServer } from "./helpers";
 
@@ -13,6 +13,23 @@ const target = useServer(async () => {
 test.afterAll(async () => {
   await directory?.stop();
 });
+
+const menu = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^(Any )?${name}(:|$)`, "i") });
+
+async function withKey(page: Page) {
+  const saved = await page.request.post(`${target.url}/api/podcasts/keys`, {
+    data: { key: "test-key", secret: "test-secret" },
+    headers: { origin: target.url },
+  });
+  expect(saved.status()).toBe(200);
+}
+
+async function choose(page: Page, name: string, value: string) {
+  await menu(page, name).click();
+  const sheet = page.getByRole("dialog", { name });
+  await sheet.getByRole("button", { name: value, exact: true }).click();
+  await expect(sheet).toBeHidden();
+}
 
 test.describe("podcasts", () => {
   test("search needs a key, then finds shows, subscribes and unsubscribes", async ({ page }) => {
@@ -167,16 +184,15 @@ test.describe("podcasts", () => {
     await expect(page.getByText("Studio Notes")).toBeVisible();
     await expect(page.getByText("Long Drive")).toBeVisible();
 
-    const [category, language] = await Promise.all(["Category", "Language"].map((name) => page.getByLabel(name).boundingBox()));
-    expect(language!.y - (category!.y + category!.height), "menus touch").toBe(8);
-    await expect(page.getByLabel("Category")).toHaveCSS("appearance", "none");
-    await expect(page.getByLabel("Category")).toHaveCSS("background-position", "calc(100% - 12px) 50%");
+    const [category, language] = await Promise.all(["Category", "Language"].map((name) => menu(page, name).boundingBox()));
+    expect(language!.y - (category!.y + category!.height), "space between the menus").toBe(12);
+    expect(Math.min(category!.height, language!.height), "height of a menu").toBeGreaterThanOrEqual(44);
 
-    await page.getByLabel("Language").selectOption("fr");
+    await choose(page, "Language", "French");
     await expect(page.getByText("Studio Notes")).toHaveCount(0);
     await expect(page.getByText("Long Drive")).toBeVisible();
-    await page.getByLabel("Language").selectOption("");
-    await page.getByLabel("Category").selectOption("Music");
+    await choose(page, "Language", "Any");
+    await choose(page, "Category", "Music");
     await expect(page.getByText("Long Drive")).toHaveCount(0);
     await expect(page.getByText("Synth Hour")).toBeVisible();
 
@@ -188,6 +204,7 @@ test.describe("podcasts", () => {
     const back = page.getByRole("button", { name: "Podcasts" });
     await expect(back).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await back.click();
+    await choose(page, "Category", "Any");
     const wide = async (name: string) => (await page.getByRole("button", { name }).boundingBox())!.width;
     for (const size of ["", "20px"]) {
       await page.evaluate((s) => (document.body.style.fontSize = s), size);
@@ -201,5 +218,104 @@ test.describe("podcasts", () => {
     expect(asked).toContain("/podcasts/trending?max=30&cat=Music");
     expect(asked.some((u) => u.startsWith("/recent/feeds?max=30"))).toBe(true);
     expect(asked.join(" ")).not.toContain("test-key");
+  });
+
+  test("the discover menus say what was chosen, also after the answer, a show and another view", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await withKey(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await gotoReady(page, `${target.url}/#/podcasts`);
+    await page.getByRole("button", { name: "Discover", exact: true }).click();
+    await expect(page.getByText("Long Drive")).toBeVisible();
+    await expect(menu(page, "Category")).toHaveText("Any category");
+    await expect(menu(page, "Language")).toHaveText("Any language");
+
+    await choose(page, "Category", "Music");
+    await expect(page.getByText("Long Drive")).toHaveCount(0);
+    await expect(page.getByText("Synth Hour")).toBeVisible();
+    await expect(menu(page, "Category")).toHaveText("Category: Music");
+    await choose(page, "Language", "English");
+    await expect(page.getByText("Synth Hour")).toBeVisible();
+    await expect(menu(page, "Language")).toHaveText("Language: English");
+
+    await page.getByRole("button", { name: "Episodes of Synth Hour" }).click();
+    await page.getByRole("button", { name: "Podcasts", exact: true }).click();
+    await expect(menu(page, "Category")).toHaveText("Category: Music");
+    await page.getByRole("button", { name: "Shows", exact: true }).click();
+    await page.getByRole("button", { name: "Discover", exact: true }).click();
+    await expect(menu(page, "Category")).toHaveText("Category: Music");
+    await expect(menu(page, "Language")).toHaveText("Language: English");
+    await menu(page, "Category").click();
+    const rows = page.getByRole("dialog", { name: "Category" }).getByRole("listitem");
+    const [first, second] = [(await rows.nth(0).boundingBox())!, (await rows.nth(1).boundingBox())!];
+    expect(first.height, "height of a choice").toBeGreaterThanOrEqual(44);
+    expect(second.y - (first.y + first.height), "space between choices").toBeGreaterThanOrEqual(8);
+  });
+
+  test("discover searches by keywords within the chosen category and language", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await withKey(page);
+    await gotoReady(page, `${target.url}/#/podcasts`);
+    await page.getByRole("button", { name: "Discover", exact: true }).click();
+    await page.getByRole("searchbox").fill("o");
+    await expect(page.getByRole("heading", { name: "Results" })).toBeVisible();
+    await expect(page.getByText("Long Drive")).toBeVisible();
+    await expect(page.getByText("Studio Notes")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Trending" })).toHaveCount(0);
+    await choose(page, "Language", "French");
+    await expect(page.getByText("Studio Notes")).toHaveCount(0);
+    await expect(page.getByText("Long Drive")).toBeVisible();
+    await page.getByRole("searchbox").fill("nothing like it");
+    await expect(page.getByText("Nothing listed for these choices.")).toBeVisible();
+    await page.getByRole("searchbox").fill("");
+    await expect(page.getByRole("heading", { name: "Trending" })).toBeVisible();
+    await expect(page.getByText("Long Drive")).toBeVisible();
+  });
+
+  test("a show opens and plays without a subscription, and offers one", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await withKey(page);
+    let subscribed = false;
+    const played: unknown[] = [];
+    await page.route("**/api/podcasts/episodes?*", (route) =>
+      route.fulfill({
+        json: {
+          show: { feed_id: 12, title: "Long Drive", feed_url: "https://feeds.example.com/12.xml", subscribed },
+          episodes: [{ id: "0123456789abcdef", title: "On the road", state: "remote" }],
+        },
+      }),
+    );
+    await page.route("**/api/podcasts/play", (route) => {
+      played.push(route.request().postDataJSON());
+      return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/podcasts/subscribe", (route) => {
+      subscribed = true;
+      return route.continue();
+    });
+    await gotoReady(page, `${target.url}/#/podcasts`);
+    await page.getByRole("button", { name: "Discover", exact: true }).click();
+    await page.getByRole("button", { name: "Episodes of Long Drive" }).click();
+    await page.getByRole("button", { name: "Play online: On the road" }).click();
+    await expect.poll(() => played).toEqual([{ feed_id: 12, id: "0123456789abcdef", from_start: false }]);
+    expect(subscribed).toBe(false);
+    await expect(page.getByRole("button", { name: "Download: On the road" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Subscribe: Long Drive" }).click();
+    await expect(page.getByRole("button", { name: "Subscribed: Long Drive" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Download: On the road" })).toBeVisible();
+    await page.getByRole("button", { name: "Subscribed: Long Drive" }).click();
+    await expect(page.getByRole("button", { name: "Subscribe: Long Drive" })).toBeVisible();
+  });
+
+  test("the search bar keeps its distance from the switch above it", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await withKey(page);
+    await gotoReady(page, `${target.url}/#/podcasts`);
+    for (const view of ["Shows", "Discover"]) {
+      await page.getByRole("button", { name: view, exact: true }).click();
+      const above = (await page.getByRole("group", { name: "Podcasts view" }).boundingBox())!;
+      const search = (await page.getByRole("searchbox").locator("..").boundingBox())!;
+      expect(search.y - (above.y + above.height), view).toBe(12);
+    }
   });
 });

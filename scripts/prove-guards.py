@@ -1261,6 +1261,22 @@ MUTATIONS = [
         'lines.push("play 0".to_owned());',
     ),
     (
+        "a visited podcast show saved whole",
+        "podcasts|a_show_is_listed_and_played",
+        "only what was listened to is saved",
+        "podcasts/episodes.rs",
+        "let kept: Vec<Stored> = if self.visited.contains(feed) {",
+        "let kept: Vec<Stored> = if false {",
+    ),
+    (
+        "a podcast show that opens only with a subscription",
+        "podcasts|a_show_is_listed_and_played",
+        "left == right",
+        "podcasts/mod.rs",
+        "let show = self.show_of(feed_id).await?;\n        let age",
+        "let show = self.subs.get(feed_id).ok_or(PodcastError::NotFound)?;\n        let age",
+    ),
+    (
         "a streamed podcast series played in any order",
         "podcasts|a_streamed_series",
         "is still on",

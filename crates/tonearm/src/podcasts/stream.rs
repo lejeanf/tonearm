@@ -113,7 +113,6 @@ impl Podcasts {
             .episodes
             .get(feed_id, id)
             .ok_or(PodcastError::NotFound)?;
-        self.subs.get(feed_id).ok_or(PodcastError::NotFound)?;
         self.fetcher.open(&stored.url, range).await.map_err(|why| {
             tracing::debug!(%why, "episode stream failed");
             PodcastError::Player("The episode could not be reached right now.".into())
