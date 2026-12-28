@@ -11,7 +11,7 @@ pub const FILE_NAME: &str = "settings.json";
 
 pub type Values = BTreeMap<String, String>;
 
-const KNOWN: [(&str, &str); 19] = [
+const KNOWN: [(&str, &str); 21] = [
     (setting::LIDARR_URL, ""),
     (setting::SLSKD_URL, ""),
     (setting::SLSKD_DOWNLOADS, ""),
@@ -31,6 +31,8 @@ const KNOWN: [(&str, &str); 19] = [
     (setting::PLAYBACK_GAPLESS, "on"),
     (setting::PLAYBACK_KEEP_PLAYING, "on"),
     (setting::PLAYBACK_KEEP_PLAYING_MODE, "radio"),
+    (setting::PLAYBACK_ARTIST_LINKS, "off"),
+    (setting::PLAYBACK_SOUND, "on"),
 ];
 
 fn with_known(mut defaults: Values) -> Values {
@@ -61,6 +63,8 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         | setting::ARTIST_PHOTOS
         | setting::PLAYBACK_GAPLESS
         | setting::PLAYBACK_KEEP_PLAYING
+        | setting::PLAYBACK_ARTIST_LINKS
+        | setting::PLAYBACK_SOUND
         | setting::ROOM_HEADPHONES
         | setting::DISCOVER_RELATED => on_off(value),
         setting::PLAYBACK_CROSSFADE if setting::CROSSFADES.contains(&value) => Ok(value.to_owned()),

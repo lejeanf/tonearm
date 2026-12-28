@@ -28,7 +28,7 @@ required-features = ["fake-mpd"]
 tonearm-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "fs"] }
+tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "fs", "process"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }

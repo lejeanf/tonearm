@@ -3,10 +3,13 @@ use std::collections::{HashMap, HashSet};
 use tonearm_proto::Rating;
 use tonearm_proto::library::fold;
 
-use super::mood::{self, Mood};
+use super::hearing::{Hearing, SOUND};
+use super::mood::{self, Feel, Mood};
 use super::plays::same_song;
 use crate::library::model::{Album, Index, UNKNOWN_ARTIST, VARIOUS};
 use crate::library::play::xorshift;
+use crate::map::sound::Sounds;
+use crate::map::{Tie, Ties};
 use crate::ratings::Taste;
 
 pub const ARTIST_APART: usize = 12;
@@ -16,6 +19,7 @@ pub const MIN_SONGS: usize = 10;
 const MS: std::ops::RangeInclusive<u32> = 60_000..=900_000;
 const GENRE: f64 = 3.0;
 const ARTIST: f64 = 2.0;
+const LINK: f64 = 1.5;
 const CLOSE: f64 = 0.75;
 const WHOLE_SONGS: usize = 4;
 const WHOLE_SECS: u32 = 20 * 60;
@@ -56,18 +60,20 @@ pub struct Prepared {
     artists: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Why {
     Genre { name: String, year: Option<u16> },
     Near { name: String, to: String },
     Mood { name: String, to: String },
     Artist(String),
+    Tied { tie: Tie, to: String },
+    Sounds(String),
     Year(u16),
     Liked,
     Random,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
     pub uri: String,
     pub why: Why,
@@ -84,6 +90,7 @@ pub struct Ask<'a> {
     pub want: usize,
     pub played: usize,
     pub remembered: &'a HashMap<u64, f64>,
+    pub known: &'a Known,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +107,8 @@ impl Why {
             Why::Near { name, to } => format!("{name}, close to {to}"),
             Why::Mood { name, to } => format!("{name}, a mood like {to}"),
             Why::Artist(name) => format!("More by {name}"),
+            Why::Tied { tie, to } => tie.text(to),
+            Why::Sounds(to) => format!("Sounds like {to}"),
             Why::Year(y) => format!("From {y}"),
             Why::Liked => "You like this".to_owned(),
             Why::Random => "Random pick".to_owned(),
@@ -303,6 +312,10 @@ impl Prepared {
         }
     }
 
+    fn at(&self, s: &Song) -> usize {
+        self.starts[s.album as usize] + s.track as usize
+    }
+
     fn song(&self, index: &Index, uri: &str) -> Option<&Song> {
         let (album, track) = index.place(uri)?;
         self.songs.get(self.starts.get(album)? + track)
@@ -311,6 +324,38 @@ impl Prepared {
     pub fn artist_of(&self, index: &Index, uri: &str) -> Option<String> {
         let s = self.song(index, uri)?;
         self.artists.get(s.artist as usize).map(|a| fold(a))
+    }
+}
+
+#[derive(Default)]
+pub struct Known {
+    ties: HashMap<u32, HashMap<u32, Tie>>,
+    hearing: Hearing,
+}
+
+impl Known {
+    pub fn new(ready: &Prepared, index: &Index, ties: &Ties, sounds: &Sounds) -> Self {
+        let named = ready.artists.iter().enumerate();
+        let ids: HashMap<String, u32> = named.map(|(i, a)| (fold(a), count(i))).collect();
+        let of = |seed: &String| -> HashMap<u32, Tie> {
+            let known = ties.of(seed);
+            known.filter_map(|(a, t)| Some((*ids.get(a)?, t))).collect()
+        };
+        let all = ready.artists.iter().enumerate();
+        let ties = all.map(|(i, a)| (count(i), of(a)));
+        Self {
+            ties: ties.filter(|(_, t)| !t.is_empty()).collect(),
+            hearing: Hearing::new(ready.songs.iter().map(|s| sounds.get(uri(index, s)))),
+        }
+    }
+
+    fn feel(&self, at: usize, s: &Song) -> Option<Feel> {
+        let guessed = s.mood.map(Mood::feel);
+        let Some(energy) = self.hearing.energy(at) else {
+            return guessed;
+        };
+        let light = guessed.and_then(|g| g.light);
+        Some(Feel { energy, light })
     }
 }
 
@@ -372,28 +417,37 @@ struct Signals {
     seed: usize,
     genre: f64,
     artist: f64,
+    link: f64,
+    sound: f64,
     year: f64,
 }
 
 impl Signals {
     fn near(&self) -> f64 {
-        self.genre.max(self.artist)
+        self.genre.max(self.artist).max(self.link).max(self.sound)
     }
 
     fn points(&self) -> f64 {
-        self.near() + self.year
+        self.genre.max(self.artist) + self.link + self.sound + self.year
     }
 }
 
 struct Seeds<'a> {
     ready: &'a Prepared,
+    known: &'a Known,
+    index: &'a Index,
     songs: Vec<&'a Song>,
     genres: Vec<Vec<f64>>,
+    ties: Vec<Option<&'a HashMap<u32, Tie>>>,
 }
 
 impl<'a> Seeds<'a> {
-    fn new(ready: &'a Prepared, index: &Index, uris: &[String]) -> Self {
-        let songs: Vec<&Song> = uris.iter().filter_map(|u| ready.song(index, u)).collect();
+    fn new(ready: &'a Prepared, index: &'a Index, ask: &Ask<'a>) -> Self {
+        let songs: Vec<&Song> = ask
+            .seeds
+            .iter()
+            .filter_map(|u| ready.song(index, u))
+            .collect();
         let genres = songs
             .iter()
             .map(|s| {
@@ -405,14 +459,23 @@ impl<'a> Seeds<'a> {
                     .collect()
             })
             .collect();
+        let ties = songs.iter().map(|s| ask.known.ties.get(&s.artist));
         Self {
             ready,
+            known: ask.known,
+            index,
+            ties: ties.collect(),
             songs,
             genres,
         }
     }
 
-    fn best(&self, s: &Song) -> Option<Signals> {
+    fn tie(&self, seed: usize, s: &Song) -> Option<Tie> {
+        self.ties[seed]?.get(&s.artist).copied()
+    }
+
+    fn best(&self, at: usize, s: &Song) -> Option<Signals> {
+        let song = at;
         let mut best: Option<Signals> = None;
         for (at, (seed, likeness)) in self.songs.iter().zip(&self.genres).enumerate() {
             let same_artist = s.artist != NONE && s.artist == seed.artist;
@@ -420,6 +483,8 @@ impl<'a> Seeds<'a> {
                 seed: at,
                 genre: likeness.get(s.genre as usize).copied().unwrap_or(0.0),
                 artist: if same_artist { ARTIST } else { 0.0 },
+                link: self.tie(at, s).map_or(0.0, |t| LINK * t.weight),
+                sound: SOUND * self.known.hearing.like(song, self.ready.at(seed)),
                 year: year_points(s.year, seed.year),
             };
             if one.points() > best.map_or(0.0, |b| b.points()) {
@@ -429,8 +494,8 @@ impl<'a> Seeds<'a> {
         best
     }
 
-    fn rank(&self, s: &Song, liked: bool) -> (usize, f64, Cause) {
-        match self.best(s) {
+    fn rank(&self, at: usize, s: &Song, liked: bool) -> (usize, f64, Cause) {
+        match self.best(at, s) {
             Some(b) => (usize::from(b.near() < CLOSE), b.points(), Cause::Seed(b)),
             None if liked => (2, 1.0, Cause::Liked),
             None => (ANY, 1.0, Cause::Random),
@@ -441,7 +506,7 @@ impl<'a> Seeds<'a> {
         let all: Vec<f64> = self
             .songs
             .iter()
-            .filter_map(|s| s.mood)
+            .filter_map(|s| self.known.feel(self.ready.at(s), s))
             .map(|m| m.energy)
             .collect();
         if all.is_empty() {
@@ -456,9 +521,21 @@ impl<'a> Seeds<'a> {
             Cause::Liked => return Why::Liked,
             Cause::Random => return Why::Random,
         };
+        let seed = self.songs[by.seed];
+        if by.link >= CLOSE
+            && let Some(tie) = self.tie(by.seed, s)
+        {
+            let name = self.ready.artists.get(seed.artist as usize);
+            let to = name.cloned().unwrap_or_default();
+            return Why::Tied { tie, to };
+        }
+        if by.sound > by.genre.max(by.artist).max(by.year) {
+            let title = &self.index.albums[seed.album as usize].tracks[seed.track as usize].title;
+            return Why::Sounds(title.clone());
+        }
         let of = |s: &Song| self.ready.genres.get(s.genre as usize);
         if by.genre >= by.artist.max(by.year)
-            && let Some((own, theirs)) = of(s).zip(of(self.songs[by.seed]))
+            && let Some((own, theirs)) = of(s).zip(of(seed))
         {
             return own.why(theirs, (s.year > 0).then_some(s.year));
         }
@@ -508,7 +585,7 @@ fn score(seeds: &Seeds, index: &Index, ask: &Ask) -> Result<Vec<Scored>, TooFew>
             continue;
         }
         let liked = ask.taste.rating(uri) == Some(Rating::Like);
-        let (tier, points, cause) = seeds.rank(s, liked);
+        let (tier, points, cause) = seeds.rank(i, s, liked);
         all.push(Scored {
             song: i,
             tier,
@@ -550,7 +627,7 @@ fn since<T: PartialEq>(list: &[T], wanted: &T) -> usize {
 }
 
 pub fn pick(ready: &Prepared, index: &Index, ask: &Ask) -> Result<Vec<Pick>, TooFew> {
-    let seeds = Seeds::new(ready, index, ask.seeds);
+    let seeds = Seeds::new(ready, index, ask);
     let all = score(&seeds, index, ask)?;
     let known = |uris: &[String]| -> Vec<u64> {
         uris.iter()
@@ -573,7 +650,8 @@ pub fn pick(ready: &Prepared, index: &Index, ask: &Ask) -> Result<Vec<Pick>, Too
     all.sort_by(|(_, a), (_, b)| a.tier.cmp(&b.tier).then(most(b).total_cmp(&most(a))));
     let mut last = ask.before.iter().map(|u| ready.song(index, u));
     let mut before: Vec<u32> = last.clone().map(|s| s.map_or(NONE, |s| s.artist)).collect();
-    let mut mood = last.next_back().flatten().and_then(|s| s.mood);
+    let last = last.next_back().flatten();
+    let mut mood = last.and_then(|s| ask.known.feel(ready.at(s), s));
     let usual = seeds.energy();
     let (mut taken, mut albums) = (Vec::new(), Vec::new());
     let mut out = Vec::new();
@@ -612,7 +690,8 @@ pub fn pick(ready: &Prepared, index: &Index, ask: &Ask) -> Result<Vec<Pick>, Too
             if best.is_some_and(|(r, key)| rank > r || rank == r && at_most <= key) {
                 continue;
             }
-            let key = at_most / mood::fit(ready.songs[c.song].mood, mood, wanted);
+            let key =
+                at_most / mood::fit(ask.known.feel(c.song, &ready.songs[c.song]), mood, wanted);
             if best.is_none_or(|(r, k)| rank < r || key > k) {
                 next = Some((rank, key, c));
             }
@@ -622,7 +701,7 @@ pub fn pick(ready: &Prepared, index: &Index, ask: &Ask) -> Result<Vec<Pick>, Too
         taken.push(s.same);
         albums.push(s.album);
         before.push(s.artist);
-        mood = s.mood.or(mood);
+        mood = ask.known.feel(next.song, s).or(mood);
         out.push(Pick {
             uri: uri(index, s).to_owned(),
             why: seeds.why(s, next.cause),
@@ -659,7 +738,7 @@ pub fn pick_album(
     ask: &Ask,
     heard: &[u32],
 ) -> Result<Vec<Pick>, TooFew> {
-    let seeds = Seeds::new(ready, index, ask.seeds);
+    let seeds = Seeds::new(ready, index, ask);
     let dropped = dropped(ready, ask);
     let of = |uris: &[String]| -> Vec<u32> {
         let albums = uris.iter().filter_map(|u| index.track(u));
@@ -695,7 +774,7 @@ pub fn pick_album(
             continue;
         }
         *of_artist.entry(al.artist).or_default() += 1.0;
-        let (tier, points, cause) = seeds.rank(s, false);
+        let (tier, points, cause) = seeds.rank(*start, s, false);
         let weight = points * points * liked(al) * remembered(*start, al.tracks.len());
         all.push((al, tier, luck.draw(), weight, cause));
     }
@@ -866,6 +945,7 @@ mod tests {
             }
             Why::Artist(name) => name == artist && near(&|a, _, _| a == name),
             Why::Year(y) => *y == year && near(&|_, _, s| s > 0 && s.abs_diff(*y) < 20),
+            Why::Tied { .. } | Why::Sounds(_) => false,
             Why::Liked => taste.rating(&p.uri) == Some(Rating::Like),
             Why::Random => true,
         }
@@ -909,6 +989,7 @@ mod tests {
                 want: 10,
                 played: heard.len() - 5,
                 remembered: nothing(),
+                known: unknown(),
             };
             let picks = pick(ready, &lib.index, &ask).expect("a library that is big enough");
             assert_eq!(picks.len(), 10, "{}: a full batch", lib.name);
@@ -1000,7 +1081,13 @@ mod tests {
             want: 10,
             played: 0,
             remembered: nothing(),
+            known: unknown(),
         }
+    }
+
+    fn unknown() -> &'static Known {
+        static UNKNOWN: std::sync::LazyLock<Known> = std::sync::LazyLock::new(Known::default);
+        &UNKNOWN
     }
 
     fn nothing() -> &'static HashMap<u64, f64> {

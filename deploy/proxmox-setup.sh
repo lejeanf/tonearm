@@ -684,6 +684,8 @@ push_and_install() {
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-update.path" "${CT_SETUP_DIR}/deploy/tonearm-update.path" --perms 0644
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-host.service" "${CT_SETUP_DIR}/deploy/tonearm-host.service" --perms 0644
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-host.path" "${CT_SETUP_DIR}/deploy/tonearm-host.path" --perms 0644
+  run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-listen.service" "${CT_SETUP_DIR}/deploy/tonearm-listen.service" --perms 0644
+  run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-listen.path" "${CT_SETUP_DIR}/deploy/tonearm-listen.path" --perms 0644
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-mixer.socket" "${CT_SETUP_DIR}/deploy/tonearm-mixer.socket" --perms 0644
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-mixer@.service" "${CT_SETUP_DIR}/deploy/tonearm-mixer@.service" --perms 0644
   run pct push "${CTID}" "${PUBKEY_FILE}" "${CT_SETUP_DIR}/deploy/minisign.pub" --perms 0644

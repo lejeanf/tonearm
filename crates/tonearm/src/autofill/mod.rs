@@ -1,3 +1,4 @@
+mod hearing;
 mod mood;
 pub mod pick;
 mod plays;
@@ -16,7 +17,7 @@ use tonearm_proto::{
     Severity, Single, Source, Track, setting,
 };
 
-use self::pick::{Ask, Prepared, TooFew};
+use self::pick::{Ask, Known, Prepared, TooFew};
 use self::plays::{Listening, Log, Memory, Play};
 pub use self::state::FILE_NAME;
 use self::state::{Hold, Kept, Saved};
@@ -24,6 +25,7 @@ use crate::automation::Clock;
 use crate::engine::{self, activity::NewEntry};
 use crate::library;
 use crate::library::model::Index;
+use crate::map::Map;
 use crate::mpd::protocol::{Status, quote};
 use crate::mpd::{Lease, MpdError};
 use crate::ratings::Ratings;
@@ -50,6 +52,7 @@ pub struct Config {
     pub room: Room,
     pub headphones: watch::Receiver<HeadphonesState>,
     pub clock: Arc<dyn Clock>,
+    pub map: Map,
     pub state_dir: Option<PathBuf>,
 }
 
@@ -104,6 +107,7 @@ impl KeepPlaying {
             room: cfg.room,
             headphones: cfg.headphones,
             clock: cfg.clock,
+            map: cfg.map,
             path,
             written: saved.clone(),
             st: saved,
@@ -197,6 +201,33 @@ struct Current {
     since: Instant,
 }
 
+#[derive(Clone)]
+struct Ready {
+    of: Weak<Index>,
+    songs: Arc<Prepared>,
+    known: Arc<Known>,
+    map: u64,
+}
+
+impl Ready {
+    fn new(before: Option<Self>, index: &Arc<Index>, map: &Map) -> Self {
+        let of = Arc::downgrade(index);
+        let changed = map.changed();
+        let before = before.filter(|r| r.of.ptr_eq(&of));
+        if let Some(r) = before.as_ref().filter(|r| r.map == changed) {
+            return r.clone();
+        }
+        let songs = before.map_or_else(|| Arc::new(Prepared::new(index)), |r| r.songs);
+        let known = Arc::new(Known::new(&songs, index, &map.ties(index), &map.sounds()));
+        Self {
+            of,
+            songs,
+            known,
+            map: changed,
+        }
+    }
+}
+
 struct Undo {
     songs: Vec<Kept>,
     at: Instant,
@@ -211,6 +242,7 @@ struct Keeper {
     room: Room,
     headphones: watch::Receiver<HeadphonesState>,
     clock: Arc<dyn Clock>,
+    map: Map,
     path: Option<PathBuf>,
     st: Saved,
     written: Saved,
@@ -232,7 +264,7 @@ struct Keeper {
     undo: Option<Undo>,
     restore: Option<Vec<Kept>>,
     behind: bool,
-    ready: Option<(Weak<Index>, Arc<Prepared>)>,
+    ready: Option<Ready>,
     few: Weak<Index>,
     log: Log,
     memory: Memory,
@@ -406,8 +438,8 @@ impl Keeper {
     }
 
     fn artist_of(&self, uri: &str) -> Option<String> {
-        let (_, ready) = self.ready.as_ref()?;
-        ready.artist_of(&self.library.index(), uri)
+        let ready = self.ready.as_ref()?;
+        ready.songs.artist_of(&self.library.index(), uri)
     }
 
     async fn act(&mut self, act: KeepAct, p: &Player, q: &Queue) -> Result<(), String> {
@@ -872,10 +904,7 @@ impl Keeper {
     }
 
     async fn pick(&mut self, index: Arc<Index>, now: &Now<'_>) -> Result<Vec<Kept>, TooFew> {
-        let ready = match &self.ready {
-            Some((of, ready)) if of.ptr_eq(&Arc::downgrade(&index)) => Some(ready.clone()),
-            _ => None,
-        };
+        let (ready, map) = (self.ready.clone(), self.map.clone());
         let random = now.p.options.random;
         let ahead_from = if random { 0 } else { now.first_ahead() };
         let ahead = self.st.songs.iter().filter(|k| now.is_ahead(k)).count();
@@ -915,12 +944,16 @@ impl Keeper {
         };
         let skips = self.st.skips.iter().filter(|(_, n)| **n >= SKIPS_TO_DROP);
         let dropped: HashSet<String> = skips.map(|(artist, _)| artist.clone()).collect();
-        let of = Arc::downgrade(&index);
         let (played, by_album) = (self.st.played, self.by_album);
         let heard = self.st.albums.clone();
         let remembered = self.memory.weights(self.clock.now_ms());
         let picked = tokio::task::spawn_blocking(move || {
-            let ready = ready.unwrap_or_else(|| Arc::new(Prepared::new(&index)));
+            let ready = Ready::new(ready, &index, &map);
+            map.ask_first(
+                seeds
+                    .iter()
+                    .filter_map(|u| ready.songs.artist_of(&index, u)),
+            );
             let ask = Ask {
                 seeds: &seeds,
                 before: &before,
@@ -932,11 +965,12 @@ impl Keeper {
                 want: BATCH.saturating_sub(ahead),
                 played,
                 remembered: &remembered,
+                known: &ready.known,
             };
             let picks = if by_album {
-                pick::pick_album(&ready, &index, &ask, &heard)
+                pick::pick_album(&ready.songs, &index, &ask, &heard)
             } else {
-                pick::pick(&ready, &index, &ask)
+                pick::pick(&ready.songs, &index, &ask)
             };
             let picks = picks.map(|picks| {
                 picks
@@ -956,7 +990,7 @@ impl Keeper {
         let Ok((ready, picks)) = picked else {
             return Err(TooFew);
         };
-        self.ready = Some((of, ready));
+        self.ready = Some(ready);
         picks
     }
 

@@ -98,6 +98,23 @@ sudo MUSIC_DIR=/srv/music MPD_OUTPUT=null HTTP_PORT=8080 \
 `MPD_PASSWORD`, `FANART_KEY`, `DISCOGS_TOKEN`, `LASTFM_KEY`) in an `--env` file only you can
 read, and delete it afterwards. `--dry-run` shows what would happen.
 
+## Songs that sound alike
+
+Optional. [blissify](https://github.com/Polochon-street/blissify-rs) is a separate free program that
+listens to your songs, and the [radio mix](USER-GUIDE.md#queue-and-player) then follows the sound.
+Tonearm does not ship it. To build it on Debian or Ubuntu, with [Rust](https://rustup.rs/)
+installed:
+
+```sh
+sudo apt install build-essential pkg-config clang libclang-dev libsqlite3-dev libavcodec-dev \
+     libavformat-dev libavutil-dev libavfilter-dev libavdevice-dev libswresample-dev libswscale-dev
+cargo install blissify --version 0.6.2 --locked
+sudo install -m 755 ~/.cargo/bin/blissify /usr/local/bin/
+```
+
+Tonearm finds it after a restart (`sudo systemctl restart tonearm`) and starts once nothing has played
+for a minute. **Settings > Playback** shows how far it is. Remove the file to stop using it.
+
 ## Where things are
 
 | Path | What |
@@ -127,6 +144,8 @@ How Settings changes root-owned files:
 | "0 audio files found" | The folder is empty or a share is not mounted. |
 | A folder on a network share is empty after a restart | The share mounted after Tonearm started: add it to `/etc/fstab` with `_netdev`. |
 | Settings cannot save the folder or output | The root helper is missing: `sudo tonearm-install --upgrade`, then check `systemctl status tonearm-host.path`. |
+| **Follow the sound** says the helper did not start | Its unit is missing: `sudo tonearm-install --upgrade`, then check `systemctl status tonearm-listen.path`. |
+| **Follow the sound** says it stopped | `journalctl -u tonearm-listen` has the reason, and `/var/lib/tonearm/blissify/last-run.log` what blissify said. It tries again after a day. |
 | No sound | Check the device in **Settings > Playback**; `journalctl -u mpd` names a card another program holds. |
 
 Logs: `journalctl -u tonearm -f`.
@@ -136,7 +155,7 @@ Logs: `journalctl -u tonearm -f`.
 This removes the program and its settings, not your music:
 
 ```sh
-sudo systemctl disable --now tonearm tonearm-update.path tonearm-host.path tonearm-mixer.socket
+sudo systemctl disable --now tonearm tonearm-update.path tonearm-host.path tonearm-listen.path tonearm-mixer.socket
 sudo rm -r /etc/systemd/system/tonearm* /usr/local/bin/tonearm /usr/local/lib/tonearm \
      /usr/local/sbin/tonearm-install /etc/tonearm /var/lib/tonearm /var/lib/tonearm-update
 sudo systemctl daemon-reload

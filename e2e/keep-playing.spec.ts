@@ -125,3 +125,24 @@ test("albums or a radio mix, chosen on the queue page or in Settings", async ({ 
   await page.goto(`${target.url}/#/queue`);
   await expect(suggested(page)).toHaveCount(10);
 });
+
+test("the radio mix says what it needs and how far it is", async ({ page }) => {
+  let status: Record<string, unknown> = { artists: 900, artists_read: 312, artists_unnamed: 14, songs: 9800, songs_heard: 0, sound: "missing" };
+  await page.route("**/api/music-map", (r) => r.fulfill({ json: status }));
+  await open(page, "#/settings/playback");
+  const links = page.getByRole("switch", { name: /^Follow artist links/ });
+  const sound = page.getByRole("switch", { name: /^Follow the sound/ });
+  await expect(links).toHaveAttribute("aria-checked", "false");
+  await expect(sound).toBeDisabled();
+  await expect(sound).toContainText("Needs blissify");
+  await expect(page.getByText("Artists looked up")).toHaveCount(0);
+  await links.click();
+  await expect(page.getByText("312 of 900")).toBeVisible();
+  await expect(page.getByText("14 artists left out")).toBeVisible();
+  status = { ...status, sound: "waiting", songs_heard: 1204 };
+  await expect(page.getByText("1,204 of 9,800")).toBeVisible({ timeout: 15_000 });
+  await expect(sound).toBeEnabled();
+  await expect(sound).toHaveAttribute("aria-checked", "true");
+  await links.click();
+  await expect(links).toHaveAttribute("aria-checked", "false");
+});

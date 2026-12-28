@@ -14,6 +14,15 @@ means nothing has been released yet.
   next weeks, and songs you hear to the end a little more often. Skips near the end of a song, and
   several quick ones in a row, change nothing. The list stays on your server.
 
+- **The radio mix can follow links between artists.** Switch on **Follow artist links** in Settings >
+  Playback: bands that share a member, side projects and similar artists then play together, and the
+  reason under a song says why. Tonearm looks your artists up on MusicBrainz and ListenBrainz, slowly,
+  in the background. Off until you switch it on.
+- **The radio mix can follow the sound of your songs.** With the free program blissify on the server,
+  songs that sound alike follow each other and the energy of the mix is measured. It listens only while
+  nothing plays. The install guide says how to add blissify; after this update, also run
+  `sudo tonearm-install --upgrade` once, which adds the helper that starts it.
+
 ### Changed
 
 - **Keep playing uses every genre of a song.** Until now only the first genre tag was read. The

@@ -1,0 +1,12 @@
+[Unit]
+Description=Tonearm: watch for quiet time to listen to new songs with blissify
+Documentation=https://github.com/lejeanf/tonearm/blob/main/docs/INSTALL.md
+
+[Path]
+PathExists=/var/lib/tonearm/listen-request
+Unit=tonearm-listen.service
+TriggerLimitIntervalSec=1min
+TriggerLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

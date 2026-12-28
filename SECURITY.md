@@ -83,6 +83,7 @@ except for links you follow.
 | **Find the rest** of an album (needs Lidarr) | Your Lidarr; MusicBrainz | To Lidarr: the album's release group id, or its artist and title; to MusicBrainz: the release id from your files, or the release group id | Only when you open the page, once |
 | Album covers in **Requests** | Cover Art Archive, Internet Archive, fanart.tv, Lidarr's image cache | The cover's address | With Lidarr set up |
 | **You might like** (needs Lidarr) | MusicBrainz, ListenBrainz | MusicBrainz ids of your artists | On. Two switches under **Settings > Advanced > Requests (Lidarr)** |
+| **Follow artist links** (in the background, for the radio mix) | MusicBrainz, ListenBrainz | MusicBrainz ids of your artists | Off. **Settings > Playback** |
 | A link you give in **Requests** | The host of a file or zip address; for a torrent link, whatever your Lidarr does with it; for a Soulseek folder, your slskd | A request for the file | Only when you give a link |
 | **Find elsewhere** in Requests | Bandcamp or Qobuz, from your browser | The artist and album name | Only when you follow the link |
 | Searching in **Podcasts** or subscribing | Podcast Index (api.podcastindex.org) | The search words or the show's directory id, and your Podcast Index key, signed with the secret (the secret itself is not sent) | Only when you search or subscribe, and only with a key. Remove the key in **Settings > Advanced > Podcasts** |
