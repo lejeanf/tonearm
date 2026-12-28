@@ -1119,6 +1119,13 @@ start_mpd() {
   fi
 }
 
+share_mpd_password() {
+  local from="${UNIT_DROPIN_DIR}/10-mpd.conf"
+  [[ -f "${from}" ]] || return 0
+  run install -d -m 0755 "${LISTEN_DROPIN_DIR}"
+  if put_file "${from}" "${LISTEN_DROPIN_DIR}/10-mpd.conf" 0644 root:root; then run systemctl daemon-reload; fi
+}
+
 install_helpers() {
   log_step "Helpers (updates, and Settings changes)"
   local unit changed=0
@@ -1232,6 +1239,7 @@ upgrade() {
   HTTP_BIND="$(unquote "$(toml_get "${CONF_FILE}" web bind)")"
   HTTP_BIND="${HTTP_BIND:-0.0.0.0:8080}"
   install_binary
+  share_mpd_password
   install_helpers
   install_installer
   run systemctl restart tonearm.service
