@@ -361,7 +361,12 @@ pub fn search_names(artist: &str, title: &str) -> (String, String) {
     ) {
         return (String::new(), search_title("", title));
     }
-    let unknown = matches!(fold(artist).as_str(), "" | "unknownartist" | "unknown");
+    let unknown = match fold(artist).as_str() {
+        "" => artist
+            .chars()
+            .all(|c| c.is_whitespace() || "?-_.–—\u{FFFD}".contains(c)),
+        name => matches!(name, "unknownartist" | "unknown"),
+    };
     if unknown {
         for sep in [" - ", " – "] {
             if let Some((head, rest)) = title.split_once(sep)

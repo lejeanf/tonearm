@@ -12,7 +12,7 @@ const target = useServer({
 async function scanTags(page: Page) {
   await page.goto(`${target.url}/#/music/tags`);
   await expect(
-    page.getByRole("list", { name: "Needs you" }).getByRole("listitem").filter({ hasText: "Night Trains" }),
+    page.getByRole("list", { name: "Ready to fix" }).getByRole("listitem").filter({ hasText: "Night Trains" }),
   ).toBeVisible();
 }
 

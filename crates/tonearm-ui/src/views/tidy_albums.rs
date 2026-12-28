@@ -564,8 +564,15 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
     let care_total =
         Memo::new(move |_| rest.with(|v| v.iter().filter(|a| !a.unlinked_only()).count()));
     let unlinked_total = Memo::new(move |_| rest.with(Vec::len) - care_total.get());
-    let to_look_up =
-        Memo::new(move |_| rest.with(|v| v.iter().filter(|a| a.lookup == Lookup::Not).count()));
+    let to_look_up = Memo::new(move |_| {
+        s.read(|o| {
+            o.albums
+                .iter()
+                .filter(|a| a.lookup == Lookup::Not)
+                .filter(|a| a.issues.iter().any(|i| *i != Issue::Spelling))
+                .count()
+        })
+    });
     let state = s.state();
 
     Effect::new(move |_| {
@@ -678,7 +685,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
                         {format!("{albums} to fix")}
                         <span class="sep">" · "</span>
                         <span class="units">{tracks.clone()}</span>
-                        <small>"Certain matches: tracks and lengths agree"</small>
+                        <small>"Certain: the names, or tracks and lengths, agree"</small>
                     </h2>
                     {writable
                         .get()

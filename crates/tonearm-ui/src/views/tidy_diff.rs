@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
-use tonearm_proto::tidy::{AlbumFix, Change, FixCandidate, Issue, TagRow, plural};
+use tonearm_proto::tidy::{
+    AlbumFix, BY_ARTIST, BY_TRACK_ARTIST, Change, FixCandidate, Issue, TagRow, plural,
+};
 
 const FIRST: usize = 20;
 
@@ -308,6 +310,9 @@ fn mixed_view(
 }
 
 fn source(c: &FixCandidate) -> String {
+    if [BY_ARTIST, BY_TRACK_ARTIST].contains(&c.source.as_str()) {
+        return c.source.clone();
+    }
     let Some(r) = &c.release else {
         return "From file and folder names".to_owned();
     };
