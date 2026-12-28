@@ -24,16 +24,12 @@ fn unnamed(s: &MapStatus) -> Option<String> {
 }
 
 #[component]
-fn Progress(
-    label: &'static str,
-    count: Signal<String>,
-    note: Signal<Option<String>>,
-) -> impl IntoView {
+fn Progress(label: &'static str, count: Signal<String>, note: Signal<String>) -> impl IntoView {
     view! {
         <div class="setrow">
             <span class="grow">
                 {label}
-                {move || note.get().map(|n| view! { <small role="status">{n}</small> })}
+                <small role="status">{note}</small>
             </span>
             <span class="val">{count}</span>
         </div>
@@ -77,7 +73,7 @@ pub fn MusicMap() -> impl IntoView {
         Signal::derive(move || status.with(|s| s.as_ref().map(f).unwrap_or_default()))
     };
     let note = move |f: fn(&MapStatus) -> Option<String>| {
-        Signal::derive(move || status.with(|s| s.as_ref().and_then(f)))
+        Signal::derive(move || status.with(|s| s.as_ref().and_then(f).unwrap_or_default()))
     };
     let missing =
         Memo::new(move |_| status.with(|s| s.as_ref().is_some_and(|s| s.sound == Sound::Missing)));
