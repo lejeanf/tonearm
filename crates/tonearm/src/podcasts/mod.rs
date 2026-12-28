@@ -35,6 +35,7 @@ const SAVE_POSITION_EVERY_MS: u32 = 10_000;
 const INDEX_POLLS: usize = 120;
 const DISCOVER_KEEP: Duration = Duration::from_secs(600);
 const DISCOVER_ENTRIES: usize = 64;
+const KNOWN_SHOWS: usize = 1000;
 const CATEGORIES_KEEP: Duration = Duration::from_secs(86_400);
 
 #[derive(Debug)]
@@ -92,6 +93,7 @@ pub struct Podcasts {
     refreshed: Mutex<HashMap<u64, Instant>>,
     discovered: Mutex<HashMap<DiscoverKey, (Instant, Vec<Show>)>>,
     categories: Mutex<Option<(Instant, Vec<String>)>>,
+    known: Mutex<HashMap<u64, Show>>,
     stream: Mutex<Option<stream::Point>>,
     one_at_a_time: Arc<tokio::sync::Semaphore>,
 }
@@ -123,6 +125,7 @@ impl Podcasts {
             refreshed: Mutex::new(HashMap::new()),
             discovered: Mutex::new(HashMap::new()),
             categories: Mutex::new(None),
+            known: Mutex::new(HashMap::new()),
             stream: Mutex::new(None),
             one_at_a_time: Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -217,7 +220,50 @@ impl Podcasts {
         }
     }
 
-    pub async fn search(&self, q: &str) -> Result<PodcastSearch, PodcastError> {
+    fn remember(&self, shows: &[Show]) {
+        let mut known = lock(&self.known);
+        if known.len() + shows.len() > KNOWN_SHOWS {
+            known.clear();
+        }
+        known.extend(shows.iter().map(|s| (s.feed_id, s.clone())));
+    }
+
+    async fn look_up(&self, feed_id: u64) -> Result<Show, PodcastError> {
+        let (key, secret) = self.credentials().ok_or(PodcastError::NoKey)?;
+        self.directory
+            .feed(feed_id, &key, &secret)
+            .await
+            .map_err(|why| {
+                tracing::debug!(%why, "podcast lookup failed");
+                PodcastError::Directory(why)
+            })?
+            .ok_or(PodcastError::NotFound)
+    }
+
+    async fn show_of(&self, feed_id: u64) -> Result<Show, PodcastError> {
+        if let Some(show) = self.subs.get(feed_id) {
+            return Ok(show);
+        }
+        if let Some(show) = lock(&self.known).get(&feed_id) {
+            return Ok(show.clone());
+        }
+        let show = self.look_up(feed_id).await.map_err(|e| match e {
+            PodcastError::NoKey => PodcastError::NotFound,
+            e => e,
+        })?;
+        self.remember(std::slice::from_ref(&show));
+        Ok(show)
+    }
+
+    pub async fn search(
+        &self,
+        q: &str,
+        category: &str,
+        language: &str,
+    ) -> Result<PodcastSearch, PodcastError> {
+        if !language.is_empty() && !is_discover_language(language) {
+            return Err(PodcastError::Invalid("that language is not offered".into()));
+        }
         let q: String = q
             .chars()
             .filter(|c| !c.is_control())
@@ -247,13 +293,14 @@ impl Podcasts {
             Vec::new()
         } else {
             self.directory
-                .search(q, &key, &secret)
+                .search(q, category, language, &key, &secret)
                 .await
                 .map_err(|why| {
                     tracing::debug!(%why, "podcast search failed");
                     PodcastError::Directory(why)
                 })?
         };
+        self.remember(&web);
         for show in &mut web {
             show.subscribed = self.subs.has(show.feed_id);
         }
@@ -300,6 +347,7 @@ impl Podcasts {
                 found
             }
         };
+        self.remember(&shows);
         for show in &mut shows {
             show.subscribed = self.subs.has(show.feed_id);
         }
@@ -341,17 +389,11 @@ impl Podcasts {
     }
 
     pub async fn subscribe(&self, feed_id: u64) -> Result<Show, PodcastError> {
-        let (key, secret) = self.credentials().ok_or(PodcastError::NoKey)?;
-        let show = self
-            .directory
-            .feed(feed_id, &key, &secret)
-            .await
-            .map_err(|why| {
-                tracing::debug!(%why, "podcast lookup failed");
-                PodcastError::Directory(why)
-            })?
-            .ok_or(PodcastError::NotFound)?;
+        let show = self.look_up(feed_id).await?;
         self.subs.add(show.clone()).map_err(PodcastError::Store)?;
+        self.episodes
+            .keep_all(feed_id)
+            .map_err(|e| PodcastError::Store(store::StoreError::Io(e)))?;
         Ok(Show {
             subscribed: true,
             ..show
@@ -359,6 +401,12 @@ impl Podcasts {
     }
 
     pub fn unsubscribe(&self, feed_id: u64) -> Result<bool, PodcastError> {
+        if let Some(show) = self.subs.get(feed_id) {
+            self.remember(&[Show {
+                subscribed: false,
+                ..show
+            }]);
+        }
         self.subs.remove(feed_id).map_err(PodcastError::Store)
     }
 
@@ -367,7 +415,7 @@ impl Podcasts {
         feed_id: u64,
         refresh: bool,
     ) -> Result<ShowEpisodes, PodcastError> {
-        let show = self.subs.get(feed_id).ok_or(PodcastError::NotFound)?;
+        let show = self.show_of(feed_id).await?;
         let age = lock(&self.refreshed).get(&feed_id).map(Instant::elapsed);
         let due = match age {
             None => true,
@@ -379,9 +427,16 @@ impl Podcasts {
             lock(&self.refreshed).insert(feed_id, Instant::now());
             match self.read_feed(&show).await {
                 Ok(items) => {
-                    self.episodes
-                        .merge(feed_id, &items)
-                        .map_err(|e| PodcastError::Store(store::StoreError::Io(e)))?;
+                    let stored = if self.subs.has(feed_id) {
+                        self.episodes.merge(feed_id, &items).map(|_| None)
+                    } else {
+                        self.episodes.merge_visited(feed_id, &items)
+                    };
+                    let let_go =
+                        stored.map_err(|e| PodcastError::Store(store::StoreError::Io(e)))?;
+                    if let Some(gone) = let_go {
+                        lock(&self.refreshed).remove(&gone);
+                    }
                 }
                 Err(why) => {
                     tracing::debug!(%why, "podcast feed failed");
@@ -699,7 +754,7 @@ impl Podcasts {
                 .await
                 .map_err(|e| PodcastError::Player(crate::engine::user_message(&e)));
         }
-        let show = self.subs.get(feed_id).ok_or(PodcastError::NotFound)?;
+        let show = self.show_of(feed_id).await?;
         let mut queue = vec![stored.clone()];
         queue.extend(newer.into_iter().take(stream::MAX_NEXT_STREAMS));
         let mut steps: Vec<play::Step> = Vec::new();

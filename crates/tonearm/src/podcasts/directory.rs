@@ -13,6 +13,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const PACE: Duration = Duration::from_secs(1);
 pub const RESULTS: usize = 30;
+const NARROWED_FROM: usize = 200;
 const MAX_TEXT: usize = 300;
 const MAX_CATEGORIES: usize = 8;
 
@@ -118,9 +119,34 @@ pub fn parse_show(v: &Value) -> Option<Show> {
 }
 
 pub fn parse_search(v: &Value) -> Vec<Show> {
+    parse_narrowed(v, "", "")
+}
+
+pub fn search_path(q: &str, category: &str, language: &str) -> String {
+    let max = if category.is_empty() && language.is_empty() {
+        RESULTS
+    } else {
+        NARROWED_FROM
+    };
+    format!("/search/byterm?q={}&max={max}&clean=false", encode(q))
+}
+
+fn speaks(show: &Show, language: &str) -> bool {
+    show.language.split(['-', '_']).next() == Some(language)
+}
+
+pub fn parse_narrowed(v: &Value, category: &str, language: &str) -> Vec<Show> {
     v.get("feeds")
         .and_then(Value::as_array)
-        .map(|feeds| feeds.iter().filter_map(parse_show).take(RESULTS).collect())
+        .map(|feeds| {
+            feeds
+                .iter()
+                .filter_map(parse_show)
+                .filter(|s| category.is_empty() || s.categories.iter().any(|c| c == category))
+                .filter(|s| language.is_empty() || speaks(s, language))
+                .take(RESULTS)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -209,13 +235,21 @@ impl Directory {
             .map_err(|_| "the directory sent something unreadable".to_owned())
     }
 
-    pub async fn search(&self, q: &str, key: &str, secret: &str) -> Result<Vec<Show>, String> {
+    pub async fn search(
+        &self,
+        q: &str,
+        category: &str,
+        language: &str,
+        key: &str,
+        secret: &str,
+    ) -> Result<Vec<Show>, String> {
         let q = clean(q, MAX_SEARCH_LEN);
         if q.is_empty() {
             return Ok(Vec::new());
         }
-        let path = format!("/search/byterm?q={}&max={RESULTS}&clean=false", encode(&q));
-        Ok(parse_search(&self.get(&path, key, secret).await?))
+        let path = search_path(&q, category, language);
+        let answer = self.get(&path, key, secret).await?;
+        Ok(parse_narrowed(&answer, category, language))
     }
 
     pub async fn discover(
@@ -325,6 +359,33 @@ mod tests {
         assert_eq!(
             discover_path(DiscoverKind::Trending, "Arts,Music\n", "xx"),
             "/podcasts/trending?max=30&cat=ArtsMusic"
+        );
+    }
+
+    #[test]
+    fn a_narrowed_search_keeps_the_shows_of_that_category_and_language() {
+        let feed = |id: u64, language: &str, category: &str| {
+            json!({"id": id, "title": "T", "url": "https://f.example.com/x",
+                   "language": language, "categories": {"1": category, "2": "Arts"}})
+        };
+        let v = json!({"feeds": [
+            feed(1, "en-US", "Music"), feed(2, "fr", "Music"), feed(3, "en", "News"), feed(4, "", "Music")
+        ]});
+        let ids = |category, language| {
+            let found = parse_narrowed(&v, category, language).into_iter();
+            found.map(|s| s.feed_id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("", ""), [1, 2, 3, 4]);
+        assert_eq!(ids("Music", ""), [1, 2, 4]);
+        assert_eq!(ids("", "en"), [1, 3]);
+        assert_eq!(ids("Music", "en"), [1]);
+        assert_eq!(
+            search_path("a b", "", ""),
+            "/search/byterm?q=a%20b&max=30&clean=false"
+        );
+        assert_eq!(
+            search_path("a b", "Music", ""),
+            "/search/byterm?q=a%20b&max=200&clean=false"
         );
     }
 

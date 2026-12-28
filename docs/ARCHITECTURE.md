@@ -1872,7 +1872,9 @@ lazy chunk, `views/podcasts.rs`).
   `Authorization: sha1(key + secret + date)`. The directory sees the search words, the key, your
   public address and the client name, nothing else. A feed is kept only with an https address, an
   id and a title, and not when the directory marks it dead or not a podcast; an image address that is
-  not https is dropped.
+  not https is dropped. `&category=` and `&language=` narrow the web part. The directory's search takes
+  neither, so the server asks for 200 results and keeps the first 30 that match; a language matches on
+  the part before `-`, and one outside `DISCOVER_LANGUAGES` is a 422.
 - **Subscriptions.** `POST /api/podcasts/subscribe` and `/unsubscribe` (paired devices) take
   `{feed_id}`. Subscribing asks the directory for that feed (`podcasts/byfeedid`) and keeps the
   answer in `podcasts.json` (at most 500 shows, written atomically). A file that cannot be read is
@@ -1886,6 +1888,12 @@ lazy chunk, `views/podcasts.rs`).
   clipped; only `title`, `guid`, `pubDate`, `itunes:duration` and the `enclosure` address and length
   are taken. Enclosure addresses stay on the server; the page sees an episode id (the first 8 bytes of
   the SHA-1 of the guid, hex).
+- **Visiting a show.** The episodes, play and streaming routes also take a show without a subscription.
+  The server finds its feed among the shows it listed since it started (at most 1000 in memory), else
+  asks the directory (`podcasts/byfeedid`); the page never supplies an address. The episodes of a
+  visited show stay in memory, for the 50 shows visited last, and only the ones listened to or
+  downloaded are written to `podcast-episodes.json`, so exploring does not grow the file. Subscribing
+  saves them all. A visited show has no download button: downloads need the subscription.
 - **Downloads.** `POST /api/podcasts/download` (paired devices, 202) streams the enclosure through
   `Fetcher::download` (public addresses, https, up to 5 redirects, 1 GiB cap) into a hidden
   `.tonearm-<pid>-<id>.part` file next to its final place, one download at a time. The first bytes must
@@ -1916,8 +1924,11 @@ lazy chunk, `views/podcasts.rs`).
   (30 at most, the same compact show as a search result, `subscribed` set from the subscriptions)
   and are kept in memory for 10 minutes per kind, category and language (64 lists). Without a
   key the answer is `key_set: false` and nothing goes out. What goes out is the kind and the two
-  filters, signed like a search. The page's third switch, **Discover**, draws the lists, a chip for
-  each kind and a category and a language menu; subscribing from it opens the show. Without a key it
+  filters, signed like a search. The page's third switch, **Discover**, draws a search bar, the lists, a chip for
+  each kind and a category and a language menu; subscribing from it opens the show. Each menu opens a
+  sheet with the list Radios uses (`views/choice_list.rs`) and carries the chosen name. The words, the
+  choices, the list and the scroll position live in `Kept`, above the views, so they are still there
+  after a show or another view. Without a key it
   shows the steps to get one (the directory's sign-up address and the Settings page), as does the
   Shows view; with a key and no subscription the Shows view offers **Discover shows**.
 - **Streaming.** An episode that is not downloaded plays from the feed's address without being

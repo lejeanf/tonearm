@@ -3,6 +3,7 @@ pub mod album_check;
 pub mod artist_pictures;
 pub mod automations;
 mod bin_table;
+mod choice_list;
 pub mod complete;
 mod confirm;
 pub mod covers;

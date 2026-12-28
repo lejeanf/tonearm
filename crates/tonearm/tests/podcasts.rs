@@ -764,3 +764,77 @@ async fn a_streamed_series_plays_in_order_and_ends() -> TestResult {
     assert!(rig.mpd.is_playing());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_show_is_listed_and_played_without_a_subscription() -> TestResult {
+    let addr = files_mock().await;
+    let dir = TempDir::new("podcast-visit")?;
+    let rig = mpd_rig(FakeMpd::new(Vec::new()), &dir, None)?;
+    let (state, music) = (dir.join("state"), dir.join("music"));
+    std::fs::create_dir_all(&music)?;
+    let show = json!({
+        "feed_id": 21, "title": "Studio Notes",
+        "feed_url": format!("http://feeds.example.com:{}/feed.xml", addr.port()),
+    });
+    std::fs::write(
+        state.join("podcasts.json"),
+        json!({"version": 1, "shows": [show]}).to_string(),
+    )?;
+    let player = rig.player.clone();
+    let saved = state.join("podcast-episodes.json");
+    let h = harness_tuned(None, fixture_assets(), move |c| {
+        c.player = Some(player);
+        c.podcasts_base = Some("http://api.example.com".into());
+        c.covers_connect_to = Some(addr);
+        c.state_dir = Some(state);
+        c.music_root = music;
+        c.podcast_stream_key = Some("sesame".into());
+    })
+    .await?;
+    let gone = json!({"feed_id": 21});
+    let (status, _) = call(&h, "POST", "/api/podcasts/unsubscribe", Some(gone)).await;
+    assert_eq!(status, 204);
+
+    let (status, page) = call(&h, "GET", "/api/podcasts/episodes?feed=21", None).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page["show"].get("subscribed").is_none(), "{page}");
+    assert_eq!(page["episodes"].as_array().unwrap().len(), 2);
+    assert!(!saved.exists(), "a look at a show saves nothing");
+    let (_, shows) = call(&h, "GET", "/api/podcasts", None).await;
+    assert!(shows["shows"].as_array().unwrap().is_empty());
+
+    let id = page["episodes"][0]["id"].as_str().unwrap().to_owned();
+    let ask = json!({"feed_id": 21, "id": id});
+    let (status, answer) = call(&h, "POST", "/api/podcasts/play", Some(ask)).await;
+    assert!(status < 300, "{status} {answer}");
+    assert!(rig.mpd.queue_uris()[0].contains(&id));
+    let audio = format!("/podcast-audio/21/{id}?k=sesame");
+    let wait = std::time::Duration::from_secs(5);
+    let heard = http_request_within(wait, h.addr, "GET", &audio, &[], None).await?;
+    assert_eq!((heard.status, heard.body.len()), (200, AUDIO_BYTES));
+    let kept: Value = serde_json::from_slice(&std::fs::read(&saved)?)?;
+    let kept = kept["feeds"]["21"].as_array().unwrap();
+    assert_eq!(kept.len(), 1, "only what was listened to is saved");
+    assert_eq!(kept[0]["id"], id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_show_never_seen_before_is_looked_up_in_the_directory() -> TestResult {
+    let (addr, seen) = mock().await;
+    let h = harness(addr).await;
+    with_keys(&h).await;
+    for _ in 0..2 {
+        let (status, page) = call(&h, "GET", "/api/podcasts/episodes?feed=11", None).await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["show"]["title"], "Studio Notes");
+    }
+    let (status, _) = call(&h, "GET", "/api/podcasts/episodes?feed=99", None).await;
+    assert_eq!(status, 404);
+    let requests = seen.lock().unwrap().requests.clone();
+    let looked_up = requests
+        .iter()
+        .filter(|(p, _)| p.contains("byfeedid?id=11"));
+    assert_eq!(looked_up.count(), 1);
+    Ok(())
+}
