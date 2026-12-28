@@ -2324,8 +2324,8 @@ MUTATIONS = [
         "lib|tidy::suggest::tests::swapped_tags_that_disagree",
         "another length",
         "tidy/suggest.rs",
-        "        exact &= close(t.ms, s.duration_ms, SAME_MS);\n        out.set(",
-        "        out.set(",
+        "        exact &= close(t.ms, s.duration_ms, SAME_MS);\n        if same_words(",
+        "        if same_words(",
     ),
     (
         "a missing album artist never ready to fix",
@@ -2406,6 +2406,22 @@ MUTATIONS = [
         "tidy/suggest.rs",
         "    if !g.songs.iter().all(told_apart) {",
         "    if !g.songs.iter().any(told_apart) {",
+    ),
+    (
+        "a single given the name of a stranger",
+        "lib|tidy::suggest::tests::a_single_named_after_its_song",
+        "by Stranger",
+        "tidy/suggest.rs",
+        "        if same_words(&s.title, &s.album) {",
+        "        if s.title.is_empty() {",
+    ),
+    (
+        "an album taken for swapped kept from the usual search",
+        "lib|tidy::suggest::tests::an_album_taken_for_swapped",
+        "left: (1",
+        "tidy/suggest.rs",
+        "        if swapped.first().is_some_and(|c| c.confident) {",
+        "        if !swapped.is_empty() {",
     ),
     (
         "garbled text read back to a refused value called certain",

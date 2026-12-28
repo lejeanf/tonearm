@@ -1063,13 +1063,16 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   tracks have one artist and the folder above, or `Artist - ` in the album's folder, names it. The
   tracks' MusicBrainz artist id is written with it, because the library reads the album artist's
   id once there is an album artist. A certain MusicBrainz match comes first.
-- **Title and album swapped** (`analyze::mark_swapped`): folders of one track beside
-  each other with the same title, another album and another track number are taken for one album whose
-  two tags were exchanged. So is a folder of one track whose title is the album of another folder
-  beside it, or of the same year elsewhere: the rest of such an album when a part was put right. The recording is searched by the album tag on a release named as the
-  title tag. It is certain when the release has that title at that number and the length is within
-  3 s; title, artist, album artist, album and ids are then replaced. The album artist is never
-  taken from such a folder, nor from one whose stored lookup came from this search.
+- **Title and album swapped** (`analyze::mark_swapped`): folders of one track beside each other
+  with the same title, another album and another track number are taken for one album whose two
+  tags were exchanged. So is a folder of one track whose title is the album of another folder
+  beside it, or of the same year elsewhere: the rest of such an album when a part was put right.
+  The recording is searched by the album tag on a release named as the title tag. It is certain
+  when the release has that title at that number and the length is within 3 s; a track named after
+  its album proves too little, so the release's artist must then be the one in the tags. An answer
+  that is not certain is listed after those of the usual search. Title, artist, album artist,
+  album and ids are then replaced. The album artist is never taken from such a folder, nor from
+  one whose stored lookup came from this search.
 - **Titles that repeat the number and artist** (`parse::embedded`) are an issue of their own.
   When every track of an album has one, the artist is one its tags or folders know and the
   numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup

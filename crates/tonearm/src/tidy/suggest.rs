@@ -333,6 +333,12 @@ fn unswapped(g: &Group, r: &MbRelease) -> FixCandidate {
             continue;
         };
         exact &= close(t.ms, s.duration_ms, SAME_MS);
+        if same_words(&s.title, &s.album) {
+            exact &= [&s.artist, &s.album_artist]
+                .iter()
+                .all(|a| bad(a) || same_words(a, &r.artist))
+                && !(bad(&s.artist) && bad(&s.album_artist));
+        }
         out.set(s, "Title", &s.title, &t.title);
         let artist = [&t.artist, &r.artist]
             .into_iter()
@@ -398,7 +404,7 @@ fn same_id(have: &str, id: &str) -> bool {
 }
 
 pub fn from_same_album(g: &Group, releases: &[MbRelease]) -> Option<FixCandidate> {
-    let artist = artist_of(g).filter(|a| !g.swapped && !same_words(a, &g.album))?;
+    let artist = artist_of(g).filter(|a| !same_words(a, &g.album))?;
     let album = search_title(artist, &g.album);
     let mut named = releases
         .iter()
@@ -603,19 +609,19 @@ pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCand
         with_artist(g, &[r], &mut out);
         return Ok(out);
     }
+    let mut swapped = Vec::new();
     if g.swapped
         && let [s] = g.songs.as_slice()
     {
-        let mut out = Vec::new();
         for id in search_swapped(http, base, s).await? {
             if let Some(r) = release(http, base, &id).await? {
-                out.push(candidate(g, &r, BY_SWAP));
+                swapped.push(candidate(g, &r, BY_SWAP));
             }
         }
-        settle(&mut out);
-        out.retain(|c| !c.changes.is_empty());
-        if !out.is_empty() {
-            return Ok(out);
+        settle(&mut swapped);
+        swapped.retain(|c| !c.changes.is_empty());
+        if swapped.first().is_some_and(|c| c.confident) {
+            return Ok(swapped);
         }
     }
     let mut read = Vec::new();
@@ -635,6 +641,7 @@ pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCand
             with_artist(g, &read, &mut out);
         }
     }
+    out.append(&mut swapped);
     Ok(out)
 }
 
@@ -1466,5 +1473,86 @@ mod tests {
             ..release
         };
         assert_eq!(from_same_album(&with("", ""), &[two]), None, "two artists");
+    }
+
+    fn beside(uri: &str, artist: &str, album: &str, title: &str, track: u16) -> DbSong {
+        let mut s = untagged_by(artist, album);
+        s.uri = uri.into();
+        s.title = title.into();
+        s.track = track;
+        s.year = Some(2008);
+        s
+    }
+
+    #[tokio::test]
+    async fn a_single_named_after_its_song_keeps_its_artist() {
+        for neighbour in [
+            beside(
+                "Somebody/2008 - Home/01.mp3",
+                "Somebody",
+                "Home",
+                "First",
+                1,
+            ),
+            beside("Right/Best Of/05.mp3", "Right", "Best Of", "Home", 5),
+            beside("Right/2009 - Home/02.mp3", "Right", "Home", "First", 2),
+        ] {
+            for (credit, certain) in [("Stranger", false), ("Right", true)] {
+                let mut single = beside("Right/Home/01.mp3", "Right", "Home", "Home", 1);
+                single.album_artist = "Right".into();
+                let groups = analyze(vec![single, neighbour.clone()]).0;
+                let g = groups.iter().find(|g| g.dir == "Right/Home").unwrap();
+                assert!(g.swapped, "looked at twice: {}", neighbour.uri);
+                let (http, _) = musicbrainz(move |path| {
+                    if path.contains("/recording/") {
+                        return json!({"recordings": [{"releases": [{"id": ID, "title": "Home"}]}]});
+                    }
+                    if path.contains("query=") {
+                        return json!({"count": 0, "releases": []});
+                    }
+                    json!({"id": ID, "title": "Home",
+                        "artist-credit": [{"name": credit, "artist": {"id": OTHER}}],
+                        "media": [{"position": 1, "tracks": [{"position": 1, "title": "Home",
+                            "length": 201_000, "recording": {"id": "x"}}]}]})
+                })
+                .await;
+                let found = online(&http, "http://musicbrainz.org", g).await.unwrap();
+                assert_eq!(found.len(), 1, "still offered to choose");
+                assert_eq!(found[0].confident, certain, "by {credit}: {found:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_album_taken_for_swapped_still_gets_the_usual_search() {
+        let (http, _) = musicbrainz(|path| {
+            let of = |id: &str, credit: &str, length: u32| {
+                json!({"id": id, "score": 100, "title": "Home",
+                    "artist-credit": [{"name": credit, "artist": {"id": id}}],
+                    "media": [{"position": 1, "tracks": [{"position": 1, "title": "Home",
+                        "length": length, "recording": {"id": "x"}}]}]})
+            };
+            match path {
+                p if p.contains("/recording/") => {
+                    json!({"recordings": [{"releases": [{"id": OTHER, "title": "Home"}]}]})
+                }
+                p if p.contains("query=") => {
+                    json!({"count": 1, "releases": [of(ID, "Right", 200_000)]})
+                }
+                p if p.contains(ID) => of(ID, "Right", 200_000),
+                _ => of(OTHER, "Stranger", 200_000),
+            }
+        })
+        .await;
+        let songs = vec![
+            beside("Right/Home/01.mp3", "Right", "Home", "Home", 1),
+            beside("Right/Best Of/05.mp3", "Right", "Best Of", "Home", 5),
+        ];
+        let groups = analyze(songs).0;
+        let g = groups.iter().find(|g| g.dir == "Right/Home").unwrap();
+        let found = online(&http, "http://musicbrainz.org", g).await.unwrap();
+        assert_eq!((found.len(), found[0].source.as_str()), (2, BY_SEARCH));
+        assert!(found[0].confident, "the artist in the tags comes first");
+        assert!(!found[1].confident);
     }
 }
