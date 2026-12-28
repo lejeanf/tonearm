@@ -29,6 +29,7 @@ enum Command {
     Mixer,
     Setup(Vec<String>),
     HostApply,
+    Listen,
     UpdateApply,
     ImportMympd { file: PathBuf, dry_run: bool },
     Help,
@@ -44,6 +45,7 @@ fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     let mut dry_run = false;
     let mut update_apply = false;
     let mut host_apply = false;
+    let mut listen = false;
     let mut mixer = false;
     let mut setup = None;
     while let Some(arg) = args.next() {
@@ -56,6 +58,7 @@ fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             Some("import-mympd") if !importing => importing = true,
             Some("update-apply") if !importing => update_apply = true,
             Some("host-apply") if !importing => host_apply = true,
+            Some("listen") if !importing => listen = true,
             Some("mixer") if !importing => mixer = true,
             Some("setup") if !importing => {
                 let rest: Option<Vec<String>> =
@@ -92,6 +95,8 @@ fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         Command::Setup(rest)
     } else if host_apply {
         Command::HostApply
+    } else if listen {
+        Command::Listen
     } else if let Some(import) = import {
         import
     } else if update_apply {
@@ -110,6 +115,7 @@ fn usage() -> String {
          \x20      tonearm import-mympd <file> [--config <path>] [--dry-run]\n\
          \x20      tonearm update-apply [--config <path>]\n\
          \x20      tonearm host-apply [--config <path>]\n\
+         \x20      tonearm listen [--config <path>]\n\
          \x20      tonearm mixer\n\
          \x20      tonearm [--config <path>] setup <command>\n\
          --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
@@ -120,6 +126,8 @@ fn usage() -> String {
          \x20 install or rollback asked for in the interface, then reports in update-status.json\n\
          host-apply: the root helper started by tonearm-host.service: changes the music folder\n\
          \x20 or the audio output asked for in Settings, then reports in host-status.json\n\
+         listen: started by tonearm-listen.service: runs blissify, a separate program, over\n\
+         \x20 the music folder while nothing plays, and keeps its numbers for Radio\n\
          mixer: one connection to tonearm-mixer.socket, which turns a sound card's volume\n\
          setup: used by the installer (`tonearm setup help` lists its commands)\n\
          Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
@@ -283,6 +291,23 @@ async fn host_apply(config: &Config, path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn listen(config: &Config) -> Result<()> {
+    use tonearm::map::{listen::Helper, sound};
+    let Some(program) = sound::blissify() else {
+        bail!("blissify is not installed (see docs/INSTALL.md)");
+    };
+    let (secrets, _) = load_secrets(config)?;
+    let helper = Helper {
+        program,
+        state_dir: config.storage.state_dir.clone(),
+        music_root: config.library.music_root.clone(),
+        mpd: mpd_endpoint(config),
+        password: secrets.get(MPD_PASSWORD_SECRET).cloned(),
+        look_every: std::time::Duration::from_secs(1),
+    };
+    helper.run().await
 }
 
 fn load(path: &Path) -> Result<config::Loaded> {
@@ -456,6 +481,11 @@ async fn main() -> Result<()> {
             init_logging(&config.log.level)?;
             update_apply(&config).await?;
         }
+        Command::Listen => {
+            let config = load(&path)?.config;
+            init_logging(&config.log.level)?;
+            listen(&config).await?;
+        }
         Command::PairLink => pair_link(&load(&path)?.config)?,
         Command::Serve => serve(load(&path)?, &path).await?,
     }
@@ -487,12 +517,13 @@ mod tests {
 
     #[test]
     fn every_subcommand_is_read_with_and_without_a_config_file() {
-        let cases: [(&[&str], Command); 8] = [
+        let cases: [(&[&str], Command); 9] = [
             (&[], Command::Serve),
             (&["--pair-link"], Command::PairLink),
             (&["mixer"], Command::Mixer),
             (&["setup"], setup_with(&[])),
             (&["host-apply"], Command::HostApply),
+            (&["listen"], Command::Listen),
             (&["update-apply"], Command::UpdateApply),
             (&["import-mympd", "a.mpack"], import("a.mpack", false)),
             (
@@ -577,9 +608,10 @@ mod tests {
 
     #[test]
     fn of_several_subcommands_the_first_in_this_order_wins() {
-        let ranked: [(&[&str], Command); 6] = [
+        let ranked: [(&[&str], Command); 7] = [
             (&["mixer"], Command::Mixer),
             (&["host-apply"], Command::HostApply),
+            (&["listen"], Command::Listen),
             (&["import-mympd", "f"], import("f", false)),
             (&["update-apply"], Command::UpdateApply),
             (&["--pair-link"], Command::PairLink),

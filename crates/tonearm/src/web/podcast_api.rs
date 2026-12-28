@@ -84,8 +84,12 @@ async fn set_keys(State(app): State<AppState>, req: Request) -> Response {
 }
 
 async fn search(State(app): State<AppState>, uri: Uri) -> Response {
-    let q = query_param(&uri, "q").unwrap_or_default();
-    match app.podcasts.search(&q).await {
+    let text = |key: &str| query_param(&uri, key).unwrap_or_default();
+    match app
+        .podcasts
+        .search(&text("q"), text("category").trim(), text("language").trim())
+        .await
+    {
         Ok(found) => no_store(Json(found).into_response()),
         Err(e) => error(e),
     }

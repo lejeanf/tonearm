@@ -9,7 +9,7 @@ SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${SCRIPT_PATH:-.}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 UNIT_SRC="${SCRIPT_DIR}/tonearm.service"
-HELPER_UNITS=(tonearm-update.service tonearm-update.path tonearm-host.service tonearm-host.path tonearm-mixer.socket "tonearm-mixer@.service")
+HELPER_UNITS=(tonearm-update.service tonearm-update.path tonearm-host.service tonearm-host.path tonearm-listen.service tonearm-listen.path tonearm-mixer.socket "tonearm-mixer@.service")
 OLD_PUBKEY_FILE="/etc/tonearm/minisign.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
 
@@ -22,6 +22,7 @@ CONF_FILE="${CONF_DIR}/config.toml"
 STATE_DIR="/var/lib/tonearm"
 UNIT_DST="/etc/systemd/system/tonearm.service"
 UNIT_DROPIN_DIR="/etc/systemd/system/tonearm.service.d"
+LISTEN_DROPIN_DIR="/etc/systemd/system/tonearm-listen.service.d"
 MPD_CONF="/etc/mpd.conf"
 MPD_DROPIN_DIR="/etc/systemd/system/mpd.service.d"
 MPD_PASSWORD_FILE="${CONF_DIR}/mpd_password"
@@ -1044,6 +1045,7 @@ install_mpd() {
     log_step "MPD"
     log_info "using your own MPD ($([[ -n "${MPD_TCP}" ]] && echo "${MPD_TCP}" || echo "${MPD_SOCKET}")); its music_directory should be ${MUSIC_DIR}"
     [[ ! -e "${UNIT_DROPIN_DIR}/10-mpd.conf" ]] || run rm -f -- "${UNIT_DROPIN_DIR}/10-mpd.conf"
+    [[ ! -e "${LISTEN_DROPIN_DIR}/10-mpd.conf" ]] || run rm -f -- "${LISTEN_DROPIN_DIR}/10-mpd.conf"
     release_mpd
     install_folder_dropins
     run systemctl daemon-reload
@@ -1083,6 +1085,8 @@ install_mpd() {
   run install -d -m 0755 "${UNIT_DROPIN_DIR}"
   render_tonearm_dropin >"${tmp}/tonearm-dropin.conf"
   put_file "${tmp}/tonearm-dropin.conf" "${UNIT_DROPIN_DIR}/10-mpd.conf" 0644 root:root || true
+  run install -d -m 0755 "${LISTEN_DROPIN_DIR}"
+  put_file "${tmp}/tonearm-dropin.conf" "${LISTEN_DROPIN_DIR}/10-mpd.conf" 0644 root:root || true
   rm -rf -- "${tmp}"
   install_folder_dropins
 
@@ -1125,7 +1129,7 @@ install_helpers() {
   run install -d -m 0750 -o root -g "${SERVICE_USER}" "${CONF_DIR}"
   [[ ! -e "${OLD_PUBKEY_FILE}" ]] || run rm -f -- "${OLD_PUBKEY_FILE}"
   [[ "${changed}" -eq 0 ]] || run systemctl daemon-reload
-  run systemctl enable --now tonearm-update.path tonearm-host.path tonearm-mixer.socket
+  run systemctl enable --now tonearm-update.path tonearm-host.path tonearm-listen.path tonearm-mixer.socket
 }
 
 init_helpers() {

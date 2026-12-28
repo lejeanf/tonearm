@@ -6,7 +6,7 @@ use tonearm_proto::library::{
     letter_rank, search_key, sort_key,
 };
 
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 
 pub const OWN_PREFIX: &str = ".tonearm-";
 
@@ -37,9 +37,20 @@ pub struct DbSong {
     pub mb_album: String,
     pub mb_track: String,
     pub genre: String,
+    pub genres: String,
     pub mb_album_artist: String,
     pub mb_artist: String,
     pub modified: String,
+}
+
+impl DbSong {
+    fn all_genres(&self) -> &str {
+        if self.genres.is_empty() {
+            &self.genre
+        } else {
+            &self.genres
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +65,8 @@ pub struct Track {
     pub mb_track: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fmt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub genres: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,11 +85,21 @@ pub struct Album {
     pub mb_album: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genre: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub genres: String,
     pub modified: String,
     pub tracks: Vec<Track>,
 }
 
 impl Album {
+    pub fn genres_of<'a>(&'a self, track: &'a Track) -> &'a str {
+        if track.genres.is_empty() {
+            &self.genres
+        } else {
+            &track.genres
+        }
+    }
+
     pub fn secs(&self) -> u32 {
         let ms: u64 = self.tracks.iter().map(|t| u64::from(t.ms)).sum();
         u32::try_from(ms / 1000).unwrap_or(u32::MAX)
@@ -318,6 +341,9 @@ fn draft_album(mut g: Vec<DbSong>) -> Draft {
     let genre = most_common(g.iter().map(|s| s.genre.as_str()))
         .map(|v| v.trim().to_owned())
         .unwrap_or_default();
+    let genres = most_common(g.iter().map(|s| s.all_genres()))
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_default();
     let modified = g
         .iter()
         .map(|s| s.modified.as_str())
@@ -332,6 +358,11 @@ fn draft_album(mut g: Vec<DbSong>) -> Draft {
     let tracks = g
         .into_iter()
         .map(|s| Track {
+            genres: if s.all_genres().trim() == genres {
+                String::new()
+            } else {
+                s.all_genres().trim().to_owned()
+            },
             title: if s.title.trim().is_empty() {
                 file_stem(&s.uri).to_owned()
             } else {
@@ -362,6 +393,7 @@ fn draft_album(mut g: Vec<DbSong>) -> Draft {
             format,
             mb_album,
             genre,
+            genres,
             modified,
             tracks,
         },

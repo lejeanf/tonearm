@@ -33,6 +33,7 @@ reference.
    duplicates/ copies of the same song: compare, flag, set aside
    ratings/    likes and dislikes, and what they do to shuffle and suggestions
    autofill/   Keep playing: songs from the library that follow the queue
+   map/        what brings two artists or two songs together: links on MusicBrainz, sound
    trash/      removed albums: moved aside, restored or deleted for good
    radio/      favourites, radio-browser directory search, pasted-address resolver, logo proxy
    lidarr/     requests: ask Lidarr for music, follow it to the import, rescan
@@ -66,7 +67,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 
 | Module | Role |
 |---|---|
-| `main.rs`, `lib.rs` | Command line (serve by default, `--pair-link`, `import-mympd`, `update-apply`, `host-apply`, `setup`), start-up order, shutdown. |
+| `main.rs`, `lib.rs` | Command line (serve by default, `--pair-link`, `import-mympd`, `update-apply`, `host-apply`, `listen`, `setup`), start-up order, shutdown. |
 | `config.rs` | `config.toml` and the `TONEARM_*` overrides. |
 | `secrets.rs` | `secrets.json` and systemd credentials. |
 | `space.rs` | Free space of a disk and the reserve that is kept ([Trash](#trash), Free space). |
@@ -85,7 +86,8 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
-| `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the choice of songs or an album (`pick`, pure), the mood of a genre (`mood`, pure). |
+| `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the plays and skips (`plays`, `plays.jsonl`), the choice of songs or an album (`pick`, pure), the mood of a genre (`mood`, pure). |
+| `map/` | [What brings songs together](#what-brings-songs-together): the crawl of artist links and the state of listening (`mod`), links between artists (`ties`, pure), blissify's numbers (`sound`) and the helper that runs it (`listen`). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
 | `fileerror.rs` | `FileError`: why a file could not be read, written or moved, the sentence the page shows for it and whether trying again can help. Tags & names, Duplicates and the trash share it. |
 | `jobs.rs` | One long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end, a count of what moved and failed (`step`, with the keys to try again), a queue of work that joins the running job (`Queue`) and a guard that ends the job if its task panics. [Writing](#writing) and [the trash](#trash) use it. |
@@ -1545,18 +1547,42 @@ takes out the suggestions that were not played and fills again.
 
 **The choice** (`pick.rs`) is a pure function of the prepared index, the queue, the ratings and a
 seed. Seeds are the last 20 songs the listener chose, liked suggestions and the listener's songs
-ahead. Against its best seed a song gets 3 points for a genre in common, 1.5 for a shared word, up
+ahead. Against its best seed a song gets up to 3 points for genres in common, 1.5 for a shared word, up
 to 1.5 for a close mood or 2 for the same artist, whichever is most, and up to 1 for the year (all
-of it within 5 years, none from 20). Songs with 0.75 points or more before the year are close; then
-come any points, then liked songs, then the rest. An album without a genre takes the artist's most
+of it within 5 years, none from 20). A link between the two artists adds up to 1.5 and a similar
+sound up to 2 ([What brings songs together](#what-brings-songs-together)); what is not known adds
+nothing. Songs with 0.75 points or more for one of these, the year aside, are close; then come any
+points, then liked songs, then the rest. An album without a genre takes the artist's most
 common one, and a track on a compilation counts for its own artist.
+
+**Genres.** The index keeps every `Genre` MPD reports for a song, each once, joined with `; `
+(`Album::genres_of`); a tag that lists several with `;`, `,`, `/` or `|` counts the same. The first
+one alone stays in `Album::genre`, which Tags & names and the ratings read. A genre in common gives
+the full 3 points when it is all that one of the two songs has, and less when both have others: two
+songs that share one genre of two get 2.25. The reason names the shared genre only.
+
+**Plays and skips** (`plays.rs`). Each song that played becomes a line of `plays.jsonl` when it
+ends: when, the song, the time it really played (pauses left out), its length, how it ended
+(`finished` from 90 %, `skipped` by Next, `left` for anything else), whether it was a suggestion
+and its reason, and the song before it. Stations and podcasts are not written down. The file is
+appended to, never synced, and cut back to 20,000 lines when it reaches 22,000; a line cut short by
+a power loss costs only itself. It never leaves the server.
+
+From the lines each song gets a sum that halves every 60 days. A suggestion skipped in its first
+quarter counts -1, other skips -0.4, a suggestion heard to the end 0.2 and the listener's own song
+0.4. A skip in the second half counts nothing, and neither does one within 5 seconds when the song
+before was skipped as well: the listener is passing through. The sum stays between -2 and 0.6 and
+multiplies the song's weight by 2 to its power, so by a quarter to one and a half. A song is found by
+artist and title, so a rename or a second copy keeps its sum. This only changes how often a song is
+drawn; ratings decide what is never played.
 
 **Mood** (`mood.rs`) comes from tags alone: a table gives each known genre an energy, a brightness
 and a family, and a few title words calm or lift a song. Two moods are close by their distance in
-energy and brightness; another family counts for less than half. Nothing is measured from the
-sound.
+energy and brightness; another family counts for less than half. Where the
+[sound](#what-brings-songs-together) of a song is known, its measured energy replaces the guess.
 
-**Radio mix.** The draw is random with weight points² × the [rating's weight](#ratings), divided
+**Radio mix.** The draw is random with weight points² × the [rating's weight](#ratings) × the
+weight from plays and skips, divided
 by the square root of the artist's number of songs, halved for each of the artist's songs among the
 last 60, and multiplied by how well the song fits the moment. The moment is an arc of 12 songs
 around the mean energy of the seeds: it climbs for five, peaks, falls and rests; a sudden change of
@@ -1577,9 +1603,67 @@ Never picked: disliked songs, albums and artists, what is ahead in the queue, a 
 listener removed, an artist whose suggestions were skipped twice, and in the radio mix songs shorter
 than 1 or longer than 15 minutes.
 
-The reason sent with a song is the strongest signal of its best seed: "Krautrock, 1975", "Deep
-House, close to House", "Funk, a mood like Disco", "More by Neu!", "From 1975", "You like this",
-"Random pick".
+The reason sent with a song names a signal of its best seed: a link between the artists of 0.75
+points or more first ("Shares a member with Neu!"), then the strongest one: "Sounds like Hallogallo",
+"Krautrock, 1975", "Deep House, close to House", "Funk, a mood like Disco", "More by Neu!", "From
+1975". Without a seed it is "You like this" or "Random pick".
+
+### What brings songs together
+
+`map/` gathers two kinds of evidence for the radio mix and for albums. Each is optional: a song or
+an artist nothing is known about is scored as if the evidence did not exist.
+
+**Artist links** (`ties.rs`). They come from MusicBrainz relations and ListenBrainz similar artists,
+read by the fetchers of [Requests](#requests-lidarr) at their pace. What Requests has cached counts
+even with the crawl off. A relation weighs 1 (member of a band, alias, offshoot, collaboration) or
+0.5 (a band's member, a supporting musician), two bands that name the same person share a member and
+weigh 1, and a similar artist weighs 0.4 to 1 by its score against the most similar one. The heaviest
+link of two artists counts. Artists with more than 25 members, such as orchestras, tie nobody
+together.
+
+The crawl (`playback.artist_links`, off by default) reads one artist of the library every 5 seconds,
+two requests each: first those never read, and among them the artists that play, then the liked ones,
+then those with the most albums. An artist is read again after 90 days, or after one day when a
+request failed; failures in a row double the wait, up to an hour. Only MusicBrainz ids are sent, so
+artists without one in their tags are left out, and Settings says how many. `artist-links.json` is
+saved every 20 artists.
+
+**Sound** (`sound.rs`, `listen.rs`, `autofill/hearing.rs`).
+[blissify](https://github.com/Polochon-street/blissify-rs) measures 23 numbers per song: tempo,
+timbre, loudness and chroma. It is under the GPL-3.0, so it stays a separate program that the admin
+installs: Tonearm starts it, reads the text it prints, and neither links nor ships it. It is looked
+for in `/usr/local/bin` and `/usr/bin` only.
+
+The server never starts it itself, since decoding music needs more memory and other permissions than
+the server has:
+
+- After 60 seconds without music, with `playback.sound` on (the default) and a library that changed
+  since the last complete run, the server writes `listen-request`, which holds the time of MPD's last
+  update.
+- `tonearm-listen.path` starts `tonearm-listen.service`, which runs `tonearm listen` as the user
+  `tonearm`. It renames the request to `listen-running` and runs blissify (`init` the first time,
+  `update` after that) with `--number-cores 1` at the lowest priority, with a memory limit of its
+  own. It can still take more than one core for a while.
+- blissify never logs in to an MPD behind a Unix socket, and the installer's MPD asks for a password. So
+  the helper opens a socket of its own, `blissify/mpd` (`door.rs`), logs in for each connection and
+  passes the rest through. blissify is given that socket and never sees the password.
+- blissify's database holds whole paths, so after a change of the music folder the helper deletes it
+  and starts over.
+- When music plays, the server deletes `listen-running` and blissify is stopped. The songs already
+  done are kept, and the next quiet time goes on from there.
+- Every 10 minutes and at the end the numbers are copied to `song-sounds.json`, which the server
+  reads. `listen-status.json` says how it ended. After a failure the server waits a day;
+  switching the setting off forgets the failure, so on again asks at once.
+- The helper touches `listen-running` while it works; one that is 3 minutes old is dropped.
+
+Distances are judged against the library itself: 4,000 random pairs are measured, a song as close as
+the closest 1 % of them gets the 2 points, one further than the closest 10 % gets none. Chroma counts
+for less than half, as it says more about the key than about the character. Energy is the song's rank
+in the library by loudness, tempo, zero crossings and brightness. Below 50 measured songs the sound
+stays silent.
+
+`GET /api/music-map` returns `MapStatus`: how many artists and songs are done, and the state of the
+helper. The page asks for it while Settings > Playback is open.
 
 **After a restart** the saved suggestions are matched with the queue by id and path, or by the
 longest run of the same paths at its end when MPD numbered it anew; what does not match is the
@@ -1872,7 +1956,9 @@ lazy chunk, `views/podcasts.rs`).
   `Authorization: sha1(key + secret + date)`. The directory sees the search words, the key, your
   public address and the client name, nothing else. A feed is kept only with an https address, an
   id and a title, and not when the directory marks it dead or not a podcast; an image address that is
-  not https is dropped.
+  not https is dropped. `&category=` and `&language=` narrow the web part. The directory's search takes
+  neither, so the server asks for 200 results and keeps the first 30 that match; a language matches on
+  the part before `-`, and one outside `DISCOVER_LANGUAGES` is a 422.
 - **Subscriptions.** `POST /api/podcasts/subscribe` and `/unsubscribe` (paired devices) take
   `{feed_id}`. Subscribing asks the directory for that feed (`podcasts/byfeedid`) and keeps the
   answer in `podcasts.json` (at most 500 shows, written atomically). A file that cannot be read is
@@ -1886,6 +1972,12 @@ lazy chunk, `views/podcasts.rs`).
   clipped; only `title`, `guid`, `pubDate`, `itunes:duration` and the `enclosure` address and length
   are taken. Enclosure addresses stay on the server; the page sees an episode id (the first 8 bytes of
   the SHA-1 of the guid, hex).
+- **Visiting a show.** The episodes, play and streaming routes also take a show without a subscription.
+  The server finds its feed among the shows it listed since it started (at most 1000 in memory), else
+  asks the directory (`podcasts/byfeedid`); the page never supplies an address. The episodes of a
+  visited show stay in memory, for the 50 shows visited last, and only the ones listened to or
+  downloaded are written to `podcast-episodes.json`, so exploring does not grow the file. Subscribing
+  saves them all. A visited show has no download button: downloads need the subscription.
 - **Downloads.** `POST /api/podcasts/download` (paired devices, 202) streams the enclosure through
   `Fetcher::download` (public addresses, https, up to 5 redirects, 1 GiB cap) into a hidden
   `.tonearm-<pid>-<id>.part` file next to its final place, one download at a time. The first bytes must
@@ -1916,8 +2008,11 @@ lazy chunk, `views/podcasts.rs`).
   (30 at most, the same compact show as a search result, `subscribed` set from the subscriptions)
   and are kept in memory for 10 minutes per kind, category and language (64 lists). Without a
   key the answer is `key_set: false` and nothing goes out. What goes out is the kind and the two
-  filters, signed like a search. The page's third switch, **Discover**, draws the lists, a chip for
-  each kind and a category and a language menu; subscribing from it opens the show. Without a key it
+  filters, signed like a search. The page's third switch, **Discover**, draws a search bar, the lists, a chip for
+  each kind and a category and a language menu; subscribing from it opens the show. Each menu opens a
+  sheet with the list Radios uses (`views/choice_list.rs`) and carries the chosen name. The words, the
+  choices, the list and the scroll position live in `Kept`, above the views, so they are still there
+  after a show or another view. Without a key it
   shows the steps to get one (the directory's sign-up address and the Settings page), as does the
   Shows view; with a key and no subscription the Shows view offers **Discover shows**.
 - **Streaming.** An episode that is not downloaded plays from the feed's address without being
@@ -2999,6 +3094,9 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
 | `duplicates.json`, `duplicates-followed.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the last rename batch the flags followed; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
+| `plays.jsonl` | [Keep playing](#keep-playing): one line per song played, the latest 20,000 to 22,000. Safe to delete: Radio forgets what was skipped. |
+| `artist-links.json` | [What brings songs together](#what-brings-songs-together): links and similar artists per MusicBrainz id. Rebuilt by the crawl. |
+| `song-sounds.json`, `blissify/`, `listen-request`, `listen-running`, `listen-status.json` | [What brings songs together](#what-brings-songs-together): the numbers of each song, blissify's own database and last log, and the hand-off to the helper. Rebuilt by listening again. |
 | `autofill.json` | [Keep playing](#keep-playing): its songs in the queue, what it offered lately, the hold on this queue. |
 | `ratings.json`, `trash.json` | [Ratings](#ratings) (back this up: it cannot be rebuilt) and what is in the [trash](#trash). |
 | `update-cache.json`, `update-staged/`, `update-request`, `update-status.json` | The updater and its hand-off to the root helper. |
@@ -3066,11 +3164,12 @@ mixing, so both sides of a fade keep their own level.
 | How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
 | What a like or dislike weighs | `ratings/taste.rs`, `lidarr/discover.rs` | `e2e/ratings.spec.ts`, [Ratings](#ratings) |
 | Which songs follow the queue, and when | `autofill/pick.rs`, `autofill/mod.rs` | `tests/keep_playing.rs`, [Keep playing](#keep-playing) |
+| What ties two artists, or two sounds | `map/ties.rs`, `lidarr/related.rs`, `autofill/hearing.rs` | `tests/keep_playing.rs`, [What brings songs together](#what-brings-songs-together) |
 | What removing an album moves | `trash/plan.rs`, `trash/mod.rs` | `tests/ratings.rs`, [Trash](#trash) |
 | When Lidarr stops or starts monitoring an album | `lidarr/monitoring.rs` | `tests/monitoring.rs`, [What Lidarr stops monitoring](#what-lidarr-stops-monitoring) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
 | Where the server may connect | `net/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
-| The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service`, `deploy/tonearm-host.service` | `deploy/linux-setup.sh` |
+| The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service`, `deploy/tonearm-host.service`, `deploy/tonearm-listen.service` | `deploy/linux-setup.sh` |
 | What the installer asks or writes | `deploy/linux-setup.sh`, `host/files.rs`, `host/setup.rs` | [INSTALL.md](INSTALL.md), `deploy/proxmox-setup.sh` |
 | The look or behaviour of a screen | `views/`, `style/app.css` | [DESIGN-GUIDELINES.md](DESIGN-GUIDELINES.md) |
 | Size or speed budgets | `e2e/budgets.json`, `e2e/budgets.spec.ts` | [Performance rules](#performance-rules) |

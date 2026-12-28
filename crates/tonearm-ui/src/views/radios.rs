@@ -8,6 +8,7 @@ use tonearm_proto::{
     looks_like_url,
 };
 
+use super::choice_list::choice_list;
 use crate::http;
 use crate::route::{Route, Section};
 use crate::station;
@@ -238,8 +239,6 @@ enum Found {
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const COLS: [&str; 3] = ["Genre", "Country", "Language"];
-const LONG_LIST: usize = 12;
-const SHOWN: usize = 100;
 const LISTS_WAIT: Duration = Duration::from_secs(35);
 
 fn search_url(q: &str, picked: &[String; 3]) -> String {
@@ -504,70 +503,7 @@ fn filter_list(
         let why = format!("The station directory listed no {none}.");
         return lists_retry(why, lists, asked);
     }
-    let needle = RwSignal::new(String::new());
-    let long = all.len() > LONG_LIST;
-    view! {
-        {long
-            .then(|| {
-                view! {
-                    <div class="search">
-                        <Ic n="search"/>
-                        <input
-                            type="search"
-                            aria-label=format!("Search {}", COLS[c].to_lowercase())
-                            placeholder="Search"
-                            autocomplete="off"
-                            spellcheck="false"
-                            prop:value=move || needle.get()
-                            on:input=move |e| needle.set(event_target_value(&e))
-                        />
-                    </div>
-                }
-            })}
-        <ul class="actions">
-            <li>
-                <button
-                    class="act"
-                    type="button"
-                    on:click=move |_| {
-                        filters[c].set(None);
-                        picking.set(false);
-                    }
-                >
-                    "Any"
-                    {move || filters[c].with(Option::is_none).then(|| view! { <Ic n="check"/> })}
-                </button>
-            </li>
-            {move || {
-                let n = needle.get().trim().to_lowercase();
-                all.iter()
-                    .filter(|v| n.is_empty() || v.label.to_lowercase().contains(&n))
-                    .take(SHOWN)
-                    .cloned()
-                    .map(|v| {
-                        let label = v.label.clone();
-                        let on = filters[c].with(|f| f.as_ref().is_some_and(|f| f.value == v.value));
-                        view! {
-                            <li>
-                                <button
-                                    class="act"
-                                    type="button"
-                                    on:click=move |_| {
-                                        filters[c].set(Some(v.clone()));
-                                        picking.set(false);
-                                    }
-                                >
-                                    {label}
-                                    {on.then(|| view! { <Ic n="check"/> })}
-                                </button>
-                            </li>
-                        }
-                    })
-                    .collect_view()
-            }}
-        </ul>
-    }
-    .into_any()
+    choice_list(COLS[c], all, filters[c], picking)
 }
 
 fn text_row(

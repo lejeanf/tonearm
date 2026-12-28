@@ -26,6 +26,7 @@ pub mod inline_hashes;
 pub mod jobs;
 pub mod library;
 pub mod lidarr;
+pub mod map;
 pub mod mixer;
 pub mod mpd;
 pub mod net;

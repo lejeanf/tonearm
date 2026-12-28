@@ -14,6 +14,7 @@ use tonearm_proto::setting;
 
 use super::client::Client;
 use super::daily::Daily;
+use super::mb::Link;
 use super::model::{Album, Artist};
 use super::related::{self, Related};
 use super::{Inner, Lidarr, LidarrError, already_there};
@@ -141,6 +142,46 @@ impl Discover {
             similar: Arc::new(Daily::new(state_dir.map(|d| d.join(SIMILAR_FILE)))),
             cover_failed: Mutex::new(HashMap::new()),
         }
+    }
+}
+
+impl Discover {
+    async fn similar_to(&self, mbid: &str) -> Result<Vec<Value>, String> {
+        let url = format!(
+            "{}/similar-artists/json?artist_mbids={mbid}&algorithm={ALGORITHM}",
+            self.lb_url
+        );
+        let req = Request {
+            pace: Some(Duration::from_secs(1)),
+            ..Request::json(&url, LB_MAX_BODY, LB_TIMEOUT)
+        };
+        self.lb.get(&req).await?.json()
+    }
+}
+
+impl Lidarr {
+    pub(crate) fn links_held(&self) -> Vec<(String, Vec<Link>)> {
+        self.inner.discover.links_held()
+    }
+
+    pub(crate) fn similar_held(&self) -> Vec<(String, Vec<String>)> {
+        let held = self.inner.discover.similar.with(|c| c.clone());
+        let all = held.map(|c| c.candidates).unwrap_or_default();
+        all.into_iter().map(|c| (c.id, c.similar_to)).collect()
+    }
+
+    pub(crate) async fn links_read(&self, mbid: &str) -> Result<Vec<Link>, String> {
+        self.inner.discover.links_read(mbid).await
+    }
+
+    pub(crate) async fn similar_read(&self, mbid: &str) -> Result<Vec<(String, f64)>, String> {
+        let all = self.inner.discover.similar_to(mbid).await?;
+        let one = |v: &Value| {
+            let id = v.get("artist_mbid")?.as_str()?.to_ascii_lowercase();
+            let score = v.get("score")?.as_f64()?;
+            (valid_mbid(&id) && id != mbid && score > 0.0).then_some((id, score))
+        };
+        Ok(all.iter().filter_map(one).collect())
     }
 }
 
@@ -692,16 +733,7 @@ impl Inner {
         let mut failures = 0;
         let mut answered = false;
         for (mbid, name) in seeds {
-            let url = format!(
-                "{}/similar-artists/json?artist_mbids={mbid}&algorithm={ALGORITHM}",
-                self.discover.lb_url
-            );
-            let req = Request {
-                pace: Some(Duration::from_secs(1)),
-                ..Request::json(&url, LB_MAX_BODY, LB_TIMEOUT)
-            };
-            let answer = self.discover.lb.get(&req).await;
-            let list: Vec<Value> = match answer.and_then(|f| f.json()) {
+            let list: Vec<Value> = match self.discover.similar_to(mbid).await {
                 Ok(v) => v,
                 Err(why) => {
                     tracing::warn!(%why, "ListenBrainz: no suggestions");

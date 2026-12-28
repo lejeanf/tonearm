@@ -10,6 +10,24 @@ SPEC = "artists-list.spec.ts"
 
 MUTATIONS = [
     (
+        "browser",
+        "a Discover menu that does not say what was chosen",
+        "podcasts.spec.ts|the discover menus say what was chosen",
+        "Category: Music",
+        "src/views/podcasts.rs",
+        'Some(v) => format!("{name}: {}", v.label),',
+        "Some(_) => any.to_owned(),",
+    ),
+    (
+        "browser",
+        "Discover choices lost after opening a show",
+        "podcasts.spec.ts|the discover menus say what was chosen",
+        "Category: Music",
+        "src/views/podcasts.rs",
+        "<DiscoverShows open=open kept=kept/>",
+        "<DiscoverShows open=open kept=Kept::new()/>",
+    ),
+    (
         "unit",
         'any address of the release notes made a link',
         'only_https_addresses_become_links',

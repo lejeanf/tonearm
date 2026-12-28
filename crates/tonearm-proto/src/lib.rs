@@ -2,6 +2,7 @@ pub mod album_check;
 pub mod host;
 pub mod keep_playing;
 pub mod library;
+pub mod map;
 pub mod playlist;
 pub mod podcast_browse;
 pub mod podcasts;
@@ -287,6 +288,8 @@ pub mod setting {
     pub const PLAYBACK_GAPLESS: &str = "playback.gapless_albums";
     pub const PLAYBACK_KEEP_PLAYING: &str = "playback.keep_playing";
     pub const PLAYBACK_KEEP_PLAYING_MODE: &str = "playback.keep_playing_mode";
+    pub const PLAYBACK_ARTIST_LINKS: &str = "playback.artist_links";
+    pub const PLAYBACK_SOUND: &str = "playback.sound";
     pub const KEEP_PLAYING_MODES: [&str; 2] = ["radio", "albums"];
     pub const SLSKD_URL: &str = "slskd.url";
     pub const SLSKD_DOWNLOADS: &str = "slskd.downloads_folder";
