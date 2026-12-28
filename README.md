@@ -28,6 +28,15 @@ Home network only: Tonearm is not meant to face the internet (see [SECURITY.md](
 Tonearm is not affiliated with myMPD and copies no code from it. MPD itself is a separate
 program that Tonearm talks to over a local socket; Tonearm neither links nor ships it.
 
+## Credits
+
+The radio mix can follow songs that sound alike thanks to
+[blissify](https://github.com/Polochon-street/blissify-rs) and
+[bliss-audio](https://github.com/Polochon-street/bliss-rs) by Polochon-street (GPL-3.0). It is an
+optional program that you [add yourself](docs/INSTALL.md#songs-that-sound-alike): Tonearm runs it
+separately and neither links nor ships it. Links between artists come from
+[MusicBrainz](https://musicbrainz.org/) and [ListenBrainz](https://listenbrainz.org/).
+
 ## How it is built
 
 | Part | Technology |

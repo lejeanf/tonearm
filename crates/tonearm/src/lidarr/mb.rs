@@ -23,7 +23,7 @@ const LABELS_FOUND: usize = 5;
 const SPLIT_UP_TO: usize = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct Link {
+pub(crate) struct Link {
     pub kind: String,
     pub forward: bool,
     pub id: String,
@@ -206,6 +206,27 @@ impl Discover {
         });
         budget.dirty = true;
         Some(links)
+    }
+
+    pub(super) fn links_held(&self) -> Vec<(String, Vec<Link>)> {
+        let held = |c: &mut Cache| {
+            let all = c.links.iter();
+            all.map(|(id, t)| (id.clone(), t.v.clone())).collect()
+        };
+        self.with_cache(held)
+    }
+
+    pub(super) async fn links_read(&self, id: &str) -> Result<Vec<Link>, String> {
+        if let Some(v) = self.with_cache(|c| fresh(&c.links, id)) {
+            return Ok(v);
+        }
+        let url = format!("{}/ws/2/artist/{id}?inc=artist-rels&fmt=json", self.mb_url);
+        let req = Request {
+            pace: Some(PACE),
+            trusted: self.mb_mirror,
+            ..Request::json(&url, MAX_BODY, TIMEOUT)
+        };
+        Ok(parse_links(&self.mb.get_json_patiently(&req).await?))
     }
 
     pub(super) async fn label(&self, id: &str, pages: u8, budget: &mut Budget) -> Option<Label> {

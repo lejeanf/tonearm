@@ -15,6 +15,7 @@ const PATHS_BONUS: f64 = 0.5;
 const REASONS: usize = 2;
 const CHECKED: usize = 40;
 const MAX_MEMBERS: usize = 25;
+pub(crate) const MEMBER: &str = "member of band";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub(super) struct Related {
@@ -31,21 +32,52 @@ pub(super) enum Path {
     Label,
 }
 
-fn judge(link: &Link, seed: &str) -> Option<(String, f64, bool)> {
-    Some(match (link.kind.as_str(), link.forward) {
-        ("member of band", false) => (format!("Member of {seed}"), 0.5, true),
-        ("member of band", true) => (format!("{seed} is a member"), 1.0, false),
-        ("is person", true) => (format!("Alias of {seed}"), 1.0, false),
-        ("is person", false) => (format!("{seed} is an alias"), 1.0, false),
-        ("subgroup", true) => (format!("Offshoot of {seed}"), 1.0, false),
-        ("subgroup", false) => (format!("{seed} came out of it"), 1.0, false),
-        ("collaboration", _) => (format!("Collaboration with {seed}"), 1.0, false),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bond {
+    Member,
+    Band,
+    Alias,
+    Person,
+    Offshoot,
+    Origin,
+    Worked,
+    Played,
+    Shares,
+    Similar,
+}
+
+impl Bond {
+    pub fn text(self, seed: &str) -> String {
+        match self {
+            Self::Member => format!("Member of {seed}"),
+            Self::Band => format!("{seed} is a member"),
+            Self::Alias => format!("Alias of {seed}"),
+            Self::Person => format!("{seed} is an alias"),
+            Self::Offshoot => format!("Offshoot of {seed}"),
+            Self::Origin => format!("{seed} came out of it"),
+            Self::Worked => format!("Collaboration with {seed}"),
+            Self::Played => format!("Played with {seed}"),
+            Self::Shares => format!("Shares a member with {seed}"),
+            Self::Similar => format!("Similar to {seed}"),
+        }
+    }
+}
+
+pub(crate) fn judge(kind: &str, forward: bool) -> Option<(Bond, f64)> {
+    Some(match (kind, forward) {
+        (MEMBER, false) => (Bond::Member, 0.5),
+        (MEMBER, true) => (Bond::Band, 1.0),
+        ("is person", true) => (Bond::Alias, 1.0),
+        ("is person", false) => (Bond::Person, 1.0),
+        ("subgroup", true) => (Bond::Offshoot, 1.0),
+        ("subgroup", false) => (Bond::Origin, 1.0),
+        ("collaboration", _) => (Bond::Worked, 1.0),
         (
             "supporting musician"
             | "instrumental supporting musician"
             | "vocal supporting musician",
             _,
-        ) => (format!("Played with {seed}"), 0.5, false),
+        ) => (Bond::Played, 0.5),
         _ => return None,
     })
 }
@@ -123,9 +155,9 @@ pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec
         answered = true;
         let mut members: Vec<Link> = Vec::new();
         for link in &links {
-            if let Some((reason, weight, member)) = judge(link, seed_name) {
-                tally.add(&seed_id, link, reason, weight, Path::Link);
-                if member && members.len() < MEMBERS_PER_SEED {
+            if let Some((bond, weight)) = judge(&link.kind, link.forward) {
+                tally.add(&seed_id, link, bond.text(seed_name), weight, Path::Link);
+                if bond == Bond::Member && members.len() < MEMBERS_PER_SEED {
                     members.push(link.clone());
                 }
             }
@@ -142,9 +174,9 @@ pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec
             };
             for band in theirs
                 .iter()
-                .filter(|l| l.kind == "member of band" && l.forward && l.id != seed_id)
+                .filter(|l| l.kind == MEMBER && l.forward && l.id != seed_id)
             {
-                let reason = format!("Shares a member with {seed_name} ({})", m.name);
+                let reason = format!("{} ({})", Bond::Shares.text(seed_name), m.name);
                 tally.add(&seed_id, band, reason, 1.0, Path::Link);
             }
         }
@@ -158,10 +190,10 @@ pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec
     ranked
 }
 
-pub(super) fn outsized(links: &[Link]) -> bool {
+pub(crate) fn outsized(links: &[Link]) -> bool {
     links
         .iter()
-        .filter(|l| (l.kind == "member of band" && !l.forward) || l.kind == "collaboration")
+        .filter(|l| (l.kind == MEMBER && !l.forward) || l.kind == "collaboration")
         .count()
         > MAX_MEMBERS
 }
@@ -278,9 +310,9 @@ mod tests {
             forward: false,
             ..to(HOLGER, "Holger Czukay")
         };
-        let (why, weight, look_further) = judge(&member, "Can").unwrap();
-        assert!(look_further);
-        t.add(CAN, &member, why, weight, Path::Link);
+        let (bond, weight) = judge(&member.kind, member.forward).unwrap();
+        assert_eq!(bond, Bond::Member);
+        t.add(CAN, &member, bond.text("Can"), weight, Path::Link);
         let shared = "Shares a member with Can (Holger Czukay)";
         t.add(CAN, &bison, shared.into(), 1.0, Path::Link);
         let neu = "Shares a member with Neu! (X)";
@@ -289,11 +321,7 @@ mod tests {
         assert_eq!(ranked[0].name, "Bison");
         assert_eq!(ranked[0].reasons, vec![shared.to_owned(), neu.to_owned()]);
         assert_eq!(ranked[1].reasons, vec!["Member of Can".to_owned()]);
-        let married = Link {
-            kind: "married".into(),
-            ..member
-        };
-        assert!(judge(&married, "Can").is_none());
+        assert!(judge("married", false).is_none());
     }
 
     #[test]

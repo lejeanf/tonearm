@@ -3,6 +3,7 @@
 mod support;
 
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,12 +14,18 @@ use support::*;
 use tokio_tungstenite::tungstenite::Message;
 use tonearm::autofill::FILE_NAME;
 use tonearm::automation::{ClockRef, FixedClock};
-use tonearm::mpd::fake::{FakeMpd, FakeSong};
+use tonearm::map::listen::{Helper, REQUEST, RUNNING, STATUS};
+use tonearm::mpd::conn::Endpoint;
+use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
+use tonearm::secrets::Secret;
 use tonearm::settings::{Settings, Values};
 use tonearm_proto::automation::{Action, Rule, Trigger};
 use tonearm_proto::keep_playing::Quiet;
 use tonearm_proto::library::LibItem;
-use tonearm_proto::setting::{PLAYBACK_KEEP_PLAYING, PLAYBACK_KEEP_PLAYING_MODE, ROOM_CUEMIX_URL};
+use tonearm_proto::setting::{
+    PLAYBACK_ARTIST_LINKS, PLAYBACK_KEEP_PLAYING, PLAYBACK_KEEP_PLAYING_MODE, PLAYBACK_SOUND,
+    ROOM_CUEMIX_URL,
+};
 use tonearm_proto::{ClientMsg, Command, KeepAct, KeepPlaying, Rating, ServerMsg, Single};
 
 type Failed = Box<dyn std::error::Error>;
@@ -62,6 +69,7 @@ struct Rig {
     seen: Arc<Mutex<KeepPlaying>>,
     settings: Arc<Settings>,
     clock: Arc<FixedClock>,
+    net: Option<SocketAddr>,
     dir: TempDir,
     next: u32,
 }
@@ -71,6 +79,7 @@ async fn serve(
     dir: &Path,
     settings: &Arc<Settings>,
     clock: &Arc<FixedClock>,
+    net: Option<SocketAddr>,
 ) -> Result<(Harness, Ws, Arc<Mutex<KeepPlaying>>), Failed> {
     let (player, library) = (mpd.player.clone(), mpd.library.clone());
     let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
@@ -79,6 +88,7 @@ async fn serve(
         library: Some(library.clone()),
     });
     let (state, settings, clock) = (dir.join("state"), settings.clone(), clock.clone());
+    let blissify = Some(dir.join("blissify"));
     let web = harness_tuned(None, fixture_assets(), move |cfg| {
         cfg.player = Some(player);
         cfg.library = Some(library);
@@ -86,6 +96,12 @@ async fn serve(
         cfg.state_dir = Some(state);
         cfg.settings = settings;
         cfg.automation_clock = Some(ClockRef(clock));
+        cfg.discover_connect_to = net;
+        cfg.covers_connect_to = net;
+        cfg.listenbrainz_url = Some("http://labs.api.listenbrainz.org".to_owned());
+        cfg.cover_urls.musicbrainz = "http://musicbrainz.org".to_owned();
+        cfg.map_pause = Some(Duration::from_millis(10));
+        cfg.blissify = blissify;
     })
     .await?;
     let seen = Arc::new(Mutex::new(KeepPlaying::default()));
@@ -109,11 +125,20 @@ impl Rig {
     }
 
     async fn with(tag: &str, songs: Vec<FakeSong>, values: Values) -> Result<Self, Failed> {
+        Self::reaching(None, tag, songs, values).await
+    }
+
+    async fn reaching(
+        net: Option<SocketAddr>,
+        tag: &str,
+        songs: Vec<FakeSong>,
+        values: Values,
+    ) -> Result<Self, Failed> {
         let dir = TempDir::new(&format!("keep-{tag}"))?;
         let mpd = mpd_rig(FakeMpd::new(songs), &dir, None)?;
         eventually("the library", LONG, || mpd.library.index().built_ms > 0).await?;
         let (settings, clock) = (Settings::in_memory(values), FixedClock::at(START_MS));
-        let (web, ws, seen) = serve(&mpd, &dir, &settings, &clock).await?;
+        let (web, ws, seen) = serve(&mpd, &dir, &settings, &clock, net).await?;
         Ok(Self {
             mpd,
             web,
@@ -121,6 +146,7 @@ impl Rig {
             seen,
             settings,
             clock,
+            net,
             dir,
             next: 1,
         })
@@ -336,7 +362,8 @@ impl Rig {
             self.mpd.library.index().built_ms > 0
         })
         .await?;
-        let (web, ws, seen) = serve(&self.mpd, &self.dir, &self.settings, &self.clock).await?;
+        let (web, ws, seen) =
+            serve(&self.mpd, &self.dir, &self.settings, &self.clock, self.net).await?;
         (self.web, self.ws, self.seen) = (web, ws, seen);
         Ok(())
     }
@@ -1170,6 +1197,7 @@ async fn your_songs_guide_the_choice_and_its_own_do_not() -> TestResult {
     tokio::time::sleep(SETTLED).await;
     rig.next_song().await?;
     rig.next_song().await?;
+    tokio::time::sleep(SETTLED).await;
     let yours = serde_json::json!([path(0, 1), path(20, 1)]);
     rig.saved("recent", |recent| *recent == yours).await
 }
@@ -1551,6 +1579,475 @@ async fn songs_you_already_heard_may_be_suggested_in_a_small_library() -> TestRe
         assert_eq!(removed, 0, "shuffle {shuffle}");
         rig.stays(there).await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_genre_of_a_song_counts() -> TestResult {
+    let mut all = songs(12, 1);
+    for s in &mut all {
+        s.genre = "Opera".into();
+    }
+    all[0].genre = "Electronic\nKrautrock".into();
+    all[5].genre = "Folk\nKrautrock".into();
+    all[7].genre = "Rock; Krautrock".into();
+    let mut rig = Rig::with("genres", all, Values::new()).await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    let first: HashSet<String> = rig.queue()[1..3].iter().cloned().collect();
+    assert_eq!(first, HashSet::from([path(5, 1), path(7, 1)]));
+    let view = rig.suggested(10).await?;
+    for s in &view.songs[..2] {
+        assert_eq!(s.why, "Krautrock, 1975", "the genre they share is named");
+    }
+    Ok(())
+}
+
+fn plays(rig: &Rig) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(rig.dir.join("state").join("plays.jsonl"));
+    let lines = text.unwrap_or_default();
+    lines
+        .lines()
+        .map(|l| serde_json::from_str(l).expect(l))
+        .collect()
+}
+
+#[tokio::test]
+async fn plays_and_skips_are_written_down_and_outlast_a_restart() -> TestResult {
+    let mut rig = Rig::start("plays").await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    rig.suggested(10).await?;
+    rig.end_song().await?;
+    rig.next_song().await?;
+    eventually("two lines", LONG, || plays(&rig).len() == 2).await?;
+    let two = plays(&rig);
+    assert_eq!(two[0]["uri"], path(0, 1));
+    assert_eq!(
+        (&two[0]["ours"], &two[0]["end"]),
+        (&false.into(), &"left".into())
+    );
+    assert_eq!(two[0]["after"], serde_json::Value::Null);
+    assert_eq!(two[1]["uri"], q[1]);
+    assert_eq!(
+        (&two[1]["ours"], &two[1]["end"]),
+        (&true.into(), &"skipped".into())
+    );
+    assert_eq!(two[1]["after"], path(0, 1));
+    assert_eq!(two[1]["why"], "Krautrock, 1975");
+    assert_eq!(two[1]["of_ms"], 200_000);
+    assert_eq!(two[1]["at"], START_MS);
+    rig.restart().await?;
+    rig.next_song().await?;
+    eventually("a third line", LONG, || plays(&rig).len() == 3).await?;
+    assert_eq!(plays(&rig)[..2], two, "the older ones stay");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_song_cut_off_by_a_new_queue_is_written_down_once() -> TestResult {
+    let mut rig = Rig::start("cutoff").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.play(&path(3, 1)).await?;
+    eventually("one line", LONG, || plays(&rig).len() == 1).await?;
+    let first = &plays(&rig)[0];
+    assert_eq!(first["uri"], path(0, 1));
+    assert_eq!(first["end"], "left", "starting something else is no skip");
+    rig.queue_of(11).await?;
+    rig.stays(11).await?;
+    assert_eq!(plays(&rig).len(), 1);
+    Ok(())
+}
+
+fn mbid(n: usize) -> String {
+    format!("11111111-aaaa-4bbb-8ccc-{n:012}")
+}
+
+type Asked = Arc<Mutex<Vec<String>>>;
+
+async fn the_net() -> Result<(SocketAddr, Asked), Failed> {
+    use axum::extract::{RawQuery, Request, State};
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    async fn answer(
+        State(log): State<Asked>,
+        RawQuery(q): RawQuery,
+        r: Request,
+    ) -> axum::response::Response {
+        let asked = format!("{}?{}", r.uri().path(), q.unwrap_or_default());
+        log.lock().unwrap().push(asked.clone());
+        let is = |n: usize| asked.contains(&mbid(n));
+        let member = serde_json::json!({"relations": [{
+            "type": "member of band", "target-type": "artist", "direction": "backward",
+            "artist": {"id": mbid(900), "name": "Shared Person"},
+        }]});
+        let similar = serde_json::json!([
+            {"artist_mbid": mbid(7), "name": "Artist 7", "score": 90},
+            {"artist_mbid": mbid(800), "name": "A Stranger", "score": 80},
+        ]);
+        if asked.starts_with("/ws/2/artist/") {
+            if is(0) || is(4) {
+                return axum::Json(member).into_response();
+            }
+            return axum::Json(serde_json::json!({"relations": []})).into_response();
+        }
+        if asked.starts_with("/similar-artists/") && is(0) {
+            return axum::Json(similar).into_response();
+        }
+        StatusCode::NOT_FOUND.into_response()
+    }
+    let asked = Asked::default();
+    let app = axum::Router::new()
+        .fallback(answer)
+        .with_state(asked.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok((addr, asked))
+}
+
+fn named_artists() -> Vec<FakeSong> {
+    let mut all = songs(12, 1);
+    for (n, s) in all.iter_mut().enumerate() {
+        s.mb_artist = mbid(n);
+        s.genre = String::new();
+        s.date = String::new();
+    }
+    all
+}
+
+#[tokio::test]
+async fn nothing_is_asked_about_your_artists_until_you_switch_it_on() -> TestResult {
+    let (net, asked) = the_net().await?;
+    let mut rig = Rig::reaching(Some(net), "links-off", named_artists(), Values::new()).await?;
+    assert_eq!(rig.settings.get(PLAYBACK_ARTIST_LINKS), "off");
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.stays(11).await?;
+    assert_eq!(*asked.lock().unwrap(), [""; 0], "off by default");
+    Ok(())
+}
+
+#[tokio::test]
+async fn linked_artists_come_first_and_the_reason_names_the_link() -> TestResult {
+    let (net, asked) = the_net().await?;
+    let values = Values::from([(PLAYBACK_ARTIST_LINKS.to_owned(), "on".to_owned())]);
+    let mut rig = Rig::reaching(Some(net), "links-on", named_artists(), values).await?;
+    let file = rig.dir.join("state").join(tonearm::map::FILE_NAME);
+    eventually("the links", Duration::from_secs(40), || file.is_file()).await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    let first: HashSet<String> = q[1..3].iter().cloned().collect();
+    assert_eq!(first, HashSet::from([path(4, 1), path(7, 1)]));
+    let view = rig.suggested(10).await?;
+    let mut why: Vec<&str> = view.songs[..2].iter().map(|s| s.why.as_str()).collect();
+    why.sort_unstable();
+    assert_eq!(
+        why,
+        ["Shares a member with Artist 0", "Similar to Artist 0"]
+    );
+    let before = asked.lock().unwrap().len();
+    assert_eq!(before, 24, "each artist once at each place");
+    let sent = asked.lock().unwrap().join(" ");
+    assert!(
+        !sent.contains("Artist") && !sent.contains(".flac"),
+        "{sent}"
+    );
+    rig.settings.set(PLAYBACK_ARTIST_LINKS, "off")?;
+    rig.restart().await?;
+    rig.play(&path(4, 1)).await?;
+    eventually("the links kept", LONG, || {
+        let first = rig.view().songs.first().map(|s| s.why.clone());
+        first.as_deref() == Some("Shares a member with Artist 4")
+    })
+    .await?;
+    assert_eq!(asked.lock().unwrap().len(), before, "and not asked again");
+    Ok(())
+}
+
+fn listing(root: &Path, sounds: &[(String, f32)]) -> String {
+    let one = |(uri, n): &(String, f32)| {
+        let numbers = vec![n.to_string(); 23].join(", ");
+        let path = root.join(uri);
+        format!(
+            "{}: Analysis (Version 2) {{ }} /* [{numbers}] */",
+            path.display()
+        )
+    };
+    sounds.iter().map(one).collect::<Vec<_>>().join("\n")
+}
+
+fn fake_blissify(dir: &Path, analyse: &str, listing: &str) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("blissify");
+    let list = dir.join("listing");
+    std::fs::write(&list, listing)?;
+    let (list, args) = (list.display(), dir.join("args"));
+    let script = format!(
+        "#!/bin/sh\necho \"$MPD_HOST $*\" >> {}\n[ \"$1\" = list-db ] && exec /bin/cat {list}\n{analyse}\n",
+        args.display()
+    );
+    std::fs::write(&program, script)?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+const LOCKED: &str = "s3cret @word";
+
+fn locked_mpd(dir: &Path) -> std::io::Result<Server> {
+    let mpd = FakeMpd::new(songs(1, 1)).with_password(LOCKED);
+    Ok(serve_fake(&mpd, dir)?.0)
+}
+
+fn helper(dir: &Path) -> Helper {
+    Helper {
+        program: dir.join("blissify"),
+        state_dir: dir.join("state"),
+        music_root: dir.join("music"),
+        mpd: Endpoint::Unix(dir.join("mpd.sock")),
+        password: Some(Secret::new(LOCKED)),
+        look_every: Duration::from_millis(20),
+    }
+}
+
+fn result_of(dir: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(dir.join("state").join(STATUS)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_helper_runs_blissify_on_one_core_and_keeps_its_numbers() -> TestResult {
+    let dir = TempDir::new("listen-whole")?;
+    let _mpd = locked_mpd(&dir)?;
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state)?;
+    fake_blissify(
+        &dir,
+        "exit 0",
+        &listing(&dir.join("music"), &[(path(1, 1), 0.5)]),
+    )?;
+    helper(&dir).run().await?;
+    assert!(
+        !dir.join("args").exists(),
+        "nothing is run without a request"
+    );
+    std::fs::write(state.join(REQUEST), "42")?;
+    helper(&dir).run().await?;
+    assert_eq!(result_of(&dir)["done_for"], 42);
+    assert!(!state.join(REQUEST).exists() && !state.join(RUNNING).exists());
+    let kept = std::fs::read_to_string(state.join(tonearm::map::sound::FILE_NAME))?;
+    assert!(kept.contains(&path(1, 1)), "{kept}");
+    let args = std::fs::read_to_string(dir.join("args"))?;
+    let first = args.lines().next().unwrap_or_default();
+    let door = state.join("blissify/mpd").display().to_string();
+    assert!(
+        first.starts_with(&format!("{door} init --number-cores 1 ")),
+        "{args}"
+    );
+    assert!(!args.contains(LOCKED), "the password stays in Tonearm");
+    Ok(())
+}
+
+#[tokio::test]
+async fn blissify_ends_at_once_when_music_starts() -> TestResult {
+    let dir = TempDir::new("listen-stop")?;
+    let _mpd = locked_mpd(&dir)?;
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state)?;
+    let pid = dir.join("pid");
+    fake_blissify(
+        &dir,
+        &format!("echo $$ > {}\nexec /bin/sleep 60", pid.display()),
+        "",
+    )?;
+    std::fs::write(state.join(REQUEST), "42")?;
+    let run = tokio::spawn({
+        let helper = helper(&dir);
+        async move { helper.run().await }
+    });
+    let there = || std::fs::read_to_string(&pid).is_ok_and(|p| p.ends_with('\n'));
+    eventually("blissify", LONG, there).await?;
+    std::fs::remove_file(state.join(RUNNING))?;
+    tokio::time::timeout(Duration::from_secs(4), run).await???;
+    let pid = std::fs::read_to_string(&pid)?;
+    assert!(!Path::new("/proc").join(pid.trim()).exists(), "still there");
+    assert_eq!(result_of(&dir)["done_for"], serde_json::Value::Null);
+    assert_eq!(
+        result_of(&dir)["error"],
+        serde_json::Value::Null,
+        "no failure"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn blissify_reaches_an_mpd_that_asks_for_a_password() -> TestResult {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let dir = TempDir::new("listen-door")?;
+    let _mpd = locked_mpd(&dir)?;
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state)?;
+    fake_blissify(&dir, "exec /bin/sleep 60", "")?;
+    std::fs::write(state.join(REQUEST), "42")?;
+    let run = tokio::spawn({
+        let helper = helper(&dir);
+        async move { helper.run().await }
+    });
+    let args = dir.join("args");
+    let there = || std::fs::read_to_string(&args).is_ok_and(|a| a.ends_with('\n'));
+    eventually("blissify", LONG, there).await?;
+    let given = std::fs::read_to_string(&args)?;
+    let host = given.split(" init ").next().unwrap_or_default().to_owned();
+    for _ in 0..2 {
+        let mut mpd = BufReader::new(tokio::net::UnixStream::connect(&host).await?);
+        let mut line = String::new();
+        mpd.read_line(&mut line).await?;
+        assert!(line.starts_with("OK MPD "), "{line}");
+        mpd.write_all(b"status\n").await?;
+        line.clear();
+        mpd.read_line(&mut line).await?;
+        assert!(!line.starts_with("ACK"), "{line}");
+    }
+    std::fs::remove_file(state.join(RUNNING))?;
+    tokio::time::timeout(Duration::from_secs(4), run).await???;
+    assert!(!Path::new(&host).exists(), "the way in is closed");
+    std::fs::write(state.join(REQUEST), "42")?;
+    let wrong = Helper {
+        password: Some(Secret::new("wrong")),
+        ..helper(&dir)
+    };
+    wrong.run().await?;
+    let error = result_of(&dir)["error"].to_string();
+    assert!(error.contains("MPD refused the password"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn blissify_starts_over_when_the_music_folder_changes() -> TestResult {
+    let dir = TempDir::new("listen-moved")?;
+    let _mpd = locked_mpd(&dir)?;
+    let (state, folder) = (dir.join("state"), dir.join("state").join("blissify"));
+    std::fs::create_dir_all(&state)?;
+    let keeps = format!(
+        r#"if [ "$1" = init ]; then
+for ROOT; do :; done
+[ -e {0}/songs.db ] && exit 4
+echo "{{\"mpd_base_path\": \"$ROOT\"}}" > {0}/config.json
+echo "$ROOT" > {0}/songs.db
+fi"#,
+        folder.display()
+    );
+    let ran = |root: &str| {
+        let helper = Helper {
+            music_root: dir.join(root),
+            ..helper(&dir)
+        };
+        let (state, dir) = (state.clone(), &dir);
+        async move {
+            let _ = std::fs::remove_file(dir.join("args"));
+            std::fs::write(state.join(REQUEST), "42")?;
+            helper.run().await?;
+            assert_eq!(result_of(dir)["error"], serde_json::Value::Null);
+            let args = std::fs::read_to_string(dir.join("args"))?;
+            let verb = args.split(' ').nth(1).unwrap_or_default().to_owned();
+            Ok::<_, Failed>(verb)
+        }
+    };
+    fake_blissify(&dir, &keeps, "")?;
+    assert_eq!(ran("music").await?, "init");
+    assert_eq!(ran("music").await?, "update", "goes on from there");
+    assert_eq!(ran("moved").await?, "init", "another folder");
+    let base = std::fs::read_to_string(folder.join("songs.db"))?;
+    assert!(base.trim().ends_with("/moved"), "{base}");
+    assert_eq!(ran("moved").await?, "update");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failure_of_blissify_is_told_in_its_own_words() -> TestResult {
+    let dir = TempDir::new("listen-fail")?;
+    let _mpd = locked_mpd(&dir)?;
+    std::fs::create_dir_all(dir.join("state"))?;
+    fake_blissify(&dir, "echo 'no such database' >&2\nexit 3", "")?;
+    std::fs::write(dir.join("state").join(REQUEST), "42")?;
+    helper(&dir).run().await?;
+    let error = result_of(&dir)["error"].to_string();
+    assert!(error.contains("no such database"), "{error}");
+    assert!(!dir.join("state").join(RUNNING).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn after_a_failure_the_switch_asks_again_at_once() -> TestResult {
+    let rig = Rig::with("sound-again", songs(3, 1), Values::new()).await?;
+    let state = rig.dir.join("state");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let failed = serde_json::json!({ "at_ms": now.as_millis() as u64, "error": "no player" });
+    std::fs::write(state.join(STATUS), failed.to_string())?;
+    fake_blissify(&rig.dir, "exit 0", "")?;
+    tokio::time::sleep(SETTLED).await;
+    assert!(!state.join(REQUEST).exists(), "a failure waits");
+    let (_, status) = http_json(rig.web.addr, "GET", "/api/music-map", None).await?;
+    assert_eq!(status["sound"], "failed");
+    rig.settings.set(PLAYBACK_SOUND, "off")?;
+    eventually("forgotten", LONG, || !state.join(STATUS).exists()).await?;
+    assert!(!state.join(REQUEST).exists(), "off");
+    rig.settings.set(PLAYBACK_SOUND, "on")?;
+    eventually("a request", LONG, || state.join(REQUEST).exists()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn songs_that_sound_alike_follow_and_only_silence_asks_for_more() -> TestResult {
+    let mut all = songs(60, 1);
+    for s in &mut all {
+        s.genre = String::new();
+        s.date = String::new();
+    }
+    let sounds: Vec<(String, f32)> = (0..60)
+        .map(|n| {
+            let near = n == 0 || n == 41;
+            (path(n, 1), if near { 0.0 } else { 0.5 + n as f32 / 120.0 })
+        })
+        .collect();
+    let tag = "sound";
+    let dir = TempDir::new("sound-program")?;
+    let mut rig = Rig::with(tag, all, Values::new()).await?;
+    fake_blissify(&rig.dir, "exit 0", &listing(&dir.join("music"), &sounds))?;
+    let state = rig.dir.join("state");
+    eventually("a request", LONG, || state.join(REQUEST).exists()).await?;
+    rig.act(KeepAct::Off).await?;
+    rig.play(&path(0, 1)).await?;
+    let gone = || !state.join(REQUEST).exists();
+    eventually("no request while music plays", LONG, gone).await?;
+    tokio::time::sleep(SETTLED).await;
+    assert!(gone(), "asked again while music plays");
+    rig.tell(Command::Pause).await?;
+    eventually("a request again", LONG, || state.join(REQUEST).exists()).await?;
+    let own = Helper {
+        program: rig.dir.join("blissify"),
+        state_dir: state.clone(),
+        mpd: Endpoint::Unix(rig.dir.join("mpd.sock")),
+        password: None,
+        ..helper(&dir)
+    };
+    own.run().await?;
+    let status = http_json(rig.web.addr, "GET", "/api/music-map", None);
+    assert_eq!(status.await?.0, 200);
+    tokio::time::sleep(SETTLED).await;
+    assert!(gone(), "nothing more to hear");
+    let (_, status) = http_json(rig.web.addr, "GET", "/api/music-map", None).await?;
+    assert_eq!(
+        (&status["sound"], &status["songs_heard"]),
+        (&"done".into(), &60.into())
+    );
+    rig.act(KeepAct::On).await?;
+    rig.tell(Command::Play).await?;
+    let q = rig.queue_of(11).await?;
+    assert_eq!(q[1], path(41, 1));
+    let view = rig.suggested(10).await?;
+    assert_eq!(view.songs[0].why, "Sounds like Song 0-1");
     Ok(())
 }
 
