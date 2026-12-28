@@ -2188,8 +2188,8 @@ MUTATIONS = [
         "lib|tidy::suggest::tests::a_release_value_that_could_not_be_typed_is_not_offered",
         '"O\\nne"',
         "tidy/suggest.rs",
-        "        confident: exact && !out.refused,",
-        "        confident: exact,",
+        "        source: source.to_owned(),\n        label: r.label.clone(),\n        release: Some(r.info.clone()),\n        confident: exact && !out.refused,",
+        "        source: source.to_owned(),\n        label: r.label.clone(),\n        release: Some(r.info.clone()),\n        confident: exact,",
     ),
     (
         "titles taken apart although a value was refused",
@@ -2692,8 +2692,8 @@ MUTATIONS = [
         "lib|tidy::tests::a_confident_match_says_what_it_adds_and_replaces",
         "the tags changed since",
         "tidy/mod.rs",
-        "                .filter(|f| f.state == Lookup::Confident && f.tags == tags_of(g))\n                .and_then(|f| f.sure.clone()),",
-        "                .and_then(|f| f.sure.clone()),",
+        "                .filter(|f| f.state == Lookup::Confident && f.tags == tags_of(g))\n                .and_then(|f| f.sure.clone())\n",
+        "                .and_then(|f| f.sure.clone())\n",
     ),
     (
         "a state file set aside because it could not be read",
