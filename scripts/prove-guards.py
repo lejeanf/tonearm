@@ -1744,6 +1744,14 @@ MUTATIONS = [
         "let here = known.mpd_base_path.is_some();",
     ),
     (
+        "Keep playing: a failure to listen outlives the switch",
+        "keep_playing|after_a_failure_the_switch",
+        "forgotten",
+        "map/mod.rs",
+        "if last.error.is_some() && !self.wants_sound() {",
+        "if false {",
+    ),
+    (
         "Keep playing: listening is asked for while music plays",
         "keep_playing|songs_that_sound_alike",
         "no request while music plays",

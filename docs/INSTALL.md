@@ -145,7 +145,7 @@ How Settings changes root-owned files:
 | A folder on a network share is empty after a restart | The share mounted after Tonearm started: add it to `/etc/fstab` with `_netdev`. |
 | Settings cannot save the folder or output | The root helper is missing: `sudo tonearm-install --upgrade`, then check `systemctl status tonearm-host.path`. |
 | **Follow the sound** says the helper did not start | Its unit is missing: `sudo tonearm-install --upgrade`, then check `systemctl status tonearm-listen.path`. |
-| **Follow the sound** says it stopped | `journalctl -u tonearm-listen` has the reason, and `/var/lib/tonearm/blissify/last-run.log` what blissify said. It tries again after a day. |
+| **Follow the sound** says it stopped | `journalctl -u tonearm-listen` has the reason, and `/var/lib/tonearm/blissify/last-run.log` what blissify said. It tries again after a day, or at once when you switch it off and on. |
 | No sound | Check the device in **Settings > Playback**; `journalctl -u mpd` names a card another program holds. |
 
 Logs: `journalctl -u tonearm -f`.

@@ -23,7 +23,8 @@ use tonearm_proto::automation::{Action, Rule, Trigger};
 use tonearm_proto::keep_playing::Quiet;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::setting::{
-    PLAYBACK_ARTIST_LINKS, PLAYBACK_KEEP_PLAYING, PLAYBACK_KEEP_PLAYING_MODE, ROOM_CUEMIX_URL,
+    PLAYBACK_ARTIST_LINKS, PLAYBACK_KEEP_PLAYING, PLAYBACK_KEEP_PLAYING_MODE, PLAYBACK_SOUND,
+    ROOM_CUEMIX_URL,
 };
 use tonearm_proto::{ClientMsg, Command, KeepAct, KeepPlaying, Rating, ServerMsg, Single};
 
@@ -1974,6 +1975,26 @@ async fn a_failure_of_blissify_is_told_in_its_own_words() -> TestResult {
     let error = result_of(&dir)["error"].to_string();
     assert!(error.contains("no such database"), "{error}");
     assert!(!dir.join("state").join(RUNNING).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn after_a_failure_the_switch_asks_again_at_once() -> TestResult {
+    let rig = Rig::with("sound-again", songs(3, 1), Values::new()).await?;
+    let state = rig.dir.join("state");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let failed = serde_json::json!({ "at_ms": now.as_millis() as u64, "error": "no player" });
+    std::fs::write(state.join(STATUS), failed.to_string())?;
+    fake_blissify(&rig.dir, "exit 0", "")?;
+    tokio::time::sleep(SETTLED).await;
+    assert!(!state.join(REQUEST).exists(), "a failure waits");
+    let (_, status) = http_json(rig.web.addr, "GET", "/api/music-map", None).await?;
+    assert_eq!(status["sound"], "failed");
+    rig.settings.set(PLAYBACK_SOUND, "off")?;
+    eventually("forgotten", LONG, || !state.join(STATUS).exists()).await?;
+    assert!(!state.join(REQUEST).exists(), "off");
+    rig.settings.set(PLAYBACK_SOUND, "on")?;
+    eventually("a request", LONG, || state.join(REQUEST).exists()).await?;
     Ok(())
 }
 

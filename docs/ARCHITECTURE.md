@@ -1642,7 +1642,8 @@ the server has:
   update.
 - `tonearm-listen.path` starts `tonearm-listen.service`, which runs `tonearm listen` as the user
   `tonearm`. It renames the request to `listen-running` and runs blissify (`init` the first time,
-  `update` after that) on one core at the lowest priority, with a memory limit of its own.
+  `update` after that) with `--number-cores 1` at the lowest priority, with a memory limit of its
+  own. It can still take more than one core for a while.
 - blissify never logs in to an MPD behind a Unix socket, and the installer's MPD asks for a password. So
   the helper opens a socket of its own, `blissify/mpd` (`door.rs`), logs in for each connection and
   passes the rest through. blissify is given that socket and never sees the password.
@@ -1651,7 +1652,8 @@ the server has:
 - When music plays, the server deletes `listen-running` and blissify is stopped. The songs already
   done are kept, and the next quiet time goes on from there.
 - Every 10 minutes and at the end the numbers are copied to `song-sounds.json`, which the server
-  reads. `listen-status.json` says how it ended. After a failure the server waits a day.
+  reads. `listen-status.json` says how it ended. After a failure the server waits a day;
+  switching the setting off forgets the failure, so on again asks at once.
 - The helper touches `listen-running` while it works; one that is 3 minutes old is dropped.
 
 Distances are judged against the library itself: 4,000 random pairs are measured, a song as close as

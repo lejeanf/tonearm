@@ -222,6 +222,9 @@ impl Map {
         if aged(&running).is_some_and(|age| age >= listen::DEAD_AFTER) {
             let _ = std::fs::remove_file(&running);
         }
+        if last.error.is_some() && !self.wants_sound() {
+            let _ = std::fs::remove_file(dir.join(listen::STATUS));
+        }
         let program = &self.inner.cfg.blissify;
         let there = program.as_ref().is_some_and(|p| p.is_file());
         let failed = last.error.filter(|_| last.at_ms + RETRY_MS > now_ms());
