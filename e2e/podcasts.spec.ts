@@ -16,6 +16,14 @@ test.afterAll(async () => {
 
 const menu = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^(Any )?${name}(:|$)`, "i") });
 
+async function withKey(page: Page) {
+  const saved = await page.request.post(`${target.url}/api/podcasts/keys`, {
+    data: { key: "test-key", secret: "test-secret" },
+    headers: { origin: target.url },
+  });
+  expect(saved.status()).toBe(200);
+}
+
 async function choose(page: Page, name: string, value: string) {
   await menu(page, name).click();
   const sheet = page.getByRole("dialog", { name });
@@ -214,6 +222,7 @@ test.describe("podcasts", () => {
 
   test("the discover menus say what was chosen, also after the answer, a show and another view", async ({ page }) => {
     test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await withKey(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoReady(page, `${target.url}/#/podcasts`);
     await page.getByRole("button", { name: "Discover", exact: true }).click();
@@ -245,6 +254,7 @@ test.describe("podcasts", () => {
 
   test("discover searches by keywords within the chosen category and language", async ({ page }) => {
     test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await withKey(page);
     await gotoReady(page, `${target.url}/#/podcasts`);
     await page.getByRole("button", { name: "Discover", exact: true }).click();
     await page.getByRole("searchbox").fill("o");
@@ -264,6 +274,7 @@ test.describe("podcasts", () => {
 
   test("a show opens and plays without a subscription, and offers one", async ({ page }) => {
     test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await withKey(page);
     let subscribed = false;
     const played: unknown[] = [];
     await page.route("**/api/podcasts/episodes?*", (route) =>
@@ -298,6 +309,7 @@ test.describe("podcasts", () => {
 
   test("the search bar keeps its distance from the switch above it", async ({ page }) => {
     test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+    await withKey(page);
     await gotoReady(page, `${target.url}/#/podcasts`);
     for (const view of ["Shows", "Discover"]) {
       await page.getByRole("button", { name: view, exact: true }).click();
