@@ -8,6 +8,20 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tags & names can fix many albums it only listed before.** An album that lacks only its album artist
+  is ready to fix when its tracks and its folder name the same artist: **Fix N albums** writes them all.
+- **More artists get their MusicBrainz id.** When MusicBrainz knows the album in another edition, the
+  artist's id can still be written in one go. Albums whose files lack only that id are now looked up too.
+  After the update, open **Music > Artists > Tags & names** and tap **Look up**: albums without a certain
+  match are asked about once more.
+- **Albums split into one folder per song can be put right.** When the title and album tags were swapped,
+  the lookup now finds the real album and artist, and replaces the wrong ones after you confirm.
+- **Artists such as "!!!" are looked up by name.** Their albums and covers got suggestions from other artists.
+- **A release that would change nothing is no longer offered,** so **Write** is not greyed out by the first
+  choice.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added

@@ -17,9 +17,9 @@ async function open(page: Page) {
 
 test("an album with missing tags is listed and unfolds in place", async ({ page }) => {
   await open(page);
-  const row = page.getByRole("list", { name: "Needs you" }).getByRole("listitem").filter({ hasText: "Night Trains" });
-  await expect(row).toContainText("album artist, genre");
-  await expect(row.getByRole("button", { name: "Review: Night Trains" })).toBeVisible();
+  const row = page.getByRole("list", { name: "Ready to fix" }).getByRole("listitem").filter({ hasText: "Night Trains" });
+  await expect(row).toContainText("adds album artist");
+  await expect(row.getByRole("button", { name: /^(Fix|Preview): Night Trains$/ })).toBeVisible();
   await expectNoSeriousAxe(page);
   await row.getByRole("button", { name: /^Night Trains/ }).click();
   await expect(row.getByText(/^Sample Quartet\/Night Trains · \d+ changes?/)).toBeVisible();

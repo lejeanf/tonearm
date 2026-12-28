@@ -1035,8 +1035,12 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   MusicBrainz id; mixed album artist or year; placeholder names ("Unknown Album", "Track 01");
   an artist spelled several ways (same name without case, accents, punctuation, "The" and
   "&"/"and"; the most used spelling counts as right).
+  A MusicBrainz id counts as missing too when the library would not see the artist's: with an
+  album artist tag only `MUSICBRAINZ_ALBUMARTISTID` counts, else either artist id does.
 - **Suggestions,** only on request: by the tagged MusicBrainz release id; else a release search
-  by name and track count, reading the best three. Without that, values are read from the file
+  by name and track count, reading the best three. An artist made of marks only (`!!!`, `+/-`)
+  is part of the search; question marks and dashes stand for nobody. A release that would change
+  nothing is not offered. Without that, values are read from the file
   and folder names. A candidate fills what is missing or inconsistent and leaves good values
   alone. It is **confident** only when every file matches a track whose length is within 3 s
   (a search match also needs the same track count), and no other confident release would give
@@ -1047,6 +1051,22 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   to the summary the album list shows (`Sure`), and are unpacked for the one album that is
   opened or fixed. The file is written by streaming on a blocking thread and read by
   streaming, so neither holds its text.
+  A lookup saved under older rules (`RULES` in `tidy/mod.rs`) is forgotten when the server
+  starts unless it was certain; raise it when a change finds more than before.
+- **The artist alone** (`suggest::from_same_album`) is certain when a release found has the
+  album's artist and title but not its lengths or tracks (another edition): only a missing album
+  artist and the MusicBrainz artist id are written. Releases of two artists with one name, and an
+  album named after its artist, are not certain.
+- **A missing album artist** (`suggest::from_track_artist`) is certain without a lookup when all
+  tracks have one artist and the folder above, or `Artist - ` in the album's folder, names it. The
+  tracks' MusicBrainz artist id is written with it, because the library reads the album artist's
+  id once there is an album artist. A certain MusicBrainz match comes first.
+- **Title and album swapped** (`analyze::mark_swapped`): three or more folders of one track beside
+  each other, each with the same title, another album and another track number, are one album whose
+  two tags were exchanged. The recording is searched by the album tag on a release named as the
+  title tag. It is certain when the release has that title at that number and the length is within
+  3 s; title, artist, album artist, album and ids are then replaced. The album artist is never
+  taken from such a folder.
 - **Titles that repeat the number and artist** (`parse::embedded`) are an issue of their own.
   When every track of an album has one, the artist is one its tags or folders know and the
   numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
