@@ -31,6 +31,7 @@ tar -C "${repo}" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
 	config.example.toml deploy/linux-setup.sh deploy/lib/common.sh deploy/minisign.pub \
 	deploy/tonearm.service deploy/tonearm-update.service deploy/tonearm-update.path \
 	deploy/tonearm-host.service deploy/tonearm-host.path \
+	deploy/tonearm-listen.service deploy/tonearm-listen.path \
 	deploy/tonearm-mixer.socket "deploy/tonearm-mixer@.service" | gzip -n >"${out}/${bundle}"
 (cd "${out}" && sha256sum "${name}" install.sh "${bundle}" >SHA256SUMS)
 echo "packaged ${out}/${name}"

@@ -1,3 +1,5 @@
+use tonearm_proto::library::fold;
+
 use super::model::{DbSong, is_own};
 use crate::mpd::Conn;
 use crate::mpd::MpdError;
@@ -63,6 +65,18 @@ fn first(slot: &mut String, v: &str) {
     }
 }
 
+fn one_more(list: &mut String, v: &str) {
+    let v = v.trim();
+    let known = |g: &str| fold(g.trim()) == fold(v);
+    if v.is_empty() || list.split(';').any(known) {
+        return;
+    }
+    if !list.is_empty() {
+        list.push_str("; ");
+    }
+    list.push_str(v);
+}
+
 pub fn parse_db_songs(r: &Response) -> Vec<DbSong> {
     let mut out: Vec<DbSong> = Vec::new();
     let mut in_song = false;
@@ -120,7 +134,10 @@ pub fn parse_db_songs(r: &Response) -> Vec<DbSong> {
             }
             "format" => first(&mut s.format, v),
             "musicbrainz_albumid" => first(&mut s.mb_album, v),
-            "genre" => first(&mut s.genre, v),
+            "genre" => {
+                first(&mut s.genre, v);
+                one_more(&mut s.genres, v);
+            }
             "musicbrainz_trackid" => first(&mut s.mb_track, v),
             "musicbrainz_albumartistid" => first(&mut s.mb_album_artist, v),
             "musicbrainz_artistid" => first(&mut s.mb_artist, v),
@@ -192,6 +209,10 @@ mod tests {
             ("AlbumArtist", "Band"),
             ("Title", "Song"),
             ("Album", "Record"),
+            ("Genre", "Krautrock"),
+            ("Genre", "Electronic"),
+            ("Genre", " krautrock "),
+            ("Genre", ""),
             ("Track", "3/12"),
             ("Disc", "2/2"),
             ("Date", "2001-05-01"),
@@ -214,6 +235,8 @@ mod tests {
         assert_eq!(s.uri, "A/B/01.flac");
         assert_eq!(s.artist, "First");
         assert_eq!(s.album_artist, "Band");
+        assert_eq!(s.genre, "Krautrock");
+        assert_eq!(s.genres, "Krautrock; Electronic", "each one once");
         assert_eq!((s.track, s.disc), (3, 2));
         assert_eq!(s.year, Some(1999), "the original year wins");
         assert_eq!(s.duration_ms, 199_876);

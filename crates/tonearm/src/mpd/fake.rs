@@ -27,6 +27,7 @@ pub struct FakeSong {
     pub date: String,
     pub genre: String,
     pub mb_album: String,
+    pub mb_artist: String,
     pub art: Option<FakeArt>,
 }
 
@@ -72,6 +73,11 @@ impl FakeSong {
         self
     }
 
+    pub fn mb_artist(mut self, id: &str) -> Self {
+        id.clone_into(&mut self.mb_artist);
+        self
+    }
+
     pub fn art(mut self, side: u32, embedded: bool) -> Self {
         self.art = Some(FakeArt { side, embedded });
         self
@@ -89,12 +95,15 @@ impl FakeSong {
             ("Title", &self.title),
             ("Album", &self.album),
             ("Date", &self.date),
-            ("Genre", &self.genre),
             ("MUSICBRAINZ_ALBUMID", &self.mb_album),
+            ("MUSICBRAINZ_ARTISTID", &self.mb_artist),
         ] {
             if !value.is_empty() {
                 let _ = writeln!(out, "{tag}: {value}");
             }
+        }
+        for genre in self.genre.lines() {
+            let _ = writeln!(out, "Genre: {genre}");
         }
         if self.track > 0 {
             let _ = writeln!(out, "Track: {}", self.track);

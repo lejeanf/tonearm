@@ -16,6 +16,7 @@ mod keep_playing;
 pub mod library_list;
 pub mod lidarr;
 pub mod music;
+mod music_map;
 pub mod player;
 pub mod playlists;
 pub mod podcast_keys;

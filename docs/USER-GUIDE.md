@@ -721,9 +721,26 @@ goes with it, never something you dislike. Choose how under its switch, or in Se
 - **Radio mix**: song by song, from artist to artist, in your genre and moods close to it. The
   energy builds, peaks and rests over about twelve songs, like a radio show. The mood is an
   estimate from the genre tag and words such as "acoustic" or "remix" in the title, so good genre
-  tags make a better mix.
+  tags make a better mix. A song may have several genres; all of them count.
 - **Albums**: a whole album in order, then another one of a similar genre, mood or time. The same
   artist comes back only after three others, when the library is large enough. Singles are left out.
+
+Tonearm remembers what you play and skip. A suggestion you skip early comes less often for the next
+weeks; a skip near the end, or several quick ones in a row, change nothing. This stays on your server.
+
+Two more things can guide the choice, both under **Radio mix** in Settings > Playback:
+
+- **Follow artist links** (off until you switch it on): Tonearm looks up your artists on MusicBrainz
+  and ListenBrainz, one every few seconds, and then plays bands that share a member, side projects
+  and similar artists together. The reason says so: "Shares a member with Neu!". Only MusicBrainz ids
+  are sent, so artists without one in their files are left out.
+- **Follow the sound**: songs that sound alike follow each other ("Sounds like Hallogallo"), and the
+  energy of the mix is measured instead of guessed. This needs
+  [blissify](https://github.com/Polochon-street/blissify-rs), a free program you
+  [add yourself](INSTALL.md#songs-that-sound-alike). It listens to your songs once, only while nothing
+  plays, and stops as soon as you play something.
+
+The page shows how far each one is. The mix works without them and gets better as they advance.
 
 Changing the mode replaces the songs to come. A podcast is followed by newer episodes of
 the same show, in order, and then the player stops: the ones you downloaded, or up to five more when
@@ -739,7 +756,8 @@ seconds.
 Nothing is added while repeat is on, after a radio station, to a queue an automation started,
 while the monitors and headphones are off, or when nobody has used Tonearm for 3 hours. The
 line under the heading says which one applies. With shuffle on, songs are added once your whole
-queue has been played. The songs come from your library alone and nothing is sent anywhere.
+queue has been played. The songs come from your library alone, and what you play is never sent
+anywhere.
 
 ![The player](images/player.png)
 
@@ -848,7 +866,8 @@ and About. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
   **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums**,
-  **Keep playing** (on by default, see [Queue and player](#queue-and-player)) and
+  **Keep playing** (on by default, see [Queue and player](#queue-and-player)), **Follow artist
+  links** and **Follow the sound** for its radio mix, and
   **Show headphones** (with cuemix-web or a second sound card). The server keeps your choices
   and puts them back on MPD after a restart of either one. With **Gapless albums** on (the default) there is no fade between
   two tracks of the same album played in order, so a live record or a continuous mix runs on

@@ -118,6 +118,7 @@ fn Playback() -> impl IntoView {
             <Choice label="Keep playing with" options=super::keep_playing::MODES value=mode/>
             <HeadphonesSwitch/>
         </Group>
+        <super::music_map::MusicMap/>
         <super::host::AudioOutput/>
     }
 }

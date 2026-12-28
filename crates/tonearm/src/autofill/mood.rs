@@ -23,6 +23,12 @@ enum Family {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Feel {
+    pub energy: f64,
+    pub light: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mood {
     pub energy: f64,
     light: f64,
@@ -180,6 +186,13 @@ fn has(text: &str, phrase: &str) -> bool {
 }
 
 impl Mood {
+    pub fn feel(self) -> Feel {
+        Feel {
+            energy: self.energy,
+            light: Some(self.light),
+        }
+    }
+
     pub fn of_genre(name: &str) -> Option<Self> {
         let text = words(name);
         let found: Vec<_> = GENRES.iter().filter(|g| has(&text, g.0)).collect();
@@ -230,9 +243,10 @@ pub fn wanted(usual: f64, played: usize) -> f64 {
     (usual + ARC[played % ARC.len()]).clamp(0.1, 0.95)
 }
 
-pub fn fit(song: Option<Mood>, before: Option<Mood>, wanted: f64) -> f64 {
+pub fn fit(song: Option<Feel>, before: Option<Feel>, wanted: f64) -> f64 {
     let Some(song) = song else { return UNKNOWN };
-    let turn = before.map_or(1.0, |b| bell(song.light - b.light, TURN));
+    let lights = song.light.zip(before.and_then(|b| b.light));
+    let turn = lights.map_or(1.0, |(a, b)| bell(a - b, TURN));
     bell(song.energy - wanted, STEP) * turn
 }
 

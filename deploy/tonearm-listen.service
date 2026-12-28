@@ -1,0 +1,44 @@
+[Unit]
+Description=Tonearm: listen to new songs with blissify while nothing plays
+Documentation=https://github.com/lejeanf/tonearm/blob/main/docs/INSTALL.md
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=tonearm
+Group=tonearm
+ExecStart=/usr/local/bin/tonearm listen --config /etc/tonearm/config.toml
+TimeoutStartSec=infinity
+ExecStopPost=-/bin/rm -f /var/lib/tonearm/listen-request /var/lib/tonearm/listen-running
+
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+MemoryMax=1G
+MemorySwapMax=0
+OOMPolicy=continue
+TasksMax=64
+
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tonearm
+ProtectHome=read-only
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
