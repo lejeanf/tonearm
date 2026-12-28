@@ -8,6 +8,13 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **blissify can read your songs after an update.** On a server set up before 1.3.0, **Songs listened
+  to** in Settings > Playback stopped with "you don't have permission for "search"". After this
+  update, run `sudo tonearm-install --upgrade` once, then switch **Follow the sound** off and on to
+  try again at once.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added
