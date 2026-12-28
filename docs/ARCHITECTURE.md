@@ -2892,8 +2892,8 @@ earlier, it shows *Loading…* and appears when the chunk does.
   merges small shared chunks greedily while one more request seems dearer than the bytes it
   saves; its default (16 KiB) made a tab load code only other tabs use whenever a change tipped
   a merge (Radios went from 285.5 to 299.5 KB with a Duplicates change). The script passes
-  `--request-cost 7168`: about 13 chunks instead of 7, and every tab's first load lower
-  (Radios 277.7, Music 302.0, Settings 232.8, Player 279.1 KB). Every file of one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
+  `--request-cost 5120`, which leaves every first load at least 3 KB under its limit (Radios
+  281.6, Music 294.1, Settings 236.3, Player 289.6, Podcasts 299.2 KB; at 7168 Music went over). Every file of one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller. A `RUSTFLAGS` variable replaces that list and breaks
   the build.
