@@ -7,8 +7,6 @@ use super::parse::{embedded, unscrambled};
 use crate::library::model::{DbSong, album_dir, fnv, song_dir};
 use crate::library::names::without_contact;
 
-const SWAPPED: usize = 3;
-
 #[derive(Debug, Clone)]
 pub struct Group {
     pub id: String,
@@ -271,21 +269,31 @@ pub fn analyze(songs: Vec<DbSong>) -> (Vec<Group>, Vec<SpellingGroup>) {
 }
 
 fn mark_swapped(groups: &mut [Group]) {
+    let above = |g: &Group| g.dir.rsplit_once('/').map_or("", |d| d.0).to_owned();
     let mut alike: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut beside: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
+    let mut dated: BTreeMap<(String, u16), BTreeSet<&str>> = BTreeMap::new();
     for (i, g) in groups.iter().enumerate() {
-        let [s] = g.songs.as_slice() else {
-            continue;
-        };
-        if s.track == 0 || [&s.title, &s.album].iter().any(|v| v.trim().is_empty()) {
-            continue;
+        let album = fold(g.album.trim());
+        if let Some(year) = g.year {
+            dated
+                .entry((album.clone(), year))
+                .or_default()
+                .insert(&g.id);
         }
-        let above = g.dir.rsplit_once('/').map_or("", |d| d.0).to_owned();
-        alike
-            .entry((above, fold(s.title.trim())))
-            .or_default()
-            .push(i);
+        beside.entry((above(g), album)).or_default().insert(&g.id);
+        if let [s] = g.songs.as_slice()
+            && s.track > 0
+            && [&s.title, &s.album].iter().all(|v| !v.trim().is_empty())
+        {
+            alike
+                .entry((above(g), fold(s.title.trim())))
+                .or_default()
+                .push(i);
+        }
     }
-    for members in alike.into_values() {
+    let mut swapped = Vec::new();
+    for ((dir, title), members) in alike {
         let numbers: BTreeSet<_> = members
             .iter()
             .map(|i| (groups[*i].songs[0].disc.max(1), groups[*i].songs[0].track))
@@ -294,14 +302,22 @@ fn mark_swapped(groups: &mut [Group]) {
             .iter()
             .map(|i| fold(groups[*i].album.trim()))
             .collect();
-        if members.len() >= SWAPPED
-            && numbers.len() == members.len()
-            && albums.len() == members.len()
-        {
-            for i in members {
-                groups[i].swapped = true;
+        let repeated = numbers.len() > 1 && albums.len() > 1;
+        for i in members {
+            let g = &groups[i];
+            let other = |ids: Option<&BTreeSet<&str>>| {
+                ids.is_some_and(|ids| ids.iter().any(|id| *id != g.id))
+            };
+            let put_right = other(beside.get(&(dir.clone(), title.clone())))
+                || g.year
+                    .is_some_and(|y| other(dated.get(&(title.clone(), y))));
+            if repeated || put_right {
+                swapped.push(i);
             }
         }
+    }
+    for i in swapped {
+        groups[i].swapped = true;
     }
 }
 

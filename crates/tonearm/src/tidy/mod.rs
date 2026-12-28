@@ -61,6 +61,7 @@ struct Found {
     tags: u32,
     state: Lookup,
     sure: Option<Sure>,
+    swapped: bool,
     packed: Vec<u8>,
     note: Option<String>,
 }
@@ -86,6 +87,7 @@ impl Found {
             tags,
             state,
             sure,
+            swapped: candidates.iter().any(|c| c.source == suggest::BY_SWAP),
             packed: Self::pack(&candidates),
             note,
         }
@@ -360,6 +362,13 @@ impl Tidy {
         Self::summed(f.tags, changes)
     }
 
+    fn track_artist(g: &Group, found: Option<&Found>) -> Option<FixCandidate> {
+        if found.is_some_and(|f| f.swapped && f.tags == tags_of(g)) {
+            return None;
+        }
+        suggest::from_track_artist(g)
+    }
+
     fn sure(g: &Group, found: Option<&Found>) -> Option<Sure> {
         if let Some(c) = suggest::from_titles(g) {
             return Self::summed(tags_of(g), c.changes).map(|s| s.0);
@@ -370,7 +379,7 @@ impl Tidy {
                 .filter(|f| f.state == Lookup::Confident && f.tags == tags_of(g))
                 .and_then(|f| f.sure.clone())
                 .or_else(|| {
-                    let c = suggest::from_track_artist(g)?;
+                    let c = Self::track_artist(g, found)?;
                     Self::summed(tags_of(g), c.changes).map(|s| s.0)
                 }),
         }
@@ -383,7 +392,7 @@ impl Tidy {
         match suggest::from_garbled(g) {
             Some(c) if c.confident => Self::summed(tags_of(g), c.changes),
             _ => found.and_then(|f| Self::sure_of(g, f)).or_else(|| {
-                let c = suggest::from_track_artist(g)?;
+                let c = Self::track_artist(g, found)?;
                 Self::summed(tags_of(g), c.changes)
             }),
         }
@@ -490,7 +499,7 @@ impl Tidy {
         let found = self.lookup_of(g);
         let mut candidates = found.as_ref().map(Found::candidates).unwrap_or_default();
         if !candidates.first().is_some_and(|c| c.confident) {
-            candidates.splice(0..0, suggest::from_track_artist(g));
+            candidates.splice(0..0, Self::track_artist(g, found.as_ref()));
         }
         candidates.extend(suggest::from_garbled(g));
         candidates.extend(suggest::from_contact(g));
@@ -926,5 +935,36 @@ mod tests {
         s.mb_album_artist = "another".into();
         let g = analyze(vec![s]).0.remove(0);
         assert_ne!(tags_of(&g), before, "a written artist id is a new state");
+    }
+
+    #[test]
+    fn an_album_known_as_swapped_never_takes_the_artist_of_its_tracks() {
+        let mut s = song(
+            "!!!/2008 - Tin Roof/1.flac",
+            "!!!",
+            "Tin Roof",
+            3,
+            "Paper Boats",
+        );
+        s.album_artist.clear();
+        let g = analyze(vec![s]).0.remove(0);
+        assert!(
+            Tidy::sure(&g, None).is_some(),
+            "alone, nothing tells it apart"
+        );
+        let swapped = Found::new(
+            tags_of(&g),
+            Lookup::Choose,
+            vec![FixCandidate {
+                source: suggest::BY_SWAP.to_owned(),
+                label: String::new(),
+                release: None,
+                confident: false,
+                changes: Vec::new(),
+            }],
+            None,
+        );
+        assert_eq!(Tidy::sure(&g, Some(&swapped)), None, "kept from the list");
+        assert!(Tidy::certain(&g, Some(&swapped)).is_none(), "and the fix");
     }
 }

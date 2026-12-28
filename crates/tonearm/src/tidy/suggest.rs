@@ -24,6 +24,7 @@ const BY_CONTACT: &str = "The folder and file names, without the contact info";
 const MAX_JSON: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const DETAILS: usize = 3;
+const ALL: u8 = 100;
 const SAME_MS: u32 = 3_000;
 
 #[derive(Debug, Clone, Default)]
@@ -42,6 +43,7 @@ pub struct MbRelease {
     pub title: String,
     pub artist: String,
     pub artist_id: String,
+    pub artists: usize,
     pub year: Option<u16>,
     pub genre: String,
     pub discs: u16,
@@ -147,6 +149,7 @@ pub fn parse_release(v: &Value) -> Option<MbRelease> {
         id: id.to_owned(),
         title: text(v, "title").to_owned(),
         artist: credit(v),
+        artists: list(v, "artist-credit").len(),
         artist_id: list(v, "artist-credit")
             .first()
             .and_then(|c| c.get("artist"))
@@ -369,6 +372,31 @@ fn artist_of(g: &Group) -> Option<&str> {
     (one && !bad(artist)).then_some(artist)
 }
 
+#[derive(Debug, Default)]
+struct Hits {
+    all: Vec<MbRelease>,
+    whole: bool,
+}
+
+fn hits(found: &Value) -> Hits {
+    let releases = list(found, "releases");
+    Hits {
+        all: releases
+            .iter()
+            .filter(|r| number(r, "score") >= 80)
+            .filter_map(parse_release)
+            .collect(),
+        whole: found
+            .get("count")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n <= releases.len() as u64),
+    }
+}
+
+fn same_id(have: &str, id: &str) -> bool {
+    have.is_empty() || have.eq_ignore_ascii_case(id)
+}
+
 pub fn from_same_album(g: &Group, releases: &[MbRelease]) -> Option<FixCandidate> {
     let artist = artist_of(g).filter(|a| !g.swapped && !same_words(a, &g.album))?;
     let album = search_title(artist, &g.album);
@@ -376,7 +404,16 @@ pub fn from_same_album(g: &Group, releases: &[MbRelease]) -> Option<FixCandidate
         .iter()
         .filter(|r| same_words(&r.artist, artist))
         .filter(|r| same_words(&r.title, &album) || same_words(&r.title, &g.album));
-    let first = named.next().filter(|r| valid_mbid(&r.artist_id))?;
+    let first = named
+        .next()
+        .filter(|r| valid_mbid(&r.artist_id) && r.artists <= 1)?;
+    let told_apart = |s: &DbSong| {
+        same_id(&s.mb_album_artist, &first.artist_id)
+            && (!same_words(&s.artist, artist) || same_id(&s.mb_artist, &first.artist_id))
+    };
+    if !g.songs.iter().all(told_apart) {
+        return None;
+    }
     if bad(&album) || named.any(|r| r.artist_id != first.artist_id) {
         return None;
     }
@@ -406,6 +443,16 @@ pub fn from_track_artist(g: &Group) -> Option<FixCandidate> {
         || !g.album_artist.trim().is_empty()
         || g.songs.iter().any(|s| s.artist != artist)
     {
+        return None;
+    }
+    let ids: BTreeSet<String> = g
+        .songs
+        .iter()
+        .flat_map(|s| [&s.mb_artist, &s.mb_album_artist])
+        .filter(|id| !id.is_empty())
+        .map(|id| id.to_ascii_lowercase())
+        .collect();
+    if ids.len() > 1 {
         return None;
     }
     let mut folders = g.dir.rsplit('/');
@@ -468,7 +515,7 @@ async fn release(http: &Fetcher, base: &str, id: &str) -> Result<Option<MbReleas
     Ok(parse_release(&json(http, &url).await?))
 }
 
-async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, String> {
+fn query(g: &Group) -> Option<String> {
     let (folder_artist, folder_album, _) = folder_names(g);
     let named = |tag: &str, folder: String| match without_contact(tag) {
         Some(left) if left.is_empty() => folder,
@@ -480,18 +527,29 @@ async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, St
         &named(&g.album, folder_album),
     );
     if bad(&album) {
-        return Ok(Vec::new());
+        return None;
     }
     let mut query = format!("release:\"{}\"", lucene_escape(&album));
     if !bad(&artist) && fold(&artist) != "various artists" {
         query.push_str(&format!(" AND artist:\"{}\"", lucene_escape(&artist)));
     }
+    Some(query)
+}
+
+async fn releases(http: &Fetcher, base: &str, q: &str, limit: u8) -> Result<Value, String> {
+    let url = format!(
+        "{base}/ws/2/release/?query={}&fmt=json&limit={limit}",
+        encode(q)
+    );
+    json(http, &url).await
+}
+
+async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, String> {
+    let Some(query) = query(g) else {
+        return Ok(Vec::new());
+    };
     for q in [format!("{query} AND tracks:{}", g.songs.len()), query] {
-        let url = format!(
-            "{base}/ws/2/release/?query={}&fmt=json&limit=10",
-            encode(&q)
-        );
-        let found = json(http, &url).await?;
+        let found = releases(http, base, &q, 10).await?;
         let ids: Vec<String> = list(&found, "releases")
             .iter()
             .filter(|r| number(r, "score") >= 80 && valid_mbid(text(r, "id")))
@@ -560,17 +618,23 @@ pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCand
             return Ok(out);
         }
     }
-    let mut releases = Vec::new();
+    let mut read = Vec::new();
     for id in search(http, base, g).await? {
-        releases.extend(release(http, base, &id).await?);
+        read.extend(release(http, base, &id).await?);
     }
-    let mut out: Vec<FixCandidate> = releases
-        .iter()
-        .map(|r| candidate(g, r, BY_SEARCH))
-        .collect();
+    let mut out: Vec<FixCandidate> = read.iter().map(|r| candidate(g, r, BY_SEARCH)).collect();
     settle(&mut out);
     out.retain(|c| !c.changes.is_empty());
-    with_artist(g, &releases, &mut out);
+    if !out.first().is_some_and(|c| c.confident)
+        && from_same_album(g, &read).is_some()
+        && let Some(q) = query(g)
+    {
+        let mut everyone = hits(&releases(http, base, &q, ALL).await?);
+        if everyone.whole {
+            read.append(&mut everyone.all);
+            with_artist(g, &read, &mut out);
+        }
+    }
     Ok(out)
 }
 
@@ -1209,7 +1273,9 @@ mod tests {
     fn tags_are_taken_for_swapped_only_when_a_folder_repeats_the_title() {
         assert!(analyze(swapped_folder()).0.iter().all(|g| g.swapped));
         let two = analyze(swapped_folder().split_off(1)).0;
-        assert!(two.iter().all(|g| !g.swapped), "two may be a coincidence");
+        assert!(two.iter().all(|g| g.swapped), "two are not taken for right");
+        let one = analyze(swapped_folder().split_off(2)).0;
+        assert!(one.iter().all(|g| !g.swapped), "nothing repeats");
         let mut same = swapped_folder();
         same.iter_mut().for_each(|s| s.track = 1);
         assert!(analyze(same).0.iter().all(|g| !g.swapped));
@@ -1299,5 +1365,106 @@ mod tests {
         s.mb_artist = ID.into();
         let g = only(vec![s]);
         assert!(g.issues.contains(&Issue::MbId), "the library ignores it");
+    }
+
+    #[test]
+    fn what_is_left_of_a_swapped_album_keeps_its_guard() {
+        for (moved, dir) in [(1, "!!!"), (2, "!!!"), (2, "Real Singer")] {
+            let mut songs = swapped_folder();
+            for s in &mut songs[..moved] {
+                std::mem::swap(&mut s.title, &mut s.album);
+                s.artist = "Real Singer".into();
+                s.album_artist = "Real Singer".into();
+                s.uri = s.uri.replacen("!!!", dir, 1);
+            }
+            for g in analyze(songs).0.iter().filter(|g| g.artist == "!!!") {
+                assert!(g.swapped, "{moved} put right in {dir}: {}", g.album);
+                assert_eq!(from_track_artist(g), None);
+            }
+        }
+        let single = untagged_by("Band", "First");
+        assert!(
+            !only(vec![single]).swapped,
+            "a single is named after its song"
+        );
+    }
+
+    fn named_alike(artists: &'static [&'static str], count: usize) -> impl Fn(&str) -> Value {
+        let id = |i: usize| format!("0f5a2f3c-1b2a-4c3d-9e8f-01234567890{i}");
+        move |path| {
+            let one = |i: usize| {
+                json!({"id": id(i), "score": 100, "title": "Record",
+                    "artist-credit": [{"name": "Band", "artist": {"id": artists[i]}}],
+                    "media": [{"position": 1, "tracks": [{"position": 1, "title": "Other",
+                        "length": 999_000, "recording": {"id": "x"}}]}]})
+            };
+            if path.contains("query=") {
+                let few = path.contains("tracks%3A");
+                let shown = if few { 3 } else { artists.len() };
+                return json!({"count": count, "releases": (0..shown).map(one).collect::<Vec<_>>()});
+            }
+            one((0..artists.len()).find(|i| path.contains(&id(*i))).unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_artist_is_certain_only_when_every_result_agrees() {
+        let g = only(vec![untagged_by("Band", "Record")]);
+        for (artists, count, certain, why) in [
+            (&[ID; 5][..], 5, true, "one artist"),
+            (
+                &[ID, ID, ID, ID, OTHER][..],
+                5,
+                false,
+                "a namesake further down",
+            ),
+            (&[ID; 5][..], 200, false, "more results than were read"),
+        ] {
+            let (http, _) = musicbrainz(named_alike(artists, count)).await;
+            let found = online(&http, "http://musicbrainz.org", &g).await.unwrap();
+            assert_eq!(
+                found.iter().any(|c| c.confident),
+                certain,
+                "{why}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_artist_id_the_files_disagree_with_is_not_certain() {
+        let release = MbRelease {
+            title: "Record".into(),
+            artist: "Band".into(),
+            artist_id: ID.into(),
+            artists: 1,
+            ..MbRelease::default()
+        };
+        let with = |album_artist_id: &str, artist_id: &str| {
+            let mut a = untagged_by("Band", "Record");
+            let mut b = a.clone();
+            b.uri = "Band/2008 - Record/02.mp3".into();
+            b.track = 2;
+            a.mb_album_artist = album_artist_id.into();
+            a.mb_artist = artist_id.into();
+            b.mb_artist = if artist_id.is_empty() { "" } else { ID }.into();
+            only(vec![a, b])
+        };
+        assert!(
+            from_same_album(
+                &with(&ID.to_uppercase(), ID),
+                std::slice::from_ref(&release)
+            )
+            .is_some()
+        );
+        for (album_artist_id, artist_id) in [(OTHER, ""), ("", OTHER)] {
+            let g = with(album_artist_id, artist_id);
+            assert_eq!(from_same_album(&g, std::slice::from_ref(&release)), None);
+        }
+        assert_eq!(from_track_artist(&with("", OTHER)), None, "two ids");
+        let two = MbRelease {
+            artists: 2,
+            ..release
+        };
+        assert_eq!(from_same_album(&with("", ""), &[two]), None, "two artists");
     }
 }
