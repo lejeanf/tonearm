@@ -1,5 +1,6 @@
 mod mood;
 pub mod pick;
+mod plays;
 mod state;
 
 use std::collections::{HashMap, HashSet};
@@ -12,10 +13,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tonearm_proto::keep_playing::{Quiet, Suggested};
 use tonearm_proto::{
     HeadphonesState, KeepAct, KeepPlaying as View, PlayState, Player, Queue, Rating, ServerMsg,
-    Severity, Single, Source, setting,
+    Severity, Single, Source, Track, setting,
 };
 
 use self::pick::{Ask, Prepared, TooFew};
+use self::plays::{Listening, Log, Memory, Play};
 pub use self::state::FILE_NAME;
 use self::state::{Hold, Kept, Saved};
 use crate::automation::Clock;
@@ -84,6 +86,7 @@ impl KeepPlaying {
             };
         };
         let heard = Some(player.clone());
+        let (log, memory) = Log::open(cfg.state_dir.as_deref());
         let path = cfg.state_dir.map(|d| d.join(FILE_NAME));
         let mut saved: Saved = path
             .as_deref()
@@ -124,6 +127,11 @@ impl KeepPlaying {
             behind: false,
             ready: None,
             few: Weak::new(),
+            log,
+            memory,
+            listening: None,
+            last: None,
+            heard: Vec::new(),
         };
         tokio::spawn(keeper.run(rx));
         Self {
@@ -226,6 +234,11 @@ struct Keeper {
     behind: bool,
     ready: Option<(Weak<Index>, Arc<Prepared>)>,
     few: Weak<Index>,
+    log: Log,
+    memory: Memory,
+    listening: Option<Listening>,
+    last: Option<String>,
+    heard: Vec<Play>,
 }
 
 struct Now<'a> {
@@ -286,6 +299,9 @@ impl Keeper {
             };
             let (mut p, mut q, mut up) = (snap.player, snap.queue, snap.mpd.connected);
             loop {
+                if let Some(l) = &mut self.listening {
+                    l.runs(p.state == PlayState::Play, Instant::now());
+                }
                 if up {
                     self.step(&p, &q).await;
                 } else {
@@ -382,6 +398,7 @@ impl Keeper {
         self.restore = None;
         self.explained = self.touches;
         self.current = None;
+        self.stopped_listening();
         self.skipped = None;
         if let Ok(st) = status(&mut self.player.client().lease().await).await {
             self.wait = st.playlist;
@@ -459,6 +476,9 @@ impl Keeper {
     }
 
     async fn save(&mut self) {
+        for play in std::mem::take(&mut self.heard) {
+            self.log.add(play).await;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -540,6 +560,7 @@ impl Keeper {
         if playing.map(|t| t.id) == self.current.as_ref().map(|c| c.id) {
             return;
         }
+        self.stopped_listening();
         if let Some(last) = self.current.take() {
             self.skipped = self.skipped.filter(|id| *id != last.id);
             if last.since.elapsed() >= PLAYED_AT_LEAST {
@@ -564,11 +585,48 @@ impl Keeper {
         if !ours && !is_stream(&playing.uri) {
             self.st.chose(&playing.uri);
         }
+        self.listens(playing, now.p.state == PlayState::Play);
         self.current = Some(Current {
             id: playing.id,
             ours,
             since: Instant::now(),
         });
+    }
+
+    fn listens(&mut self, playing: &Track, is_on: bool) {
+        let uri = playing.uri.as_str();
+        if is_stream(uri) || tonearm_proto::podcasts::is_podcast_uri(uri) {
+            return;
+        }
+        let index = self.library.index();
+        let (artist, title) = match index.track(uri) {
+            Some((al, t)) if t.artist.trim().is_empty() => (&al.artist_name, &t.title),
+            Some((_, t)) => (&t.artist, &t.title),
+            None => (&playing.artist, &playing.title),
+        };
+        let suggested = self.st.songs.iter().find(|k| k.id == playing.id);
+        let mut one = Listening::new(
+            playing.id,
+            uri.to_owned(),
+            artist.clone(),
+            title.clone(),
+            playing.duration_ms.unwrap_or(0),
+        );
+        one.ours = suggested.is_some();
+        one.why = suggested.map(|k| k.why.clone());
+        one.after = self.last.replace(uri.to_owned());
+        one.runs(is_on, Instant::now());
+        self.listening = Some(one);
+    }
+
+    fn stopped_listening(&mut self) {
+        let Some(l) = self.listening.take() else {
+            return;
+        };
+        let skipped = self.skipped == Some(l.id);
+        let play = l.ended(skipped, Instant::now(), self.clock.now_ms());
+        self.memory.note(&play);
+        self.heard.push(play);
     }
 
     fn report(&self, message: &str) {
@@ -860,6 +918,7 @@ impl Keeper {
         let of = Arc::downgrade(&index);
         let (played, by_album) = (self.st.played, self.by_album);
         let heard = self.st.albums.clone();
+        let remembered = self.memory.weights(self.clock.now_ms());
         let picked = tokio::task::spawn_blocking(move || {
             let ready = ready.unwrap_or_else(|| Arc::new(Prepared::new(&index)));
             let ask = Ask {
@@ -872,6 +931,7 @@ impl Keeper {
                 seed: crate::util::seed(),
                 want: BATCH.saturating_sub(ahead),
                 played,
+                remembered: &remembered,
             };
             let picks = if by_album {
                 pick::pick_album(&ready, &index, &ask, &heard)

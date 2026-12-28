@@ -719,9 +719,12 @@ goes with it, never something you dislike. Choose how under its switch, or in Se
 - **Radio mix**: song by song, from artist to artist, in your genre and moods close to it. The
   energy builds, peaks and rests over about twelve songs, like a radio show. The mood is an
   estimate from the genre tag and words such as "acoustic" or "remix" in the title, so good genre
-  tags make a better mix.
+  tags make a better mix. A song may have several genres; all of them count.
 - **Albums**: a whole album in order, then another one of a similar genre, mood or time. The same
   artist comes back only after three others, when the library is large enough. Singles are left out.
+
+Tonearm remembers what you play and skip. A suggestion you skip early comes less often for the next
+weeks; a skip near the end, or several quick ones in a row, change nothing. This stays on your server.
 
 Changing the mode replaces the songs to come. A podcast is followed by newer episodes of
 the same show, in order, and then the player stops: the ones you downloaded, or up to five more when

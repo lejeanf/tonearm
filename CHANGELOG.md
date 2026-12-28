@@ -8,6 +8,17 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Keep playing remembers what you skip.** A suggestion you skip early comes less often for the
+  next weeks, and songs you hear to the end a little more often. Skips near the end of a song, and
+  several quick ones in a row, change nothing. The list stays on your server.
+
+### Changed
+
+- **Keep playing uses every genre of a song.** Until now only the first genre tag was read. The
+  library is read once more after the update.
+
 ## [1.2.0] - 2026-12-27
 
 ### Added

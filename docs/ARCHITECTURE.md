@@ -85,7 +85,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
-| `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the choice of songs or an album (`pick`, pure), the mood of a genre (`mood`, pure). |
+| `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the plays and skips (`plays`, `plays.jsonl`), the choice of songs or an album (`pick`, pure), the mood of a genre (`mood`, pure). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
 | `fileerror.rs` | `FileError`: why a file could not be read, written or moved, the sentence the page shows for it and whether trying again can help. Tags & names, Duplicates and the trash share it. |
 | `jobs.rs` | One long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end, a count of what moved and failed (`step`, with the keys to try again), a queue of work that joins the running job (`Queue`) and a guard that ends the job if its task panics. [Writing](#writing) and [the trash](#trash) use it. |
@@ -1545,18 +1545,40 @@ takes out the suggestions that were not played and fills again.
 
 **The choice** (`pick.rs`) is a pure function of the prepared index, the queue, the ratings and a
 seed. Seeds are the last 20 songs the listener chose, liked suggestions and the listener's songs
-ahead. Against its best seed a song gets 3 points for a genre in common, 1.5 for a shared word, up
+ahead. Against its best seed a song gets up to 3 points for genres in common, 1.5 for a shared word, up
 to 1.5 for a close mood or 2 for the same artist, whichever is most, and up to 1 for the year (all
 of it within 5 years, none from 20). Songs with 0.75 points or more before the year are close; then
 come any points, then liked songs, then the rest. An album without a genre takes the artist's most
 common one, and a track on a compilation counts for its own artist.
+
+**Genres.** The index keeps every `Genre` MPD reports for a song, each once, joined with `; `
+(`Album::genres_of`); a tag that lists several with `;`, `,`, `/` or `|` counts the same. The first
+one alone stays in `Album::genre`, which Tags & names and the ratings read. A genre in common gives
+the full 3 points when it is all that one of the two songs has, and less when both have others: two
+songs that share one genre of two get 2.25. The reason names the shared genre only.
+
+**Plays and skips** (`plays.rs`). Each song that played becomes a line of `plays.jsonl` when it
+ends: when, the song, the time it really played (pauses left out), its length, how it ended
+(`finished` from 90 %, `skipped` by Next, `left` for anything else), whether it was a suggestion
+and its reason, and the song before it. Stations and podcasts are not written down. The file is
+appended to, never synced, and cut back to 20,000 lines when it reaches 22,000; a line cut short by
+a power loss costs only itself. It never leaves the server.
+
+From the lines each song gets a sum that halves every 60 days. A suggestion skipped in its first
+quarter counts -1, other skips -0.4, a suggestion heard to the end 0.2 and the listener's own song
+0.4. A skip in the second half counts nothing, and neither does one within 5 seconds when the song
+before was skipped as well: the listener is passing through. The sum stays between -2 and 0.6 and
+multiplies the song's weight by 2 to its power, so by a quarter to one and a half. A song is found by
+artist and title, so a rename or a second copy keeps its sum. This only changes how often a song is
+drawn; ratings decide what is never played.
 
 **Mood** (`mood.rs`) comes from tags alone: a table gives each known genre an energy, a brightness
 and a family, and a few title words calm or lift a song. Two moods are close by their distance in
 energy and brightness; another family counts for less than half. Nothing is measured from the
 sound.
 
-**Radio mix.** The draw is random with weight points² × the [rating's weight](#ratings), divided
+**Radio mix.** The draw is random with weight points² × the [rating's weight](#ratings) × the
+weight from plays and skips, divided
 by the square root of the artist's number of songs, halved for each of the artist's songs among the
 last 60, and multiplied by how well the song fits the moment. The moment is an arc of 12 songs
 around the mean energy of the seeds: it climbs for five, peaks, falls and rests; a sudden change of
@@ -2999,6 +3021,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
 | `duplicates.json`, `duplicates-followed.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the last rename batch the flags followed; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
+| `plays.jsonl` | [Keep playing](#keep-playing): one line per song played, the latest 20,000 to 22,000. Safe to delete: Radio forgets what was skipped. |
 | `autofill.json` | [Keep playing](#keep-playing): its songs in the queue, what it offered lately, the hold on this queue. |
 | `ratings.json`, `trash.json` | [Ratings](#ratings) (back this up: it cannot be rebuilt) and what is in the [trash](#trash). |
 | `update-cache.json`, `update-staged/`, `update-request`, `update-status.json` | The updater and its hand-off to the root helper. |

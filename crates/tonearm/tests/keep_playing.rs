@@ -1554,6 +1554,84 @@ async fn songs_you_already_heard_may_be_suggested_in_a_small_library() -> TestRe
     Ok(())
 }
 
+#[tokio::test]
+async fn every_genre_of_a_song_counts() -> TestResult {
+    let mut all = songs(12, 1);
+    for s in &mut all {
+        s.genre = "Opera".into();
+    }
+    all[0].genre = "Electronic\nKrautrock".into();
+    all[5].genre = "Folk\nKrautrock".into();
+    all[7].genre = "Rock; Krautrock".into();
+    let mut rig = Rig::with("genres", all, Values::new()).await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    let first: HashSet<String> = rig.queue()[1..3].iter().cloned().collect();
+    assert_eq!(first, HashSet::from([path(5, 1), path(7, 1)]));
+    let view = rig.suggested(10).await?;
+    for s in &view.songs[..2] {
+        assert_eq!(s.why, "Krautrock, 1975", "the genre they share is named");
+    }
+    Ok(())
+}
+
+fn plays(rig: &Rig) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(rig.dir.join("state").join("plays.jsonl"));
+    let lines = text.unwrap_or_default();
+    lines
+        .lines()
+        .map(|l| serde_json::from_str(l).expect(l))
+        .collect()
+}
+
+#[tokio::test]
+async fn plays_and_skips_are_written_down_and_outlast_a_restart() -> TestResult {
+    let mut rig = Rig::start("plays").await?;
+    rig.play(&path(0, 1)).await?;
+    let q = rig.queue_of(11).await?;
+    rig.suggested(10).await?;
+    rig.end_song().await?;
+    rig.next_song().await?;
+    eventually("two lines", LONG, || plays(&rig).len() == 2).await?;
+    let two = plays(&rig);
+    assert_eq!(two[0]["uri"], path(0, 1));
+    assert_eq!(
+        (&two[0]["ours"], &two[0]["end"]),
+        (&false.into(), &"left".into())
+    );
+    assert_eq!(two[0]["after"], serde_json::Value::Null);
+    assert_eq!(two[1]["uri"], q[1]);
+    assert_eq!(
+        (&two[1]["ours"], &two[1]["end"]),
+        (&true.into(), &"skipped".into())
+    );
+    assert_eq!(two[1]["after"], path(0, 1));
+    assert_eq!(two[1]["why"], "Krautrock, 1975");
+    assert_eq!(two[1]["of_ms"], 200_000);
+    assert_eq!(two[1]["at"], START_MS);
+    rig.restart().await?;
+    rig.next_song().await?;
+    eventually("a third line", LONG, || plays(&rig).len() == 3).await?;
+    assert_eq!(plays(&rig)[..2], two, "the older ones stay");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_song_cut_off_by_a_new_queue_is_written_down_once() -> TestResult {
+    let mut rig = Rig::start("cutoff").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.play(&path(3, 1)).await?;
+    eventually("one line", LONG, || plays(&rig).len() == 1).await?;
+    let first = &plays(&rig)[0];
+    assert_eq!(first["uri"], path(0, 1));
+    assert_eq!(first["end"], "left", "starting something else is no skip");
+    rig.queue_of(11).await?;
+    rig.stays(11).await?;
+    assert_eq!(plays(&rig).len(), 1);
+    Ok(())
+}
+
 fn by_album() -> Values {
     Values::from([(PLAYBACK_KEEP_PLAYING_MODE.to_owned(), "albums".to_owned())])
 }

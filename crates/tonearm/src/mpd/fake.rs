@@ -89,12 +89,14 @@ impl FakeSong {
             ("Title", &self.title),
             ("Album", &self.album),
             ("Date", &self.date),
-            ("Genre", &self.genre),
             ("MUSICBRAINZ_ALBUMID", &self.mb_album),
         ] {
             if !value.is_empty() {
                 let _ = writeln!(out, "{tag}: {value}");
             }
+        }
+        for genre in self.genre.lines() {
+            let _ = writeln!(out, "Genre: {genre}");
         }
         if self.track > 0 {
             let _ = writeln!(out, "Track: {}", self.track);
