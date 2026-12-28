@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-28
+
 ### Added
 
 - **Listen to a podcast before subscribing.** Tap a show in **Podcasts > Discover**, or in the search
