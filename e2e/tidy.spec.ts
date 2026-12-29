@@ -92,6 +92,11 @@ test("certain albums are apart, and the bulk fix sends exactly them", async ({ p
   await expect(ready.getByRole("listitem").filter({ hasText: "Replaced" })).toContainText("replaces year");
   await expect(page.getByRole("list", { name: "Needs you" }).getByRole("button", { name: /^Doubtful/ })).toBeVisible();
   await expect(page.getByText("Unlinked")).toHaveCount(0);
+  const arrow = async (list: string) => {
+    const box = (await page.getByRole("list", { name: list }).locator(".c-tog").first().boundingBox())!;
+    return Math.round(box.x + box.width);
+  };
+  expect(await arrow("Needs you")).toBe(await arrow("Ready to fix"));
   await page.getByRole("button", { name: "Only not linked to MusicBrainz · 1" }).click();
   await expect(page.getByRole("list", { name: "Only not linked to MusicBrainz" })).toContainText("Unlinked");
   await expectNoSeriousAxe(page);

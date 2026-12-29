@@ -864,6 +864,7 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .fixstep .fx-acts{position:sticky;bottom:calc(var(--np) + var(--tab) + var(--safe));z-index:5;margin:0;padding:10px 0;background:var(--bg)}
 .fx-acts .fx-go{margin-left:auto}
 .ctbl.need .c-need{display:flex;flex:1;align-items:center;gap:10px;min-width:0}
+.ctbl.need .c-why{grid-column:4/6}
 .pick-set{display:flex;flex:1 0 100%;flex-wrap:wrap;gap:8px}
 .pick-set .inp{flex:1 1 40%;min-width:0;background-color:var(--field)}
 .pick-set .btn{flex:1 0 auto}
