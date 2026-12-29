@@ -114,7 +114,7 @@ MUTATIONS = [
         "tag_merge|an_artist_merge_keeps_what_a_tagger_wrote_in_vorbis_comments",
         "Flac ALBUM ARTIST",
         "tidy/tags.rs",
-        ".filter(|(k, _)| k.eq_ignore_ascii_case(key) || named(k))",
+        ".filter(|(k, _)| k.eq_ignore_ascii_case(key) || named(k) || stands_in(k, *field))",
         ".filter(|(k, _)| k.eq_ignore_ascii_case(key) || (false && named(k)))",
     ),
     (
@@ -192,7 +192,7 @@ MUTATIONS = [
     (
         "an APE tag players skip rewritten",
         "tag_entries|an_ape_tag_behind_an_mp3_says_what_was_written",
-        "hidden: left as it is",
+        "hidden: an entry was added",
         "tidy/behind.rs",
         "if !old.iter().any(|i| says(i, &PLAYERS_READ)) {",
         "if old.is_empty() {",
@@ -337,7 +337,7 @@ MUTATIONS = [
         "Unreadable",
         "tidy/tags.rs",
         ["        Err(FileError::Unreadable) if forgiving => {", "        Ok(Some(tags)) => tags.values(fields).ok(),\n"],
-        ["        Err(FileError::Unreadable) if forgiving && false => {", "        Ok(Some(_)) => None,\n"],
+        ["        Err(FileError::Unreadable) if forgiving && false => {", "        Ok(Some(tags)) => tags.values(fields).ok().filter(|_| false),\n"],
     ),
     (
         "a restore that drops a copy that differs from the file at home",
@@ -2213,7 +2213,7 @@ MUTATIONS = [
         "read Err(Unreadable)",
         "tidy/tags.rs",
         ["    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)) {", "        Ok(Some(tags)) => tags.values(fields).ok(),\n"],
-        ["    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)).filter(|_| false) {", "        Ok(Some(_)) => None,\n"],
+        ["    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)).filter(|_| false) {", "        Ok(Some(tags)) => tags.values(fields).ok().filter(|_| false),\n"],
     ),
     (
         "a repaired WAV or AIFF saying a size it does not have",
@@ -2309,7 +2309,7 @@ MUTATIONS = [
         "Err(Unreadable)",
         ["tidy/id3.rs", "tidy/tags.rs", "tidy/tags.rs"],
         ["        | add_boms(&mut raw)\n        | name_languages(&mut raw)\n        | one_date(&mut raw)\n", "    ) && matches!(\n        e,\n        FileError::OthersLost(_)", "        Ok(Some(tags)) => tags.values(fields).ok(),\n"],
-        ["        ^ add_boms(&mut raw)\n        ^ name_languages(&mut raw)\n        ^ one_date(&mut raw)\n", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)", "        Ok(Some(_)) => None,\n"],
+        ["        ^ add_boms(&mut raw)\n        ^ name_languages(&mut raw)\n        ^ one_date(&mut raw)\n", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)", "        Ok(Some(tags)) => tags.values(fields).ok().filter(|_| false),\n"],
     ),
     (
         "a doubled year mended in a tag that cannot be walked to its end",
@@ -2797,7 +2797,7 @@ MUTATIONS = [
         "Unreadable",
         "tidy/tags.rs",
         ["        bytes.truncate(tag + got);", "        Ok(Some(tags)) => tags.values(fields).ok(),\n"],
-        ["        bytes.truncate(tag * got);", "        Ok(Some(_)) => None,\n"],
+        ["        bytes.truncate(tag * got);", "        Ok(Some(tags)) => tags.values(fields).ok().filter(|_| false),\n"],
     ),
     (
         "a copy whose writes are never sent to the disk on the way",

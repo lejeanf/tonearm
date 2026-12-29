@@ -476,6 +476,8 @@ fn an_ape_tag_behind_an_mp3_says_what_was_written() {
         let fields: Vec<Field> = edit.iter().map(|e| e.0).collect();
         assert_eq!(tags::read(&path, &fields), Ok(edit), "{name}");
         if !seen {
+            let added = times(&after, b"MUSICBRAINZ_ALBUMARTISTID");
+            assert_eq!(added, 0, "{name}: an entry was added");
             assert_eq!(times(&after, &words), 1, "{name}: left as it is");
             continue;
         }
