@@ -127,8 +127,20 @@ trait Format: SplitTag + Default + Clone {
         None
     }
 
+    fn odd_number(&self, _field: Field) -> Option<(String, Option<String>)> {
+        None
+    }
+
     fn options(&self) -> WriteOptions {
         WriteOptions::default()
+    }
+}
+
+fn number_frame(field: Field) -> Option<FrameId<'static>> {
+    match field {
+        Field::Track => Some(FrameId::Valid(Cow::Borrowed("TRCK"))),
+        Field::Disc => Some(FrameId::Valid(Cow::Borrowed("TPOS"))),
+        _ => None,
     }
 }
 
@@ -193,24 +205,33 @@ impl Format for Id3v2Tag {
             kept.insert(frame);
         }
         for (field, new) in edits {
-            let id = match field {
-                Field::Track => "TRCK",
-                Field::Disc => "TPOS",
-                _ => continue,
+            let (Some(id), [new]) = (number_frame(*field), new.as_slice()) else {
+                continue;
             };
-            let old = self.get_text(&FrameId::Valid(Cow::Borrowed(id)));
-            if let [new] = new.as_slice()
-                && let Some((_, total)) = old.and_then(|t| t.split_once('/'))
-                && total.trim().parse::<u32>().is_ok()
-            {
-                kept.insert(Frame::Text(TextInformationFrame::new(
-                    FrameId::Valid(Cow::Borrowed(id)),
-                    lofty::TextEncoding::UTF8,
-                    format!("{new}/{total}"),
-                )));
-            }
+            let total = self
+                .get_text(&id)
+                .and_then(|t| Some(t.split_once('/')?.1))
+                .filter(|total| total.trim().parse::<u32>().is_ok());
+            let text = match total {
+                Some(total) => format!("{new}/{total}"),
+                None if new.parse::<u32>().is_err() => new.clone(),
+                None => continue,
+            };
+            kept.insert(Frame::Text(TextInformationFrame::new(
+                id,
+                lofty::TextEncoding::UTF8,
+                text,
+            )));
         }
         Some(kept.finish(edits))
+    }
+
+    fn odd_number(&self, field: Field) -> Option<(String, Option<String>)> {
+        let text = self.get_text(&number_frame(field)?)?;
+        let (number, total) = text.split_once('/').unwrap_or((text, ""));
+        let total = total.trim().parse::<u32>().ok();
+        let number = number.trim().to_owned();
+        (!number.is_empty()).then(|| (number, total.map(|t| t.to_string())))
     }
 
     fn options(&self) -> WriteOptions {
@@ -551,10 +572,21 @@ where
         values: fields
             .iter()
             .map(|f| {
-                (
-                    *f,
-                    generic.get_strings(f.key()).map(str::to_owned).collect(),
-                )
+                let mut said: Vec<String> =
+                    generic.get_strings(f.key()).map(str::to_owned).collect();
+                if said.is_empty()
+                    && let Some((number, total)) = original.odd_number(*f)
+                {
+                    said.push(number);
+                    if let (Some(key), Some(total)) = (f.total(), total)
+                        && !cleared.contains(&key)
+                    {
+                        let item = TagItem::new(key, ItemValue::Text(total));
+                        let name = key.map_key(A::Tag::TYPE).unwrap_or_default();
+                        others.push((print(&item), name.to_owned()));
+                    }
+                }
+                (*f, said)
             })
             .collect(),
         others,

@@ -1,3 +1,5 @@
+#[path = "support/tag_audio.rs"]
+mod audio;
 mod support;
 
 use std::time::Duration;
@@ -51,6 +53,19 @@ fn flac(song: &Song) -> Vec<u8> {
     v
 }
 
+fn mp3(song: &Song) -> Vec<u8> {
+    let side = match song.track {
+        0 => "A1".to_owned(),
+        n => n.to_string(),
+    };
+    let frames = [
+        audio::frame(3, "TIT2", &audio::latin(song.title)),
+        audio::frame(3, "TRCK", &audio::latin(&side)),
+    ]
+    .concat();
+    [audio::id3v2(3, &frames), audio::mpeg(1500)].concat()
+}
+
 struct Rig {
     h: Harness,
     _mpd: tonearm::mpd::fake::Server,
@@ -66,7 +81,11 @@ async fn rig(songs: &[Song]) -> Result<Rig, Box<dyn std::error::Error>> {
     for s in songs {
         let path = music.join(s.uri);
         std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
-        std::fs::write(path, flac(s))?;
+        let bytes = match s.uri.ends_with(".mp3") {
+            true => mp3(s),
+            false => flac(s),
+        };
+        std::fs::write(path, bytes)?;
         held.push(
             FakeSong::new(s.uri, s.title, "Nova Harbor", s.album, 200)
                 .album_artist("Nova Harbor")
@@ -177,8 +196,13 @@ async fn first_album(h: &Harness) -> Result<Value, Box<dyn std::error::Error>> {
 
 #[tokio::test]
 async fn a_vinyl_side_is_told_beside_the_missing_number() -> TestResult {
-    let songs = [0, 2].map(|track| Song {
-        uri: ["Nova Harbor/Tide/a.flac", "", "Nova Harbor/Tide/b.flac"][usize::from(track)],
+    let songs = [
+        ("Nova Harbor/Tide/a.flac", 0),
+        ("Nova Harbor/Tide/b.mp3", 0),
+        ("Nova Harbor/Tide/c.mp3", 2),
+    ]
+    .map(|(uri, track)| Song {
+        uri,
         title: "One",
         album: "Tide",
         track,
@@ -188,8 +212,9 @@ async fn a_vinyl_side_is_told_beside_the_missing_number() -> TestResult {
     let files: Vec<&str> = songs.iter().map(|s| s.uri).collect();
     let asked = Some(json!({ "files": files }));
     let (_, told) = send(&rig.h, "POST", "/api/tidy/tags", asked).await?;
-    let sides: Vec<&Value> = [0, 1].map(|i| &told["rows"][i]["track_text"]).to_vec();
-    assert_eq!(sides, [&json!("A1"), &Value::Null], "track_text of {told}");
+    let sides = [0, 1, 2].map(|i| &told["rows"][i]["track_text"]);
+    let wanted = [&json!("A1"), &json!("A1"), &Value::Null];
+    assert_eq!(sides, wanted, "track_text of {told}");
     let edit = [change(files[0], "Track", "", "1")];
     done(&rig.h, "/api/tidy/edit", json!({ "changes": edit })).await?;
     Ok(())

@@ -2140,8 +2140,8 @@ MUTATIONS = [
         "tag_quirks|a_tag_that_needs_two_repairs_gets_both",
         "Err(Unreadable)",
         "tidy/id3.rs",
-        "    let changed = add_boms(&mut raw)\n        | name_languages(&mut raw)\n        | one_date(&mut raw)\n",
-        "    let changed = add_boms(&mut raw)\n        ^ name_languages(&mut raw)\n        ^ one_date(&mut raw)\n",
+        "        | add_boms(&mut raw)\n        | name_languages(&mut raw)\n        | one_date(&mut raw)\n",
+        "        ^ add_boms(&mut raw)\n        ^ name_languages(&mut raw)\n        ^ one_date(&mut raw)\n",
     ),
     (
         "a doubled year mended in a tag that cannot be walked to its end",
@@ -3046,6 +3046,22 @@ MUTATIONS = [
         "tidy/id3.rs",
         "            frame.id = b\"PRIV\".to_vec();\n",
         "            frame.id = b\"XRIV\".to_vec();\n            frame.body.clear();\n",
+    ),
+    (
+        "a vinyl side of an MP3 read as no number",
+        "tidy_changes|a_vinyl_side_is_told_beside_the_missing_number",
+        "track_text",
+        "tidy/tags.rs",
+        "                    said.push(number);\n",
+        "                    drop(number);\n",
+    ),
+    (
+        "a vinyl side that an undo cannot write back",
+        "tag_foreign|a_vinyl_side_is_read_as_spelled_removed_and_written_back",
+        "back: Err(",
+        "tidy/tags.rs",
+        "                None if new.parse::<u32>().is_err() => new.clone(),\n",
+        "",
     ),
     (
         "a vinyl side not told to the page",

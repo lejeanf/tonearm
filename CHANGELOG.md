@@ -34,7 +34,8 @@ means nothing has been released yet.
 - **MP3 files with a damaged iTunes tag show their names again.** The player refused the whole tag because of one
   old entry in it. The entry is repaired when you fix the album.
 - **A track number keeps its form.** A 03 or a 3/12 stays as it is when you change another tag, and the
-  total stays when you change the number.
+  total stays when you change the number. The side of a record, such as A1, is shown under **Before**, and
+  **Undo** brings it back.
 - **A file that cannot be written says why.** Its album is listed under **Needs you** with the reason, and no
   longer comes back among the certain fixes.
 - **File names such as "Artist - Album Tr 11" give the track number.** They were suggested as titles. When

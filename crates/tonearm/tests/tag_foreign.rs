@@ -344,6 +344,43 @@ fn a_vinyl_side_as_track_number_gives_way_to_a_new_number() {
     all_pass(&failures);
 }
 
+#[test]
+fn a_vinyl_side_is_read_as_spelled_removed_and_written_back() {
+    let mut failures = Vec::new();
+    for (field, id) in [(Field::Track, "TRCK"), (Field::Disc, "TPOS")] {
+        for (held, side) in [("A1", "A1"), ("1 of 12", "1 of 12"), ("B2/12", "B2")] {
+            let frames = [
+                audio::frame(3, "TIT2", &wide("Paper Moon")),
+                audio::frame(3, id, &wide(held)),
+            ]
+            .concat();
+            let bytes = [audio::id3v2(3, &frames), audio::mpeg(1500)].concat();
+            let (_folder, path) = folder_with("foreign", Kind::Mp3V23, &bytes);
+            let spelled = vec![(field, vec![side.to_owned()])];
+            let read = tags::read(&path, &[field]);
+            if read != Ok(spelled.clone()) {
+                failures.push(format!("{id} {held}: read as {read:?}"));
+            }
+            for (what, edit) in [
+                ("number", vec![(field, vec!["7".to_owned()])]),
+                ("back", spelled),
+                ("out", vec![(field, Vec::new())]),
+            ] {
+                let done = tags::write(&path, &edit);
+                let after = tags::read(&path, &[field]);
+                if done != Ok(()) || after != Ok(edit) {
+                    failures.push(format!("{id} {held}, {what}: {done:?} {after:?}"));
+                }
+            }
+            let left = parts(Kind::Mp3V23, &std::fs::read(&path).expect("read")).expect("parses");
+            if !left.of(id).is_empty() || left.of("TIT2") != ["Paper Moon"] {
+                failures.push(format!("{id} {held}: left {:?}", left.items));
+            }
+        }
+    }
+    all_pass(&failures);
+}
+
 fn a_strict_reader_takes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let size = |b: &[u8], bits: u32| {
         b.iter()

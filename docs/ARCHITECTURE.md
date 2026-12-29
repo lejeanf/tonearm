@@ -1394,7 +1394,8 @@ server"), which leaves every preview working.
   iTunes left in a later tag under its three-letter name and a zero byte makes MPD refuse the
   whole tag: such a file would be written and still show its old names. `renamed` gives the known
   ones (`TCP` and the sort names) their four-letter name and keeps any other, name and body, in a
-  `PRIV` frame. The check
+  `PRIV` frame. `lofty` drops a track or disc that is no number (`A1`); `odd_number` reads it from
+  the frame, so the undo log holds it and an undo writes it back. The check
   reads the written file through the same mending. A tag is mended only when its frames can
   be walked to padding that is all zeros. A long gap between tag and sound is
   allowed for up to 1 MiB. The new file has a new inode: the mode and, where the system allows
