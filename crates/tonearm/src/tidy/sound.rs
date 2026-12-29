@@ -39,7 +39,7 @@ pub fn zeros_at(f: &mut File, mut at: u64) -> Result<u64> {
     }
 }
 
-fn equal(a: &mut File, at: Range<u64>, b: &mut File, bt: Range<u64>) -> Result<bool> {
+pub fn equal(a: &mut File, at: Range<u64>, b: &mut File, bt: Range<u64>) -> Result<bool> {
     if at.end - at.start != bt.end - bt.start {
         return Ok(false);
     }

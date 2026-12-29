@@ -1,4 +1,5 @@
 pub mod analyze;
+mod atoms;
 pub mod edit;
 pub mod files;
 mod id3;

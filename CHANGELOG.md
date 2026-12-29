@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tags are written to more files that were refused.** MP3 files with the same cover twice ("would
+  lose a tag (APIC)"), with old iTunes entries (CM1), with a cover that cannot be read, or with a damaged
+  tag, and M4A files from iTunes ("an item of the tag list"). Only the tags you change are written anew,
+  the others are copied as they are. Tap **Fix** again after the update.
+- **What can be read in a damaged MP3 tag is saved.** Tags after the damaged spot show again once the
+  album is fixed.
+
 ## [1.4.0] - 2026-12-29
 
 ### Added

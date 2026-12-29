@@ -43,7 +43,7 @@ fn id_like(id: &[u8]) -> bool {
         .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 fn padded(id: &[u8]) -> bool {
-    matches!(id, [name @ .., 0] if name.len() == 3 && id_like(name))
+    matches!(id, [name @ .., 0 | b' '] if name.len() == 3 && id_like(name))
 }
 fn boundary(body: &[u8], at: usize) -> bool {
     at == body.len()
@@ -52,6 +52,9 @@ fn boundary(body: &[u8], at: usize) -> bool {
             .is_some_and(|r| r.first() == Some(&0) || r.get(..4).is_some_and(id_like))
 }
 fn walk(tag: &[u8]) -> Raw {
+    walk_on(tag).0
+}
+fn walk_on(tag: &[u8]) -> (Raw, Vec<u8>) {
     let (major, flags) = (tag[3], tag[5]);
     let end = (10 + synchsafe(&tag[6..10])).min(tag.len());
     let mut body = tag[10..end].to_vec();
@@ -63,7 +66,6 @@ fn walk(tag: &[u8]) -> Raw {
             !stuffed
         });
     }
-    let (id_len, head) = if major == 2 { (3, 6) } else { (4, 10) };
     let mut at = 0;
     if flags & 0x40 != 0 && major > 2 && body.len() >= 4 {
         at = if major == 4 {
@@ -72,6 +74,22 @@ fn walk(tag: &[u8]) -> Raw {
             plain(&body[..4]) + 4
         };
     }
+    let (frames, at, complete) = frames_from(&body, at, major);
+    let rest = &body[at.min(body.len())..];
+    let clean = complete && rest.iter().all(|&b| b == 0);
+    let unread = if complete { Vec::new() } else { rest.to_vec() };
+    let raw = Raw {
+        major,
+        flags,
+        frames,
+        complete,
+        clean,
+    };
+    (raw, unread)
+}
+
+fn frames_from(body: &[u8], mut at: usize, major: u8) -> (Vec<Frame>, usize, bool) {
+    let (id_len, head) = if major == 2 { (3, 6) } else { (4, 10) };
     let mut frames = Vec::new();
     let mut complete = true;
     while at < body.len() && body[at] != 0 {
@@ -86,11 +104,16 @@ fn walk(tag: &[u8]) -> Raw {
         } else {
             plain(size)
         };
-        if major == 4
-            && !boundary(&body, at + head + len)
-            && boundary(&body, at + head + plain(size))
+        if major == 4 && !boundary(body, at + head + len) && boundary(body, at + head + plain(size))
         {
             len = plain(size);
+        }
+        if major == 3
+            && size.iter().all(|b| *b < 0x80)
+            && !boundary(body, at + head + len)
+            && boundary(body, at + head + synchsafe(size))
+        {
+            len = synchsafe(size);
         }
         if at + head + len > body.len() {
             complete = false;
@@ -108,14 +131,7 @@ fn walk(tag: &[u8]) -> Raw {
         });
         at += head + len;
     }
-    let clean = complete && body[at.min(body.len())..].iter().all(|&b| b == 0);
-    Raw {
-        major,
-        flags,
-        frames,
-        complete,
-        clean,
-    }
+    (frames, at, complete)
 }
 
 pub const JUNK_WINDOW: usize = 1 << 20;
@@ -487,6 +503,73 @@ fn long_name(short: &[u8]) -> Option<&'static [u8; 4]> {
     })
 }
 
+fn stops_a_reader(f: &Frame) -> bool {
+    let b = f.body.as_slice();
+    if f.flags[1] != 0 || b.is_empty() {
+        return false;
+    }
+    let after_name = |from: usize| {
+        b.get(from..)
+            .and_then(|r| r.iter().position(|c| *c == 0).map(|at| r.len() - at - 1))
+            .unwrap_or(0)
+    };
+    match f.id.as_slice() {
+        b"APIC" => after_name(1) == 0,
+        b"COMM" | b"USLT" | b"USER" | b"LINK" => b.len() < 4,
+        b"SYLT" => b.len() < 6,
+        b"COMR" | b"OWNE" => b.len() < 10,
+        b"POPM" | b"GRID" | b"ENCR" => after_name(0) == 0,
+        _ => false,
+    }
+}
+
+fn encoded(id: &[u8]) -> bool {
+    id.starts_with(b"T")
+        || matches!(
+            id,
+            b"APIC"
+                | b"COMM"
+                | b"COMR"
+                | b"GEOB"
+                | b"IPLS"
+                | b"OWNE"
+                | b"SYLT"
+                | b"USER"
+                | b"USLT"
+                | b"WXXX"
+        )
+}
+
+fn name_encodings(raw: &mut Raw) -> bool {
+    if raw.major == 2 || !raw.clean {
+        return false;
+    }
+    let mut changed = false;
+    for frame in &mut raw.frames {
+        if frame.flags[1] != 0 || padded(&frame.id) || !encoded(&frame.id) {
+            continue;
+        }
+        let Some((&code, text)) = frame.body.split_first() else {
+            continue;
+        };
+        if code <= 3 {
+            continue;
+        }
+        let named = if has_bom(text) {
+            1
+        } else {
+            u8::from(!text.is_ascii() && std::str::from_utf8(text).is_ok()) * 3
+        };
+        if frame.id.starts_with(b"T") && (0x20..0x7F).contains(&code) {
+            frame.body.insert(0, 0);
+        } else {
+            frame.body[0] = named;
+        }
+        changed = true;
+    }
+    changed
+}
+
 fn renamed(raw: &mut Raw) -> bool {
     if raw.major == 2 || !raw.clean {
         return false;
@@ -494,7 +577,7 @@ fn renamed(raw: &mut Raw) -> bool {
     let mut changed = false;
     for at in 0..raw.frames.len() {
         let frame = &raw.frames[at];
-        if !padded(&frame.id) {
+        if !padded(&frame.id) && !stops_a_reader(frame) {
             continue;
         }
         let text = frame.flags[1] == 0 && matches!(frame.body.as_slice(), [0..=3, _, ..]);
@@ -515,7 +598,8 @@ fn renamed(raw: &mut Raw) -> bool {
 
 fn mended(tag: &[u8], strict: bool) -> Option<Raw> {
     let mut raw = walk(tag);
-    let changed = renamed(&mut raw)
+    let changed = name_encodings(&mut raw)
+        | renamed(&mut raw)
         | add_boms(&mut raw)
         | name_languages(&mut raw)
         | one_date(&mut raw)
@@ -922,6 +1006,312 @@ pub fn lost_frame(before: Option<&Head>, after: Option<&Head>, fields: &[Field])
         .first()
         .is_none_or(|t| private(t).iter().all(|p| p.0 == b"GEOB" || now.contains(p)));
     (!bytes_kept).then(|| "PRIV".to_owned())
+}
+
+const UNREAD: &[u8] = b"tonearm.unread\0";
+const ANCHOR: &[u8] = b"TSSE";
+const PADDING: usize = 1024;
+
+fn raise(raw: &mut Raw) {
+    if raw.major != 2 {
+        return;
+    }
+    for frame in &mut raw.frames {
+        let id: Option<&[u8; 4]> = V22.iter().find(|n| n.0 == frame.id.as_slice()).map(|n| n.1);
+        if let Some(id) = id {
+            frame.id = id.to_vec();
+            continue;
+        }
+        if frame.id == b"PIC" && frame.body.len() > 5 {
+            let kind: &[u8] = match &frame.body[1..4] {
+                b"JPG" => b"image/jpeg",
+                b"PNG" => b"image/png",
+                other => other,
+            };
+            frame.body = [&frame.body[..1], kind, &[0], &frame.body[4..]].concat();
+            frame.id = b"APIC".to_vec();
+            continue;
+        }
+        if frame.id == b"PRV" {
+            frame.id = b"PRIV".to_vec();
+            continue;
+        }
+        frame.id.push(0);
+    }
+    raw.major = 3;
+    raw.flags = 0;
+}
+
+const V22: [(&[u8], &[u8; 4]); 46] = [
+    (b"BUF", b"RBUF"),
+    (b"CNT", b"PCNT"),
+    (b"COM", b"COMM"),
+    (b"CRA", b"AENC"),
+    (b"ETC", b"ETCO"),
+    (b"EQU", b"EQUA"),
+    (b"GEO", b"GEOB"),
+    (b"IPL", b"IPLS"),
+    (b"MCI", b"MCDI"),
+    (b"MLL", b"MLLT"),
+    (b"POP", b"POPM"),
+    (b"REV", b"RVRB"),
+    (b"RVA", b"RVAD"),
+    (b"SLT", b"SYLT"),
+    (b"STC", b"SYTC"),
+    (b"TAL", b"TALB"),
+    (b"TBP", b"TBPM"),
+    (b"TCM", b"TCOM"),
+    (b"TCO", b"TCON"),
+    (b"TCP", b"TCMP"),
+    (b"TCR", b"TCOP"),
+    (b"TDA", b"TDAT"),
+    (b"TDY", b"TDLY"),
+    (b"TEN", b"TENC"),
+    (b"TFT", b"TFLT"),
+    (b"TIM", b"TIME"),
+    (b"TKE", b"TKEY"),
+    (b"TLA", b"TLAN"),
+    (b"TLE", b"TLEN"),
+    (b"TMT", b"TMED"),
+    (b"TOR", b"TORY"),
+    (b"TP1", b"TPE1"),
+    (b"TP2", b"TPE2"),
+    (b"TP3", b"TPE3"),
+    (b"TP4", b"TPE4"),
+    (b"TPA", b"TPOS"),
+    (b"TPB", b"TPUB"),
+    (b"TRC", b"TSRC"),
+    (b"TRK", b"TRCK"),
+    (b"TSS", b"TSSE"),
+    (b"TT1", b"TIT1"),
+    (b"TT2", b"TIT2"),
+    (b"TT3", b"TIT3"),
+    (b"TXX", b"TXXX"),
+    (b"TYE", b"TYER"),
+    (b"UFI", b"UFID"),
+];
+
+fn known(id: &[u8], major: u8) -> bool {
+    if major == 2 {
+        return id == b"PIC" || V22.iter().any(|n| n.0 == id);
+    }
+    id_like(id)
+        && (id.starts_with(b"T")
+            || id.starts_with(b"W")
+            || matches!(
+                id,
+                b"APIC" | b"COMM" | b"GEOB" | b"PCNT" | b"POPM" | b"PRIV" | b"UFID" | b"USLT"
+            ))
+}
+
+fn frame_at(b: &[u8], at: usize, major: u8) -> bool {
+    let id_len = if major == 2 { 3 } else { 4 };
+    if !b.get(at..at + id_len).is_some_and(|id| known(id, major)) {
+        return false;
+    }
+    let (frames, end, _) = frames_from(b, at, major);
+    frames.first().is_some_and(|f| !f.body.is_empty()) && boundary(b, end)
+}
+
+fn salvage(raw: &mut Raw, unread: &[u8]) {
+    let (id_len, head) = if raw.major == 2 { (3, 6) } else { (4, 10) };
+    let mut rest = unread;
+    while rest.iter().any(|b| *b != 0) {
+        let next = (1..rest.len()).find(|at| frame_at(rest, *at, raw.major));
+        let (piece, after) = rest.split_at(next.unwrap_or(rest.len()));
+        let flags = if raw.major == 2 {
+            [0, 0]
+        } else {
+            [
+                piece.get(8).copied().unwrap_or(1),
+                piece.get(9).copied().unwrap_or(1),
+            ]
+        };
+        if piece.len() > head + 1 && known(&piece[..id_len], raw.major) && flags[1] == 0 {
+            raw.frames.push(Frame {
+                id: piece[..id_len].to_vec(),
+                flags,
+                body: piece[head..].to_vec(),
+            });
+        } else {
+            raw.frames.push(Frame {
+                id: if raw.major == 2 {
+                    b"PRV".to_vec()
+                } else {
+                    b"PRIV".to_vec()
+                },
+                flags: [0, 0],
+                body: [UNREAD, piece].concat(),
+            });
+        }
+        let (more, at, complete) = frames_from(after, 0, raw.major);
+        raw.frames.extend(more);
+        rest = if complete { &[] } else { &after[at..] };
+    }
+}
+
+fn said_before(frames: &[Frame], frame: &Frame) -> bool {
+    let name = |f: &Frame| user_text(f).map(|t| t.0.to_ascii_lowercase());
+    frames.iter().any(|f| match frame.id.as_slice() {
+        b"TXXX" if name(frame).is_some() => f.id == frame.id && name(f) == name(frame),
+        id if repeats(id) => f.id == frame.id && f.body == frame.body,
+        id => kin(&f.id) == kin(id),
+    })
+}
+
+fn whole(head: &Head) -> Raw {
+    let mut one: Option<Raw> = None;
+    for &(at, len) in &head.tags {
+        let (mut raw, unread) = walk_on(&head.bytes[at..at + len]);
+        salvage(&mut raw, &unread);
+        raw.complete = true;
+        raw.clean = true;
+        raw.frames.retain(|f| !f.body.is_empty());
+        raise(&mut raw);
+        name_encodings(&mut raw);
+        renamed(&mut raw);
+        add_boms(&mut raw);
+        name_languages(&mut raw);
+        match &mut one {
+            None => one = Some(raw),
+            Some(first) => {
+                for frame in raw.frames {
+                    if !said_before(&first.frames, &frame) {
+                        first.frames.push(frame);
+                    }
+                }
+            }
+        }
+    }
+    one.unwrap_or(Raw {
+        major: 3,
+        flags: 0,
+        frames: Vec::new(),
+        complete: true,
+        clean: true,
+    })
+}
+
+fn is_edited(f: &Frame, fields: &[Field]) -> bool {
+    fields.iter().any(|x| edited(*x).contains(&kin(&f.id)))
+        && match f.id.as_slice() {
+            b"TXXX" => !blank(f) && !other_text(f, fields),
+            b"UFID" => f.body.starts_with(b"http://musicbrainz.org\0"),
+            _ => true,
+        }
+}
+
+pub struct Split {
+    major: u8,
+    flags: u8,
+    before: Vec<Frame>,
+    after: Vec<Frame>,
+    pub edited: Vec<u8>,
+}
+
+pub fn split(head: &Head, fields: &[Field]) -> Split {
+    let Raw {
+        major,
+        flags,
+        frames,
+        ..
+    } = whole(head);
+    let alone = |frames: Vec<Frame>| {
+        build(&Raw {
+            major,
+            flags,
+            frames,
+            complete: true,
+            clean: true,
+        })
+    };
+    let (mut before, mut after, mut ours) = (Vec::new(), Vec::new(), Vec::new());
+    for frame in frames {
+        if is_edited(&frame, fields) {
+            if parse(&alone(vec![frame.clone()])).is_some_and(|t| !t.is_empty()) {
+                ours.push(frame);
+            }
+        } else if ours.is_empty() {
+            before.push(frame);
+        } else {
+            after.push(frame);
+        }
+    }
+    ours.push(Frame {
+        id: ANCHOR.to_vec(),
+        flags: [0, 0],
+        body: b"\0x".to_vec(),
+    });
+    Split {
+        major,
+        flags,
+        before,
+        after,
+        edited: alone(ours),
+    }
+}
+
+fn stuffed(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len());
+    for (at, &b) in body.iter().enumerate() {
+        out.push(b);
+        if b == 0xFF && body.get(at + 1).is_none_or(|n| *n == 0 || *n >= 0xE0) {
+            out.push(0);
+        }
+    }
+    out
+}
+
+impl Split {
+    pub fn joined(self, written: &[u8]) -> Option<Vec<u8>> {
+        if written.len() < 10 || !written.starts_with(b"ID3") || written[3] != self.major {
+            return None;
+        }
+        let new = walk(written);
+        if !new.clean {
+            return None;
+        }
+        let mut frames = self.before;
+        for mut frame in new.frames {
+            if frame.id == ANCHOR {
+                continue;
+            }
+            if self.major == 4 && self.flags & 0x80 != 0 {
+                frame.body = stuffed(&frame.body);
+                frame.flags[1] |= 2;
+            }
+            frames.push(frame);
+        }
+        frames.extend(self.after);
+        let mut tag = build(&Raw {
+            major: self.major,
+            flags: self.flags,
+            frames,
+            complete: true,
+            clean: true,
+        });
+        tag.resize(tag.len() + PADDING, 0);
+        let size = tag.len() - 10;
+        if size >= 1 << 28 {
+            return None;
+        }
+        tag[6..10].copy_from_slice(&to_synchsafe(size));
+        Some(tag)
+    }
+}
+
+pub fn others_kept(before: &Head, after: &Head, fields: &[Field]) -> bool {
+    let [now] = &after.raw()[..] else {
+        return false;
+    };
+    let others = |raw: &Raw| -> Vec<(Vec<u8>, [u8; 2], Vec<u8>)> {
+        raw.frames
+            .iter()
+            .filter(|f| !is_edited(f, fields))
+            .map(|f| (f.id.clone(), f.flags, f.body.clone()))
+            .collect()
+    };
+    now.clean && others(&whole(before)) == others(now)
 }
 
 #[cfg(test)]

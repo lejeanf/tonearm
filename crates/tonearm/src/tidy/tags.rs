@@ -15,7 +15,7 @@ use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, MergeTag, SplitTag, TagItem, TagType};
 use serde::{Deserialize, Serialize};
 
-use super::{files, id3, sound};
+use super::{atoms, files, id3, sound};
 use crate::fileerror::FileError;
 use crate::fsutil::{PIECE, Pace, copy_paced, forget, must_be_off};
 
@@ -57,7 +57,7 @@ impl Field {
         })
     }
 
-    fn atoms(self) -> &'static [&'static [u8]] {
+    pub(super) fn atoms(self) -> &'static [&'static [u8]] {
         match self {
             Self::Title => &[b"\xA9nam"],
             Self::Artist => &[b"\xA9ART"],
@@ -800,12 +800,15 @@ fn through(
 }
 
 fn open(path: &Path) -> Result<Source, FileError> {
+    open_as(path, FileType::from_path(path))
+}
+
+fn open_as(path: &Path, named: Option<FileType>) -> Result<Source, FileError> {
     let mut file = File::open(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => FileError::NoAccess,
         _ => e.into(),
     })?;
     let like = file.metadata()?;
-    let named = FileType::from_path(path);
     let head = id3::head(&mut file).map_err(|e| match e.kind() {
         std::io::ErrorKind::Other => FileError::TooLarge,
         _ => e.into(),
@@ -871,7 +874,161 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, FileError> {
         head: source.head.as_ref(),
         chunk: source.chunk.as_ref().map(|c| &c.1),
     };
-    Ok(through(&mut source.file, &tagged, false, fields, true)?.values)
+    match through(&mut source.file, &tagged, false, fields, true) {
+        Err(FileError::Unreadable) => apart(&mut source, fields)?
+            .map(|a| a.values(fields))
+            .unwrap_or(Err(FileError::Unreadable)),
+        seen => Ok(seen?.values),
+    }
+}
+
+enum Apart {
+    Frames(id3::Split),
+    Atoms(atoms::Tags, Vec<u8>),
+}
+
+impl Apart {
+    fn alone(&self) -> (FileType, Cursor<Vec<u8>>) {
+        match self {
+            Self::Frames(s) => (FileType::Mpeg, Cursor::new(id3::before_sound(&s.edited))),
+            Self::Atoms(_, edited) => (FileType::Mp4, Cursor::new(edited.clone())),
+        }
+    }
+
+    fn values(&self, fields: &[Field]) -> Result<Values, FileError> {
+        let (kind, mut file) = self.alone();
+        Ok(look(kind, &mut file, false, fields, true)?.values)
+    }
+}
+
+fn apart(source: &mut Source, fields: &[Field]) -> Result<Option<Apart>, FileError> {
+    if source.kind == FileType::Mp4 {
+        let readable = |b: &[u8]| {
+            pass_any(
+                FileType::Mp4,
+                &mut Cursor::new(b.to_vec()),
+                false,
+                fields,
+                None,
+            )
+            .is_ok()
+        };
+        return Ok(atoms::tags(&mut source.file)?.map(|t| {
+            let edited = t.edited(fields, readable);
+            Apart::Atoms(t, edited)
+        }));
+    }
+    let head = source.head.as_ref().or(source.chunk.as_ref().map(|c| &c.1));
+    Ok(head.map(|h| Apart::Frames(id3::split(h, fields))))
+}
+
+fn spliced(
+    path: &Path,
+    source: &mut Source,
+    edits: &Values,
+) -> Result<Option<(Copy, std::fs::Metadata)>, FileError> {
+    let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
+    let Some(apart) = apart(source, &fields)? else {
+        return Ok(None);
+    };
+    let (kind, mut alone) = apart.alone();
+    pass_any(kind, &mut alone, false, &fields, Some(edits))?;
+    let written = alone.into_inner();
+    let size = source.file.metadata()?.len();
+    crate::space::room_for_copy(path.parent().unwrap_or(path), size)?;
+    let temp = files::temp_copy(path);
+    let mut to = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let guard = Copy(temp);
+    match apart {
+        Apart::Atoms(tags, _) => {
+            let Some(moov) = tags.joined(&written, &fields) else {
+                return Ok(None);
+            };
+            tags.copied(&mut source.file, &mut to, &moov)?;
+        }
+        Apart::Frames(split) => {
+            let Some(tag) = split.joined(&written) else {
+                return Ok(None);
+            };
+            if let Some((at, _)) = &source.chunk {
+                let big = source.kind == FileType::Aiff;
+                id3::rechunked(&mut source.file, &mut to, *at, &tag, big)?;
+            } else {
+                let from = source.head.as_ref().map_or(0, |h| h.bytes.len() as u64);
+                to.write_all(&tag)?;
+                source.file.seek(SeekFrom::Start(from))?;
+                copy_paced(&mut source.file, None, &mut to)?;
+            }
+        }
+    }
+    mark_changed(&to, &source.like);
+    to.sync_all()?;
+    let stamp = to.metadata()?;
+    drop(to);
+    check_spliced(source, &guard.0, edits)?;
+    files::same_owner(&source.like, &guard.0);
+    Ok(Some((guard, stamp)))
+}
+
+fn check_spliced(source: &mut Source, copy: &Path, edits: &Values) -> Result<(), FileError> {
+    let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
+    let mut again = open_as(copy, Some(source.kind)).map_err(|_| FileError::NotBack)?;
+    let now = apart(&mut again, &fields)?.ok_or(FileError::NotBack)?;
+    if again.kind != source.kind || !same_values(&now.values(&fields)?, edits) {
+        return Err(FileError::NotBack);
+    }
+    let same = match &now {
+        Apart::Atoms(after, _) => {
+            let before = atoms::tags(&mut source.file)?.ok_or(FileError::NotBack)?;
+            atoms::others_kept(
+                (&mut source.file, &before),
+                (&mut again.file, after),
+                &fields,
+            )?
+        }
+        Apart::Frames(_) => {
+            let (was, is) = (
+                source.head.as_ref().or(source.chunk.as_ref().map(|c| &c.1)),
+                again.head.as_ref().or(again.chunk.as_ref().map(|c| &c.1)),
+            );
+            was.zip(is)
+                .is_some_and(|(was, is)| id3::others_kept(was, is, &fields))
+                && match (&source.head, &again.head) {
+                    (Some(a), Some(b)) => {
+                        let ends = (source.like.len(), again.like.len());
+                        let (a, b) = (a.bytes.len() as u64, b.bytes.len() as u64);
+                        sound::equal(&mut source.file, a..ends.0, &mut again.file, b..ends.1)?
+                    }
+                    _ => sound::same(source.kind, &mut source.file, &mut again.file)?,
+                }
+        }
+    };
+    forget(&again.file);
+    forget(&source.file);
+    if same {
+        Ok(())
+    } else {
+        Err(FileError::OthersLost("an entry of its tag".to_owned()))
+    }
+}
+
+fn may_splice(kind: FileType, e: &FileError) -> bool {
+    matches!(
+        kind,
+        FileType::Mpeg | FileType::Mp4 | FileType::Wav | FileType::Aiff
+    ) && matches!(
+        e,
+        FileError::OthersLost(_)
+            | FileError::Damaged
+            | FileError::Unreadable
+            | FileError::Unsaved
+            | FileError::NotBack
+            | FileError::SoundChanged
+    )
 }
 
 struct Copy(PathBuf);
@@ -1159,7 +1316,13 @@ pub fn write(path: &Path, edits: &Values) -> Result<(), FileError> {
     if source.like.permissions().readonly() {
         return Err(FileError::ReadOnly);
     }
-    let made = rewritten(path, &mut source, edits);
+    let mut made = rewritten(path, &mut source, edits);
+    if let Err(e) = &made
+        && may_splice(source.kind, e)
+        && let Ok(Some(done)) = spliced(path, &mut source, edits)
+    {
+        made = Ok(done);
+    }
     #[cfg(test)]
     if let Some(meanwhile) = MEANWHILE.take() {
         meanwhile(path);
@@ -1489,13 +1652,14 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_that_cannot_be_read_is_skipped_in_plain_words() {
-        let mut file = tag(&[("TALB", vec![1, 0x4E, 0x2D, 0x65, 0x87])]);
+    fn a_text_no_reader_takes_does_not_stop_a_write() {
+        let album = vec![1, 0x4E, 0x2D, 0x65, 0x87];
+        let mut file = tag(&[("TALB", album.clone())]);
         file.extend(mp3());
         let (_d, path) = put("order", &file);
-        let done = write(&path, &vec![one(Field::Title, "X")]);
-        assert_eq!(done, Err(FileError::Unreadable));
-        assert_eq!(std::fs::read(&path).expect("read"), file);
+        assert_eq!(write(&path, &vec![one(Field::Title, "X")]), Ok(()));
+        let after = std::fs::read(&path).expect("read");
+        assert!(after.windows(album.len()).any(|w| w == album), "the album");
     }
 
     #[test]
