@@ -40,6 +40,8 @@ means nothing has been released yet.
   longer comes back among the certain fixes.
 - **File names such as "Artist - Album Tr 11" give the track number.** They were suggested as titles. When
   one file alone has no number and one number is missing, it gets that one.
+- **A number in the artist's name is no longer taken for the track number.** A file named "40 Lanterns - Copper"
+  was suggested as track 40.
 - **More albums find their match on MusicBrainz.** Albums with missing songs are found too, and the release
   that fits the most files comes first.
 - **Albums called "+" or "( )" get covers.** A title made only of signs was taken for no title.

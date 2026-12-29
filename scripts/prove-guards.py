@@ -3128,6 +3128,22 @@ MUTATIONS = [
         "called.iter().any(|n| n.id == one.id)",
     ),
     (
+        "the number in an artist's name taken for the track number",
+        "lib|tidy::parse::tests::the_number_an_artist_is_named_with",
+        "right: [(None, ",
+        "tidy/parse.rs",
+        "        if artists.iter().any(|a| led_by(stem, a)) {",
+        "        if false && artists.iter().any(|a| led_by(stem, a)) {",
+    ),
+    (
+        "a track number lost because the artist's name is that number",
+        "lib|tidy::parse::tests::the_number_an_artist_is_named_with",
+        "12 - Copper by 12",
+        "tidy/parse.rs",
+        "        && artist.chars().any(char::is_alphabetic)\n",
+        "",
+    ),
+    (
         "a number guessed when two are missing",
         "lib|tidy::parse::tests::the_one_file_without_a_number_gets_the_number_that_is_missing",
         "two numbers are missing",

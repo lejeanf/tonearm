@@ -241,7 +241,11 @@ pub fn named(g: &Group) -> Vec<Named> {
         format!("{artist} {album}"),
         format!("{} {}", g.filing_artist(), g.album),
     ];
-    names_of(&stems, &[&album, &g.album, &both[0], &both[1]])
+    names_of(
+        &stems,
+        &[&album, &g.album, &both[0], &both[1]],
+        &[&artist, g.filing_artist()],
+    )
 }
 
 pub(super) fn bad(v: &str) -> bool {

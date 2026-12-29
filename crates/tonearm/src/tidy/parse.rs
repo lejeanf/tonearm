@@ -75,8 +75,26 @@ fn numbered_end(stem: &str) -> Option<(String, u16, bool)> {
     Some((title.to_owned(), track, marked))
 }
 
-pub fn names_of(stems: &[&str], known: &[&str]) -> Vec<Named> {
+fn led_by(stem: &str, artist: &str) -> bool {
+    let (stem, artist) = (
+        stem.trim().replace('_', " ").to_lowercase(),
+        artist.trim().to_lowercase(),
+    );
+    artist.starts_with(|c: char| c.is_ascii_digit())
+        && artist.chars().any(char::is_alphabetic)
+        && stem
+            .strip_prefix(&artist)
+            .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+}
+
+pub fn names_of(stems: &[&str], known: &[&str], artists: &[&str]) -> Vec<Named> {
     let read = |stem: &&str| {
+        if artists.iter().any(|a| led_by(stem, a)) {
+            return Named {
+                title: stem.trim().replace('_', " "),
+                ..Named::default()
+            };
+        }
         let (disc, track, title) = parse_file_name(stem);
         Named { disc, track, title }
     };
@@ -213,7 +231,11 @@ mod tests {
     }
 
     fn named(stems: &[&str], known: &[&str]) -> Vec<(Option<u16>, String)> {
-        let read = names_of(stems, known);
+        named_by(stems, known, "")
+    }
+
+    fn named_by(stems: &[&str], known: &[&str], artist: &str) -> Vec<(Option<u16>, String)> {
+        let read = names_of(stems, known, &[artist]);
         read.into_iter().map(|n| (n.track, n.title)).collect()
     }
 
@@ -251,6 +273,36 @@ mod tests {
     }
 
     #[test]
+    fn the_number_an_artist_is_named_with_is_no_track_number() {
+        let whole = |t: &str| (None, t.to_owned());
+        for stem in ["40 Lanterns - Copper", "40_lanterns_-_Copper"] {
+            let read = named_by(&[stem], &[], "40 Lanterns");
+            assert_eq!(read, [whole(&stem.replace('_', " "))]);
+        }
+        assert_eq!(
+            named_by(
+                &[
+                    "40 Lanterns - Slow River Tr 1",
+                    "40 Lanterns - Slow River Tr 2"
+                ],
+                &["Slow River"],
+                "40 Lanterns"
+            ),
+            [(Some(1), String::new()), (Some(2), String::new())],
+            "the number at the end is the track"
+        );
+        for (stem, artist, track) in [
+            ("40 Lanternship", "40 Lanterns", 40),
+            ("07 - 40 Lanterns - Copper", "40 Lanterns", 7),
+            ("12 - Copper", "12", 12),
+            ("12 - Copper", "", 12),
+        ] {
+            let read = named_by(&[stem], &[], artist);
+            assert_eq!(read[0].0, Some(track), "{stem} by {artist}");
+        }
+    }
+
+    #[test]
     fn the_one_file_without_a_number_gets_the_number_that_is_missing() {
         let stems = |of: &[&str]| -> Vec<String> {
             of.iter()
@@ -260,7 +312,7 @@ mod tests {
         let read = |of: &[&str]| -> Vec<(Option<u16>, String)> {
             let all = stems(of);
             let all: Vec<&str> = all.iter().map(String::as_str).collect();
-            let named = names_of(&all, &["Slow River"]);
+            let named = names_of(&all, &["Slow River"], &[]);
             named.into_iter().map(|n| (n.track, n.title)).collect()
         };
         let none = String::new;
