@@ -223,6 +223,13 @@ pub fn id3v2(version: u8, frames: &[u8]) -> Vec<u8> {
     v
 }
 
+pub fn short_frame(id: &str, body: &[u8]) -> Vec<u8> {
+    let mut v = id.as_bytes().to_vec();
+    v.extend(&(body.len() as u32).to_be_bytes()[1..]);
+    v.extend(body);
+    v
+}
+
 pub fn mpeg(len: usize) -> Vec<u8> {
     let mut v = Vec::new();
     for n in 0..len.div_ceil(417).max(4) {
@@ -357,6 +364,30 @@ pub fn flac_block(kind: u8, last: bool, body: &[u8]) -> Vec<u8> {
     let mut v = vec![kind | if last { 0x80 } else { 0 }];
     v.extend(&(body.len() as u32).to_be_bytes()[1..]);
     v.extend(body);
+    v
+}
+
+pub fn cover_block(kind: u32, label: &[u8], words: &str, data: &[u8]) -> Vec<u8> {
+    let mut v = kind.to_be_bytes().to_vec();
+    for part in [label, words.as_bytes()] {
+        v.extend((part.len() as u32).to_be_bytes());
+        v.extend(part);
+    }
+    for n in [300u32, 300, 24, 0, data.len() as u32] {
+        v.extend(n.to_be_bytes());
+    }
+    v.extend(data);
+    v
+}
+
+pub fn flac_of(blocks: &[(u8, Vec<u8>)], sound: usize) -> Vec<u8> {
+    let mut v = b"fLaC".to_vec();
+    v.extend(flac_block(0, false, &streaminfo()));
+    for (i, (kind, body)) in blocks.iter().enumerate() {
+        v.extend(flac_block(*kind, i + 1 == blocks.len(), body));
+    }
+    v.extend([0xFF, 0xF8, 0xC4, 0x08]);
+    v.extend(noise(11, sound.max(64)));
     v
 }
 

@@ -23,11 +23,28 @@ pub enum FileError {
     Unsaved,
     OthersLost(String),
     SoundChanged,
+    Changes(&'static str),
+    Damaged,
     NotBack,
     Other(String),
 }
 
 impl FileError {
+    pub fn for_good(&self) -> bool {
+        matches!(
+            self,
+            Self::TooLarge
+                | Self::Unsupported
+                | Self::Unreadable
+                | Self::Unsaved
+                | Self::OthersLost(_)
+                | Self::SoundChanged
+                | Self::Changes(_)
+                | Self::Damaged
+                | Self::NotBack
+        )
+    }
+
     pub fn worth_retrying(&self) -> bool {
         matches!(
             self,
@@ -79,6 +96,8 @@ impl std::fmt::Display for FileError {
                 return write!(f, "rewriting it would lose a tag it holds ({what})");
             }
             Self::SoundChanged => "rewriting it would change the sound",
+            Self::Changes(what) => return write!(f, "rewriting it would change {what}"),
+            Self::Damaged => "its tag is damaged and cannot be read to its end",
             Self::NotBack => "the new value did not read back",
         })
     }

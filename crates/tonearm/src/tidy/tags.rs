@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::hash::{Hash as _, Hasher as _};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
@@ -6,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, FileType};
-use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
+use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, Id3v2Version, TextInformationFrame};
 use lofty::io::{FileLike, Length, Truncate};
 use lofty::ogg::OggPictureStorage as _;
 use lofty::ogg::tag::VorbisComments;
@@ -164,6 +165,54 @@ impl Format for Id3v2Tag {
         self
     }
 
+    fn edited(&self, edits: &Values) -> Option<Self> {
+        let holds = |frame: &Frame<'static>| {
+            let mut alone = Self::default();
+            alone.insert(frame.clone());
+            let (_, generic) = alone.split_tag();
+            edits.iter().any(|(field, _)| {
+                generic.items().any(|i| {
+                    i.key() == field.key() || field.total().is_some_and(|total| i.key() == total)
+                })
+            })
+        };
+        let (mut kept, mut named) = (self.clone(), self.clone());
+        kept.retain(|f| !holds(f));
+        named.retain(|f| holds(f));
+        let (rest, mut generic) = named.split_tag();
+        for (field, new) in edits {
+            generic.remove_key(field.key());
+            if let Some(total) = field.total().filter(|_| new.is_empty()) {
+                generic.remove_key(total);
+            }
+            for v in new {
+                generic.push_unchecked(TagItem::new(field.key(), ItemValue::Text(v.clone())));
+            }
+        }
+        for frame in rest.merge_tag(generic) {
+            kept.insert(frame);
+        }
+        for (field, new) in edits {
+            let id = match field {
+                Field::Track => "TRCK",
+                Field::Disc => "TPOS",
+                _ => continue,
+            };
+            let old = self.get_text(&FrameId::Valid(Cow::Borrowed(id)));
+            if let [new] = new.as_slice()
+                && let Some((_, total)) = old.and_then(|t| t.split_once('/'))
+                && total.trim().parse::<u32>().is_ok()
+            {
+                kept.insert(Frame::Text(TextInformationFrame::new(
+                    FrameId::Valid(Cow::Borrowed(id)),
+                    lofty::TextEncoding::UTF8,
+                    format!("{new}/{total}"),
+                )));
+            }
+        }
+        Some(kept.finish(edits))
+    }
+
     fn options(&self) -> WriteOptions {
         let mut o = WriteOptions::default();
         if self.original_version() == Id3v2Version::V3 {
@@ -201,8 +250,22 @@ impl Format for VorbisComments {
                 .filter(|(k, _)| k.eq_ignore_ascii_case(key) || named(k))
                 .map(|(k, _)| k.to_owned())
                 .collect();
+            let total = field.total().filter(|_| !new.is_empty()).and_then(|total| {
+                let known = tag.items().any(|(k, _)| {
+                    ItemKey::from_key(TagType::VorbisComments, &k.to_ascii_uppercase())
+                        == Some(total)
+                });
+                let said = tag
+                    .items()
+                    .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .find_map(|(_, v)| v.split_once('/')?.1.parse::<u32>().ok())?;
+                (!known).then_some((total.map_key(TagType::VorbisComments)?, said))
+            });
             for old in spelled {
                 let _ = tag.remove(&old).count();
+            }
+            if let Some((total, said)) = total {
+                tag.push(total.to_owned(), said.to_string());
             }
             for value in new {
                 tag.push(key.to_owned(), value.clone());
@@ -451,11 +514,25 @@ where
     keys.extend(&cleared);
     let mut others = rest.prints();
     others.extend(audio.loose());
+    let mut totals: Vec<(ItemKey, u32)> = Vec::new();
     others.extend(
         generic
             .items()
             .filter(|i| !keys.contains(&i.key()))
             .filter(|i| i.value().text().is_none_or(|t| !t.is_empty()))
+            .filter(|i| {
+                let total = fields.iter().any(|f| f.total() == Some(i.key()));
+                !total
+                    || i.value()
+                        .text()
+                        .and_then(|t| t.trim().parse::<u32>().ok())
+                        .is_some_and(|n| {
+                            let said = (i.key(), n);
+                            let new = !totals.contains(&said);
+                            totals.push(said);
+                            new
+                        })
+            })
             .map(|i| {
                 let name = i.key().map_key(A::Tag::TYPE);
                 (
@@ -506,6 +583,52 @@ where
     Ok(seen)
 }
 
+fn commented(kind: FileType) -> bool {
+    matches!(kind, FileType::Flac | FileType::Vorbis | FileType::Opus)
+}
+
+fn saved(
+    kind: FileType,
+    copy: &mut File,
+    lead: u64,
+    junk: bool,
+    fields: &[Field],
+    edits: &Values,
+) -> Result<Seen, FileError> {
+    if !commented(kind) {
+        return pass_any(
+            kind,
+            &mut Behind::new(copy, lead),
+            junk,
+            fields,
+            Some(edits),
+        );
+    }
+    let seen = pass_in(
+        kind,
+        &mut Behind::new(copy, lead),
+        junk,
+        fields,
+        None,
+        ParsingMode::Strict,
+    )?;
+    let covers = match kind {
+        FileType::Flac => sound::hide_covers(copy, lead)?,
+        _ => None,
+    };
+    pass_any(
+        kind,
+        &mut Behind::new(copy, lead),
+        junk,
+        fields,
+        Some(edits),
+    )?;
+    if let Some(hidden) = covers {
+        sound::show_covers(copy, lead, hidden)?;
+    }
+    Ok(seen)
+}
+
 fn pass_any<F: FileLike>(
     kind: FileType,
     file: &mut F,
@@ -528,8 +651,10 @@ fn pass_in<F: FileLike>(
     edits: Option<&Values>,
     mode: ParsingMode,
 ) -> Result<Seen, FileError> {
+    let as_spelled = edits.is_some() && commented(kind);
     let parse = ParseOptions::new()
         .read_properties(false)
+        .implicit_conversions(!as_spelled)
         .parsing_mode(mode)
         .max_junk_bytes(if junk {
             id3::JUNK_WINDOW
@@ -661,6 +786,12 @@ fn open(path: &Path) -> Result<Source, FileError> {
         None => Probe::new(std::io::BufReader::new(&mut file))
             .guess_file_type()?
             .file_type(),
+    };
+    let told = match &head {
+        Some(head) if named == Some(FileType::Mpeg) && id3::sound_follows(&mut file, head)? => {
+            named
+        }
+        _ => told,
     };
     let kind = told.or(named).ok_or(FileError::Unsupported)?;
     if told.is_none() && kind != FileType::Mpeg {
@@ -802,6 +933,10 @@ fn holds(
     if !same_values(&now.values, edits) {
         return Err(FileError::NotBack);
     }
+    let held = source.head.as_ref().or(source.chunk.as_ref().map(|c| &c.1));
+    if held.is_some_and(id3::damaged) {
+        return Err(FileError::Damaged);
+    }
     if let Some(what) = now.lost(before, &fields) {
         return Err(FileError::OthersLost(what));
     }
@@ -843,6 +978,11 @@ fn holds(
         if !sound::keeps_ape(&mut source.file, again, &edited)? {
             return Err(FileError::OthersLost("an item of the APE tag".to_owned()));
         }
+    }
+    if source.kind == FileType::Flac
+        && let Some(what) = sound::changed_block(&mut source.file, again)?
+    {
+        return Err(FileError::Changes(what));
     }
     if !sound::same(source.kind, &mut source.file, again)? {
         return Err(FileError::SoundChanged);
@@ -944,13 +1084,13 @@ fn rewritten(
         FileType::Mpeg => sound::cut_lyrics3(&mut copy)?,
         _ => None,
     };
-    let mut behind = Behind::new(&mut copy, source.lead);
-    let before = pass_any(
+    let before = saved(
         source.kind,
-        &mut behind,
+        &mut copy,
+        source.lead,
         source.head.is_some(),
         &fields,
-        Some(edits),
+        edits,
     )?;
     let original = source.head.as_ref().or(source.chunk.as_ref().map(|c| &c.1));
     id3::put_back(
@@ -1240,7 +1380,7 @@ mod tests {
     fn a_tag_that_cannot_be_walked_to_its_end_is_not_repaired() {
         let twice = b"\x002013\x002013".to_vec();
         let whole = tag(&[("TYER", twice.clone())]);
-        let cut = tag(&[("TYER", twice), ("TT2\0", latin("keep me"))]);
+        let cut = tag(&[("TYER", twice), ("TT2!", latin("keep me"))]);
         for (name, tag, mended) in [("whole", whole, true), ("cut", cut, false)] {
             let (_d, path) = put("walk", &[tag, mp3()].concat());
             let mut file = File::open(&path).expect("open");
