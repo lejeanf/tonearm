@@ -1460,14 +1460,14 @@ mod tests {
     async fn an_artist_is_certain_only_when_every_result_agrees() {
         let g = only(vec![untagged_by("Band", "Record")]);
         for (artists, count, certain, why) in [
-            (&[ID; 5][..], 5, true, "one artist"),
+            (&[ID; 8][..], 8, true, "one artist"),
             (
-                &[ID, ID, ID, ID, OTHER][..],
-                5,
+                &[ID, ID, ID, ID, ID, ID, ID, OTHER][..],
+                8,
                 false,
                 "a namesake further down",
             ),
-            (&[ID; 5][..], 200, false, "more results than were read"),
+            (&[ID; 8][..], 200, false, "more results than were read"),
         ] {
             let (http, _) = musicbrainz(named_alike(artists, count)).await;
             let found = online(&http, "http://musicbrainz.org", &g).await.unwrap();

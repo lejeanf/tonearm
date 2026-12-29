@@ -1856,9 +1856,9 @@ MUTATIONS = [
         "added.iter().any(|k| k.id != *id)",
     ),
     (
-        "a year written twice makes the MP3 unwritable",
+        "a year written twice no longer read",
         "tag_quirks|a_year_written_twice_does_not_stop_a_write",
-        "Unreadable",
+        "(Year, [])",
         "tidy/id3.rs",
         " | one_date(&mut raw)",
         "",
