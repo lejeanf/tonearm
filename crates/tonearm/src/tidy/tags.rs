@@ -280,6 +280,14 @@ impl Format for VorbisComments {
             .collect()
     }
 
+    fn odd_number(&self, field: Field) -> Option<(String, Option<String>)> {
+        let text = self.items().find(|(k, _)| stands_in(k, field))?.1;
+        let (number, total) = text.split_once('/').unwrap_or((text, ""));
+        let total = total.trim().parse::<u32>().ok();
+        let number = number.trim().to_owned();
+        (!number.is_empty()).then(|| (number, total.map(|t| t.to_string())))
+    }
+
     fn edited(&self, edits: &Values) -> Option<Self> {
         let mut tag = self.clone();
         for (field, new) in edits {
@@ -300,7 +308,7 @@ impl Format for VorbisComments {
                 });
                 let said = tag
                     .items()
-                    .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .filter(|(k, _)| k.eq_ignore_ascii_case(key) || stands_in(k, *field))
                     .find_map(|(_, v)| v.split_once('/')?.1.parse::<u32>().ok())?;
                 (!known).then_some((total.map_key(TagType::VorbisComments)?, said))
             });
@@ -892,7 +900,21 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, FileError> {
     must_be_off();
     let _span = about(path);
     let mut source = open(path)?;
-    let alone = match apart(&mut source, fields) {
+    let mut values = said(&mut source, fields)?;
+    if matches!(source.kind, FileType::Mpeg | FileType::Wav | FileType::Aiff) {
+        for (field, held) in &mut values {
+            match field {
+                Field::Genre => held.dedup(),
+                Field::Year => held.truncate(1),
+                _ => {}
+            }
+        }
+    }
+    Ok(values)
+}
+
+fn said(source: &mut Source, fields: &[Field]) -> Result<Values, FileError> {
+    let alone = match apart(source, fields) {
         Ok(Some(tags)) => tags.values(fields).ok(),
         _ => None,
     };

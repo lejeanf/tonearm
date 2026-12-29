@@ -25,6 +25,8 @@ means nothing has been released yet.
 - **MP3 files with only an old ID3v1 tag keep their title and artist.** Writing one tag, such as a MusicBrainz
   id, made the player forget the others. They are now copied into the new tag.
 - **Genres of old iTunes files keep their name.** They could turn into a number such as (17) after a write.
+- **Undo brings back what a file said on more files.** It could be refused on M4A files, and it could lose
+  the disc number of a FLAC file that holds it under another name.
 
 ## [1.4.0] - 2026-12-29
 
