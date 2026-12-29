@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-29
+
 ### Fixed
 
 - **Tags are written to more files that were refused.** MP3 files with the same cover twice ("would
