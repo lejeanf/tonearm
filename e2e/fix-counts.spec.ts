@@ -37,8 +37,7 @@ test("each Music chip shows the number its page shows", async ({ page }) => {
   await expect(page.getByRole("list").first()).toBeVisible();
   const heads = await page.locator("h2").allTextContents();
   const listed = heads
-    .filter((h) => /^(Ready to fix|Needs you) · /.test(h))
-    .map((h) => Number(h.match(/· (\d+)/)?.[1] ?? 0))
+    .map((h) => Number(h.match(/^(?:Needs you · (\d+)|(\d+) albums? to fix)/)?.slice(1).find(Boolean) ?? 0))
     .reduce((a, b) => a + b, 0);
   expect(listed, heads.join(" | ")).toBe(albums);
 

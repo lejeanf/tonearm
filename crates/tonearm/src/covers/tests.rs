@@ -134,6 +134,17 @@ fn cand(id: &str, source: &str) -> Candidate {
 }
 
 #[test]
+fn an_artist_named_with_marks_only_is_searched_for() {
+    let names = |artist: &str| sources::search_names(artist, "Louden").0;
+    for artist in ["!!!", "+/-", "\u{2020}\u{2020}\u{2020}"] {
+        assert_eq!(names(artist), artist);
+    }
+    for nobody in ["", " ", "?", "???", "-", "Unknown Artist"] {
+        assert_eq!(names(nobody), "", "{nobody:?}");
+    }
+}
+
+#[test]
 fn candidates_of_dropped_sources_are_forgotten() {
     let album = |id: &str| CoverAlbum {
         id: id.into(),

@@ -17,6 +17,7 @@ pub struct Group {
     pub year: Option<u16>,
     pub songs: Vec<DbSong>,
     pub issues: BTreeSet<Issue>,
+    pub swapped: bool,
 }
 
 impl Group {
@@ -62,6 +63,19 @@ pub fn is_placeholder(v: &str) -> bool {
             .map(|r| r.trim_start_matches([' ', '_', '-']))
             .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
     })
+}
+
+fn no_artist_id(s: &DbSong) -> bool {
+    s.mb_album_artist.is_empty() && (!s.album_artist.trim().is_empty() || s.mb_artist.is_empty())
+}
+
+pub fn same_words(a: &str, b: &str) -> bool {
+    let (x, y) = (spelling_key(a), spelling_key(b));
+    if x.is_empty() && y.is_empty() {
+        !a.trim().is_empty() && fold(a.trim()) == fold(b.trim())
+    } else {
+        x == y
+    }
 }
 
 pub fn known_artist<'a>(song: &'a DbSong, dir: &'a str, name: &str) -> Option<&'a str> {
@@ -156,7 +170,10 @@ fn issues_of(g: &Group, misspelled: &BTreeSet<&str>) -> BTreeSet<Issue> {
         miss(multi && s.disc == 0, Issue::Disc);
         miss(s.year.is_none(), Issue::Year);
         miss(s.genre.trim().is_empty(), Issue::Genre);
-        miss(s.mb_track.is_empty() || s.mb_album.is_empty(), Issue::MbId);
+        miss(
+            s.mb_track.is_empty() || s.mb_album.is_empty() || no_artist_id(s),
+            Issue::MbId,
+        );
         miss(
             [&s.title, &s.artist, &s.album_artist, &s.album]
                 .iter()
@@ -241,12 +258,67 @@ pub fn analyze(songs: Vec<DbSong>) -> (Vec<Group>, Vec<SpellingGroup>) {
                 year: common(years.iter().map(String::as_str)).0.parse().ok(),
                 songs,
                 issues: BTreeSet::new(),
+                swapped: false,
             };
             g.issues = issues_of(&g, &misspelled);
             out.push(g);
         }
     }
+    mark_swapped(&mut out);
     (out, spellings)
+}
+
+fn mark_swapped(groups: &mut [Group]) {
+    let above = |g: &Group| g.dir.rsplit_once('/').map_or("", |d| d.0).to_owned();
+    let mut alike: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut beside: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
+    let mut dated: BTreeMap<(String, u16), BTreeSet<&str>> = BTreeMap::new();
+    for (i, g) in groups.iter().enumerate() {
+        let album = fold(g.album.trim());
+        if let Some(year) = g.year {
+            dated
+                .entry((album.clone(), year))
+                .or_default()
+                .insert(&g.id);
+        }
+        beside.entry((above(g), album)).or_default().insert(&g.id);
+        if let [s] = g.songs.as_slice()
+            && s.track > 0
+            && [&s.title, &s.album].iter().all(|v| !v.trim().is_empty())
+        {
+            alike
+                .entry((above(g), fold(s.title.trim())))
+                .or_default()
+                .push(i);
+        }
+    }
+    let mut swapped = Vec::new();
+    for ((dir, title), members) in alike {
+        let numbers: BTreeSet<_> = members
+            .iter()
+            .map(|i| (groups[*i].songs[0].disc.max(1), groups[*i].songs[0].track))
+            .collect();
+        let albums: BTreeSet<String> = members
+            .iter()
+            .map(|i| fold(groups[*i].album.trim()))
+            .collect();
+        let repeated = numbers.len() > 1 && albums.len() > 1;
+        for i in members {
+            let g = &groups[i];
+            let other = |ids: Option<&BTreeSet<&str>>| {
+                ids.is_some_and(|ids| ids.iter().any(|id| *id != g.id))
+            };
+            let put_right = other(beside.get(&(dir.clone(), title.clone())))
+                || g.year
+                    .is_some_and(|y| other(dated.get(&(title.clone(), y))));
+            if repeated || put_right {
+                swapped.push(i);
+            }
+        }
+    }
+    for i in swapped {
+        groups[i].swapped = true;
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +337,7 @@ pub(crate) mod tests {
             genre: "Rock".into(),
             mb_track: "t".into(),
             mb_album: "a".into(),
+            mb_album_artist: "i".into(),
             ..DbSong::default()
         }
     }

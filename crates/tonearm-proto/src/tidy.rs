@@ -44,6 +44,9 @@ impl Issue {
     }
 }
 
+pub const BY_ARTIST: &str = "Artist only, from MusicBrainz";
+pub const BY_TRACK_ARTIST: &str = "Album artist from the tracks and folder";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueCount {
     pub issue: Issue,

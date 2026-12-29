@@ -42,6 +42,7 @@ async fn main() -> Result<()> {
         "titles" => titles_library(),
         "garbled" => garbled_library(),
         "contact" => contact_library(),
+        "swapped" => swapped_library(),
         "genres" => genres_library(),
         "scale" => generated_library(3000, 40_000),
         size if size.starts_with("copies:") => copies_library(size[7..].parse()?),
@@ -265,6 +266,21 @@ fn garbled_library() -> Vec<FakeSong> {
         }
     }
     out
+}
+
+fn swapped_library() -> Vec<FakeSong> {
+    let song = |dir: &str, track: u16, title: &str, album: &str, secs: u32| {
+        FakeSong::new(&format!("!!!/{dir}/01.flac"), title, "!!!", album, secs)
+            .track(track)
+            .date("2008")
+            .genre("Pop")
+    };
+    vec![
+        song("2004 - Loud Hall", 1, "Doorway", "Loud Hall", 200),
+        song("2008 - Slow River", 2, "Paper Boats", "Slow River", 210),
+        song("2008 - Tin Roof", 3, "Paper Boats", "Tin Roof", 220),
+        song("2008 - Last Bus", 4, "Paper Boats", "Last Bus", 230),
+    ]
 }
 
 fn contact_library() -> Vec<FakeSong> {

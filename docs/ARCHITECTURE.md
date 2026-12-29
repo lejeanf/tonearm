@@ -1035,8 +1035,12 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   MusicBrainz id; mixed album artist or year; placeholder names ("Unknown Album", "Track 01");
   an artist spelled several ways (same name without case, accents, punctuation, "The" and
   "&"/"and"; the most used spelling counts as right).
+  A MusicBrainz id counts as missing too when the library would not see the artist's: with an
+  album artist tag only `MUSICBRAINZ_ALBUMARTISTID` counts, else either artist id does.
 - **Suggestions,** only on request: by the tagged MusicBrainz release id; else a release search
-  by name and track count, reading the best three. Without that, values are read from the file
+  by name and track count, reading the best three. An artist made of marks only (`!!!`, `+/-`)
+  is part of the search; question marks and dashes stand for nobody. A release that would change
+  nothing is not offered. Without that, values are read from the file
   and folder names. A candidate fills what is missing or inconsistent and leaves good values
   alone. It is **confident** only when every file matches a track whose length is within 3 s
   (a search match also needs the same track count), and no other confident release would give
@@ -1047,6 +1051,28 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   to the summary the album list shows (`Sure`), and are unpacked for the one album that is
   opened or fixed. The file is written by streaming on a blocking thread and read by
   streaming, so neither holds its text.
+  A lookup saved under older rules (`RULES` in `tidy/mod.rs`) is forgotten when the server
+  starts unless it was certain; raise it when a change finds more than before.
+- **The artist alone** (`suggest::from_same_album`) is certain when a release found has the
+  album's artist and title but not its lengths or tracks (another edition): only a missing album
+  artist and the MusicBrainz artist id are written. It asks once more for every release of these
+  names, up to 100: when two artists share the name, or there are more, nothing is certain. Nor is
+  it for an album named after its artist, a release credited to several artists, or files that
+  already carry another id for the artist.
+- **A missing album artist** (`suggest::from_track_artist`) is certain without a lookup when all
+  tracks have one artist and the folder above, or `Artist - ` in the album's folder, names it. The
+  tracks' MusicBrainz artist id is written with it, because the library reads the album artist's
+  id once there is an album artist. A certain MusicBrainz match comes first.
+- **Title and album swapped** (`analyze::mark_swapped`): folders of one track beside each other
+  with the same title, another album and another track number are taken for one album whose two
+  tags were exchanged. So is a folder of one track whose title is the album of another folder
+  beside it, or of the same year elsewhere: the rest of such an album when a part was put right.
+  The recording is searched by the album tag on a release named as the title tag. It is certain
+  when the release has that title at that number and the length is within 3 s; a track named after
+  its album proves too little, so the release's artist must then be the one in the tags. An answer
+  that is not certain is listed after those of the usual search. Title, artist, album artist,
+  album and ids are then replaced. The album artist is never taken from such a folder, nor from
+  one whose stored lookup came from this search.
 - **Titles that repeat the number and artist** (`parse::embedded`) are an issue of their own.
   When every track of an album has one, the artist is one its tags or folders know and the
   numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
@@ -2872,8 +2898,8 @@ earlier, it shows *Loading…* and appears when the chunk does.
   merges small shared chunks greedily while one more request seems dearer than the bytes it
   saves; its default (16 KiB) made a tab load code only other tabs use whenever a change tipped
   a merge (Radios went from 285.5 to 299.5 KB with a Duplicates change). The script passes
-  `--request-cost 7168`: about 13 chunks instead of 7, and every tab's first load lower
-  (Radios 277.7, Music 302.0, Settings 232.8, Player 279.1 KB). Every file of one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
+  `--request-cost 5120`, which leaves every first load at least 3 KB under its limit (Radios
+  281.6, Music 294.1, Settings 236.3, Player 289.6, Podcasts 299.2 KB; at 7168 Music went over). Every file of one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller. A `RUSTFLAGS` variable replaces that list and breaks
   the build.

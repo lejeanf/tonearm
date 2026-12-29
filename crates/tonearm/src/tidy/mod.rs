@@ -36,6 +36,7 @@ use crate::stop::Stop;
 
 const LOOKUPS_FILE: &str = "tidy-lookups.json";
 const SAVE_EVERY: u32 = 10;
+const RULES: u32 = 2;
 pub struct Config {
     pub mpd: Option<Client>,
     pub music_root: Option<PathBuf>,
@@ -60,12 +61,15 @@ struct Found {
     tags: u32,
     state: Lookup,
     sure: Option<Sure>,
+    swapped: bool,
     packed: Vec<u8>,
     note: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
+    #[serde(default)]
+    rules: u32,
     tags: u32,
     state: Lookup,
     candidates: Vec<FixCandidate>,
@@ -83,6 +87,7 @@ impl Found {
             tags,
             state,
             sure,
+            swapped: candidates.iter().any(|c| c.source == suggest::BY_SWAP),
             packed: Self::pack(&candidates),
             note,
         }
@@ -111,6 +116,7 @@ impl Found {
 impl Serialize for Found {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         Stored {
+            rules: RULES,
             tags: self.tags,
             state: self.state,
             candidates: self.candidates(),
@@ -120,10 +126,9 @@ impl Serialize for Found {
     }
 }
 
-impl<'de> Deserialize<'de> for Found {
-    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        let s = Stored::deserialize(from)?;
-        Ok(Self::new(s.tags, s.state, s.candidates, s.note))
+impl From<Stored> for Found {
+    fn from(s: Stored) -> Self {
+        Self::new(s.tags, s.state, s.candidates, s.note)
     }
 }
 
@@ -184,22 +189,31 @@ fn tags_of(g: &Group) -> u32 {
             all.push('\u{1f}');
         }
         all.push_str(&format!("{}.{}.{:?};", s.disc, s.track, s.year));
+        if !s.mb_album_artist.is_empty() {
+            all.push_str(&s.mb_album_artist);
+            all.push('\u{1e}');
+        }
     }
     fnv(&all)
 }
 
 impl Tidy {
     pub fn new(cfg: Config) -> Arc<Self> {
-        let mut found: HashMap<String, Found> = cfg
+        let stored: HashMap<String, Stored> = cfg
             .state_dir
             .as_ref()
             .map(|d| crate::fsutil::load_json(&d.join(LOOKUPS_FILE)))
             .unwrap_or_default();
-        found.retain(|_, f| {
-            f.candidates()
-                .iter()
-                .all(|c| c.changes.iter().all(edit::fits))
-        });
+        let found: HashMap<String, Found> = stored
+            .into_iter()
+            .filter(|(_, f)| f.rules == RULES || f.state == Lookup::Confident)
+            .filter(|(_, f)| {
+                f.candidates
+                    .iter()
+                    .all(|c| c.changes.iter().all(edit::fits))
+            })
+            .map(|(id, f)| (id, f.into()))
+            .collect();
         let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
             work: Arc::new(work::TidyJob::resumed(again.status())),
@@ -348,6 +362,13 @@ impl Tidy {
         Self::summed(f.tags, changes)
     }
 
+    fn track_artist(g: &Group, found: Option<&Found>) -> Option<FixCandidate> {
+        if found.is_some_and(|f| f.swapped && f.tags == tags_of(g)) {
+            return None;
+        }
+        suggest::from_track_artist(g)
+    }
+
     fn sure(g: &Group, found: Option<&Found>) -> Option<Sure> {
         if let Some(c) = suggest::from_titles(g) {
             return Self::summed(tags_of(g), c.changes).map(|s| s.0);
@@ -356,7 +377,11 @@ impl Tidy {
             Some(c) if c.confident => Self::summed(tags_of(g), c.changes).map(|s| s.0),
             _ => found
                 .filter(|f| f.state == Lookup::Confident && f.tags == tags_of(g))
-                .and_then(|f| f.sure.clone()),
+                .and_then(|f| f.sure.clone())
+                .or_else(|| {
+                    let c = Self::track_artist(g, found)?;
+                    Self::summed(tags_of(g), c.changes).map(|s| s.0)
+                }),
         }
     }
 
@@ -366,7 +391,10 @@ impl Tidy {
         }
         match suggest::from_garbled(g) {
             Some(c) if c.confident => Self::summed(tags_of(g), c.changes),
-            _ => Self::sure_of(g, found?),
+            _ => found.and_then(|f| Self::sure_of(g, f)).or_else(|| {
+                let c = Self::track_artist(g, found)?;
+                Self::summed(tags_of(g), c.changes)
+            }),
         }
     }
 
@@ -470,9 +498,16 @@ impl Tidy {
             .ok_or(TidyError::NotFound)?;
         let found = self.lookup_of(g);
         let mut candidates = found.as_ref().map(Found::candidates).unwrap_or_default();
+        if !candidates.first().is_some_and(|c| c.confident) {
+            candidates.splice(0..0, Self::track_artist(g, found.as_ref()));
+        }
         candidates.extend(suggest::from_garbled(g));
         candidates.extend(suggest::from_contact(g));
-        candidates.extend(suggest::from_names(g));
+        if let Some(c) = suggest::from_names(g)
+            && candidates.iter().all(|o| o.changes != c.changes)
+        {
+            candidates.push(c);
+        }
         Ok(AlbumFix {
             album: self.album_view(g),
             version: Self::version(g, &candidates),
@@ -849,7 +884,7 @@ mod tests {
             read["candidates"][1]["changes"][0]["new"],
             "A Value Of Usual Length 1"
         );
-        let back: Found = serde_json::from_str(&text).expect("back");
+        let back: Found = serde_json::from_str::<Stored>(&text).expect("back").into();
         assert_eq!(back.candidates(), found.candidates());
         assert_eq!(back.candidates().len(), 3);
         assert_eq!(
@@ -858,5 +893,78 @@ mod tests {
         );
         assert_eq!(back.sure, found.sure);
         assert!(back.sure.is_some());
+    }
+
+    #[test]
+    fn an_answer_found_under_older_rules_is_asked_for_again() {
+        let dir = std::env::temp_dir().join(format!("tonearm-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = |state: &str| serde_json::json!({"tags": 1, "state": state, "candidates": [], "note": null});
+        let now = Found::new(1, Lookup::Nothing, Vec::new(), None);
+        let all = serde_json::json!({"nothing": old("nothing"), "choose": old("choose"),
+            "certain": old("confident"), "now": now});
+        std::fs::write(dir.join(LOOKUPS_FILE), all.to_string()).unwrap();
+        let tidy = Tidy::new(Config {
+            mpd: None,
+            music_root: None,
+            state_dir: Some(dir.clone()),
+            http: crate::net::Fetcher::new(None),
+            musicbrainz: String::new(),
+            online: false,
+            lidarr: None,
+            activity: None,
+            duplicates: None,
+        });
+        let mut kept: Vec<String> = lock(&tidy.found).keys().cloned().collect();
+        kept.sort();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(kept, ["certain", "now"]);
+    }
+
+    #[test]
+    fn an_album_artist_the_folder_confirms_is_ready_without_a_lookup() {
+        let mut s = song("!!!/2004 - Louden/1.flac", "!!!", "Louden", 1, "A");
+        s.album_artist.clear();
+        let g = analyze(vec![s.clone()]).0.remove(0);
+        let sure = Tidy::sure(&g, None).expect("listed as ready");
+        assert_eq!(sure.adds, ["Album artist"]);
+        let (written, _) = Tidy::certain(&g, None).expect("written");
+        assert_eq!(written, sure, "the list and the fix agree");
+
+        let before = tags_of(&g);
+        s.mb_album_artist = "another".into();
+        let g = analyze(vec![s]).0.remove(0);
+        assert_ne!(tags_of(&g), before, "a written artist id is a new state");
+    }
+
+    #[test]
+    fn an_album_known_as_swapped_never_takes_the_artist_of_its_tracks() {
+        let mut s = song(
+            "!!!/2008 - Tin Roof/1.flac",
+            "!!!",
+            "Tin Roof",
+            3,
+            "Paper Boats",
+        );
+        s.album_artist.clear();
+        let g = analyze(vec![s]).0.remove(0);
+        assert!(
+            Tidy::sure(&g, None).is_some(),
+            "alone, nothing tells it apart"
+        );
+        let swapped = Found::new(
+            tags_of(&g),
+            Lookup::Choose,
+            vec![FixCandidate {
+                source: suggest::BY_SWAP.to_owned(),
+                label: String::new(),
+                release: None,
+                confident: false,
+                changes: Vec::new(),
+            }],
+            None,
+        );
+        assert_eq!(Tidy::sure(&g, Some(&swapped)), None, "kept from the list");
+        assert!(Tidy::certain(&g, Some(&swapped)).is_none(), "and the fix");
     }
 }

@@ -474,6 +474,10 @@ Fix the tags first, then rename: files with missing tags are not renamed.
     or titles such as `01 - Artist - Title` that every track has and that agree with its tags or
     folders, to be taken apart into number, artist and title, or **garbled text** (names such as
     `匀琀攀瘀攀渀猀`, text stored in the wrong byte order) that can be read back letter for letter.
+    A **missing album artist** is here too when every track has the same artist and the folder is
+    named after it, and so is **the artist alone** when MusicBrainz knows the album in another edition: the
+    artist's MusicBrainz id is written, the rest is left for you. Folders of one track whose
+    **title and album are swapped** are here once MusicBrainz confirms the title, number and length.
     A name that is contact or promo text (an email address, a telephone number, a web address,
     "download from") is flagged **contact info**: the suggestion comes from the folder and file
     names, so you check it under **Needs you** unless MusicBrainz agrees.
