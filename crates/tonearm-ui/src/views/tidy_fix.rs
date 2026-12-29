@@ -1,254 +1,46 @@
-use crate::ui::{LOADING, failed, loading};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde_json::{Value, json};
+use serde_json::json;
 use tonearm_proto::tidy::{
-    AlbumFix, ApplyConfident, Blocked, Change, EditTags, FixCandidate, Lookup, MAX_EDITS, NamePlan,
-    Overview, Pick, TagRow, Tags, TagsOf, Work,
+    AlbumFix, ApplyConfident, ApplyFix, Blocked, Lookup, NamePlan, Overview, Pick, Tags, TagsOf,
 };
-use wasm_bindgen_futures::JsFuture;
 
 use super::tidy::{Writes, plural};
-use super::tidy_diff::{mixed, mixed_changes};
+use super::tidy_case::{Case, SHARED, Shown, Start};
+use super::tidy_queue::{POLL_MS, pause, queue, written};
 use super::walk::{self, Steps, WalkKey, walk_keys};
 use crate::http;
-use crate::ui::bump;
+use crate::ui::store;
 
-const FIELDS: [&str; 4] = ["Album", "Album artist", "Year", "Genre"];
-const PER_FILE: [(&str, &str); 4] = [
-    ("Title", "Title"),
-    ("Artist", "Artist"),
-    ("Track", "Track no."),
-    ("Disc", "Disc no."),
-];
-const POLL_MS: i32 = 300;
+const TRACKS_SHOWN: usize = 12;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Field {
-    name: &'static str,
-    now: String,
-    write: String,
+pub(super) struct Stop {
+    pub id: String,
+    pub title: String,
+    pub why: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Summary {
-    name: &'static str,
-    now: String,
-    write: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Case {
-    album: String,
-    version: String,
-    candidate: Option<u32>,
-    mixed: bool,
-    rows: Vec<TagRow>,
-    fields: Vec<Field>,
-    per_file: Vec<Change>,
-    summaries: Vec<Summary>,
-}
-
-#[derive(Debug, PartialEq)]
-enum Outcome {
-    Nothing,
-    Apply(u32),
-    Edit(Vec<Change>),
-}
-
-fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
-    values.collect::<BTreeSet<_>>().into_iter().collect()
-}
-
-fn said_of(values: &[String]) -> String {
-    match values {
-        [] => "\u{2014}".to_owned(),
-        [one] if one.is_empty() => "\u{2014}".to_owned(),
-        [one] => one.clone(),
-        many => format!("{} values", many.len()),
-    }
-}
-
-fn commonest<'a>(values: impl Iterator<Item = &'a str>) -> Option<String> {
-    let mut counted: Vec<(&str, usize)> = Vec::new();
-    for v in values {
-        match counted.iter_mut().find(|c| c.0 == v) {
-            Some(c) => c.1 += 1,
-            None => counted.push((v, 1)),
-        }
-    }
-    counted
-        .into_iter()
-        .max_by_key(|c| c.1)
-        .map(|c| c.0.to_owned())
-}
-
-fn is_id(c: &Change) -> bool {
-    c.field.starts_with("MusicBrainz")
-}
-
-fn chosen(candidates: &[FixCandidate]) -> Option<usize> {
-    candidates
-        .iter()
-        .position(|c| c.changes.iter().any(|c| !is_id(c)))
-}
-
-fn summary(name: &'static str, field: &str, list: &[&Change], source: &str) -> Summary {
-    let empty = list.iter().filter(|c| c.old.is_empty()).count();
-    let now = match empty {
-        0 => said_of(&distinct(list.iter().map(|c| c.old.clone()))),
-        n if n == list.len() => "\u{2014}".to_owned(),
-        n => format!("{n} of {} empty", list.len()),
-    };
-    let numbers: Vec<u32> = list.iter().filter_map(|c| c.new.parse().ok()).collect();
-    let range = numbers.iter().min().zip(numbers.iter().max());
-    let what = match (list, range) {
-        ([one], _) => one.new.clone(),
-        (_, Some((low, high))) if matches!(field, "Track" | "Disc") && low != high => {
-            format!("{low} to {high}")
-        }
-        (_, Some((low, _))) if matches!(field, "Track" | "Disc") => low.to_string(),
-        _ => plural(list.len(), "file"),
-    };
-    Summary {
-        name,
-        now,
-        write: format!("{what} \u{b7} {source}"),
-    }
-}
-
-fn case_of(fix: &AlbumFix, rows: Vec<TagRow>) -> Case {
-    let index = chosen(&fix.candidates);
-    let candidate = index.and_then(|i| fix.candidates.get(i));
-    let mixed_why = candidate.and_then(|_| mixed(fix, &rows));
-    let is_mixed = mixed_why.is_some();
-    let fields = FIELDS
-        .iter()
-        .map(|name| {
-            let now = distinct(rows.iter().map(|r| r.value(name).unwrap_or_default()));
-            let suggested = candidate.filter(|_| !is_mixed).and_then(|c| {
-                commonest(
-                    c.changes
-                        .iter()
-                        .filter(|c| c.field == *name)
-                        .map(|c| c.new.as_str()),
-                )
-            });
-            let kept = match now.as_slice() {
-                [one] => one.clone(),
-                _ => String::new(),
-            };
-            Field {
-                name,
-                write: suggested.unwrap_or(kept),
-                now: said_of(&now),
-            }
-        })
-        .collect();
-    let per_file: Vec<Change> = match candidate {
-        None => Vec::new(),
-        Some(c) if is_mixed => mixed_changes(fix, c, &rows, &BTreeSet::new()),
-        Some(c) => c
-            .changes
-            .iter()
-            .filter(|c| !is_id(c) && !FIELDS.contains(&c.field.as_str()))
-            .cloned()
-            .collect(),
-    };
-    let source = candidate.map(|c| c.source.as_str()).unwrap_or_default();
-    let summaries = PER_FILE
-        .iter()
-        .filter_map(|(field, name)| {
-            let list: Vec<&Change> = per_file.iter().filter(|c| c.field == *field).collect();
-            (!list.is_empty()).then(|| summary(name, field, &list, source))
-        })
-        .collect();
-    Case {
-        album: fix.album.id.clone(),
-        version: fix.version.clone(),
-        candidate: index.and_then(|i| u32::try_from(i).ok()),
-        mixed: is_mixed,
-        rows,
-        fields,
-        per_file,
-        summaries,
-    }
-}
-
-fn outcome(case: &Case, typed: &[String]) -> Outcome {
-    let untouched = case
-        .fields
-        .iter()
-        .zip(typed)
-        .all(|(f, t)| f.write == t.trim());
-    let mut edits = Vec::new();
-    for (field, value) in case.fields.iter().zip(typed) {
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        for row in &case.rows {
-            let old = row.value(field.name).unwrap_or_default();
-            if old != value {
-                edits.push(Change {
-                    file: row.file.clone(),
-                    field: field.name.to_owned(),
-                    old,
-                    new: value.to_owned(),
-                });
-            }
-        }
-    }
-    edits.extend(case.per_file.iter().cloned());
-    if edits.is_empty() {
-        return Outcome::Nothing;
-    }
-    match case.candidate {
-        Some(i) if untouched && !case.mixed => Outcome::Apply(i),
-        _ => {
-            edits.truncate(MAX_EDITS);
-            Outcome::Edit(edits)
+impl From<Blocked> for Stop {
+    fn from(b: Blocked) -> Self {
+        let left = plural(b.files, "file");
+        Self {
+            id: b.id,
+            title: b.folder,
+            why: format!("{} \u{b7} {left} left alone", b.reason),
         }
     }
 }
 
-fn hopeless(reason: &str) -> bool {
-    reason.starts_with("a CUE sheet") || reason.starts_with("two files")
+fn hopeless(why: &str) -> bool {
+    why.starts_with("a CUE sheet") || why.starts_with("two files")
 }
 
-fn spelled(reason: &str) -> bool {
-    reason == "artist spelled several ways"
-}
-
-async fn pause() {
-    let wait = js_sys::Promise::new(&mut |done, _| {
-        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, POLL_MS);
-    });
-    let _ = JsFuture::from(wait).await;
-}
-
-async fn written(w: Writes, url: &str, body: &Value) -> Result<(), String> {
-    w.asked.try_set(true);
-    if let Err(e) = http::post(url, body).await {
-        w.asked.try_set(false);
-        return Err(e.text);
-    }
-    loop {
-        pause().await;
-        let work = http::get::<Work>("/api/tidy/work").await;
-        let work = match work {
-            Ok(work) if work.status.running => continue,
-            work => work,
-        };
-        w.asked.try_set(false);
-        bump(w.poll);
-        return match work {
-            Ok(work) => work.status.failed.into_iter().next().map_or(Ok(()), Err),
-            Err(e) => Err(e.text),
-        };
-    }
+fn spelled(why: &str) -> bool {
+    why.starts_with("artist spelled several ways")
 }
 
 async fn load(album: &str) -> Result<Case, String> {
@@ -258,7 +50,7 @@ async fn load(album: &str) -> Result<Case, String> {
         if fix.album.lookup != Lookup::Searching {
             break fix;
         }
-        pause().await;
+        pause(POLL_MS).await;
     };
     let files = TagsOf {
         files: fix.files.clone(),
@@ -266,14 +58,25 @@ async fn load(album: &str) -> Result<Case, String> {
     let tags = http::post_for::<_, Tags>("/api/tidy/tags", &files)
         .await
         .map_err(String::from)?;
-    Ok(case_of(&fix, tags.rows))
+    Ok(Case::new(&fix, tags.rows))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Done {
     No,
+    Queued,
     Written,
     Skipped,
+    Failed,
+}
+
+fn colour(d: Done) -> &'static str {
+    match d {
+        Done::Queued | Done::Written => "written",
+        Done::Skipped => "skipped",
+        Done::Failed => "failed",
+        Done::No => "",
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -287,32 +90,53 @@ enum Stage {
 #[derive(Clone, Copy)]
 struct Walk {
     w: Writes,
-    tab: RwSignal<usize>,
+    leave: Callback<()>,
+    artists: Callback<()>,
     stage: RwSignal<Stage>,
-    cases: RwSignal<Vec<Blocked>>,
+    stops: RwSignal<Vec<Stop>>,
     steps: Steps<Done>,
+    refused: RwSignal<BTreeMap<usize, String>>,
     certain: RwSignal<usize>,
     online: RwSignal<bool>,
 }
 
 fn after(now: Done, how: Done) -> Done {
-    if now == Done::Written { now } else { how }
+    if matches!(now, Done::Written | Done::Queued) {
+        now
+    } else {
+        how
+    }
 }
 
 impl Walk {
+    fn new(w: Writes, leave: Callback<()>, artists: Callback<()>) -> Self {
+        Self {
+            w,
+            leave,
+            artists,
+            stage: RwSignal::new(Stage::Loading),
+            stops: RwSignal::new(Vec::new()),
+            steps: Steps::new(Vec::new()),
+            refused: RwSignal::new(BTreeMap::new()),
+            certain: RwSignal::new(0),
+            online: RwSignal::new(false),
+        }
+    }
+
     fn leave(self) {
-        self.w.walking.try_set(false);
+        self.leave.run(());
+    }
+
+    fn take(self, stops: Vec<Stop>, at: usize) {
+        self.steps.done.try_set(vec![Done::No; stops.len()]);
+        self.stops.try_set(stops);
+        self.steps.at.try_set(at);
+        self.stage.try_set(Stage::Walk);
     }
 
     async fn plan(self) {
         match http::get::<NamePlan>("/api/tidy/names").await {
-            Ok(plan) => {
-                self.steps
-                    .done
-                    .try_set(vec![Done::No; plan.blocked_items.len()]);
-                self.cases.try_set(plan.blocked_items);
-                self.stage.try_set(Stage::Walk);
-            }
+            Ok(plan) => self.take(plan.blocked_items.into_iter().map(Stop::from).collect(), 0),
             Err(e) => {
                 self.stage.try_set(Stage::Failed(e.text));
             }
@@ -382,35 +206,80 @@ fn confirm(walk: Walk, picks: ApplyConfident) -> impl IntoView {
             </p>
             {move || walk.steps.problem.get().map(failed)}
             <div class="btns fx-acts">
-                <button
-                    class="btn"
-                    type="button"
-                    disabled=move || walk.steps.writing.get() || !walk.w.open()
-                    on:click=move |_| walk.write_certain(picks.get_value())
-                >
-                    {move || if walk.steps.writing.get() { "Writing\u{2026}" } else { "Write tags" }}
-                </button>
+                {move || {
+                    if walk.steps.writing.get() {
+                        view! { <p class="grow" role="status">"Writing\u{2026}"</p> }.into_any()
+                    } else {
+                        view! {
+                            <button class="btn" type="button" on:click=move |_| walk.write_certain(picks.get_value())>
+                                "Write tags"
+                            </button>
+                        }
+                            .into_any()
+                    }
+                }}
                 <button class="btn ghost" type="button" on:click=move |_| walk.leave()>"Cancel"</button>
             </div>
         </div>
     }
 }
 
-fn end(walk: Walk) -> impl IntoView {
-    let count = move |what: Done| walk.steps.count(what);
-    let tally = move || {
-        format!(
-            "{} written \u{b7} {} skipped \u{b7} {} left",
-            count(Done::Written),
-            count(Done::Skipped),
-            count(Done::No),
-        )
-    };
-    walk::end(tally, None, move || walk.leave())
+fn tally(done: &[Done]) -> String {
+    let count = |what: Done| done.iter().filter(|d| **d == what).count();
+    let mut out = vec![
+        format!("{} written", count(Done::Written)),
+        format!("{} skipped", count(Done::Skipped)),
+        format!("{} left", count(Done::No)),
+    ];
+    for (n, words) in [
+        (count(Done::Queued), "being written"),
+        (count(Done::Failed), "not written"),
+    ] {
+        if n > 0 {
+            out.insert(1, format!("{n} {words}"));
+        }
+    }
+    out.join(" \u{b7} ")
 }
 
-fn head(walk: Walk, i: usize, b: &Blocked) -> impl IntoView + use<> {
-    let total = walk.cases.with_untracked(Vec::len);
+fn refused(walk: Walk) -> impl IntoView {
+    move || {
+        let list = walk.refused.get();
+        let at = walk.steps.at.get();
+        let rows = list
+            .into_iter()
+            .filter(|(i, _)| *i != at)
+            .filter(|(i, _)| walk.steps.done.with(|d| d.get(*i) == Some(&Done::Failed)))
+            .map(|(i, why)| {
+                let title = walk
+                    .stops
+                    .with(|s| s.get(i).map(|s| s.title.clone()))
+                    .unwrap_or_default();
+                let label = format!("Go back to {title}");
+                view! {
+                    <li>
+                        <span>{format!("{title} was not written: {why}")}</span>
+                        <button class="link" type="button" aria-label=label on:click=move |_| walk.steps.go(i)>
+                            "Go back"
+                        </button>
+                    </li>
+                }
+            })
+            .collect_view();
+        (!rows.is_empty())
+            .then(|| view! { <div role="alert"><ul class="fx-refused">{rows}</ul></div> })
+    }
+}
+
+fn end(walk: Walk) -> impl IntoView {
+    view! {
+        {walk::end(move || walk.steps.done.with(|d| tally(d)), None, move || walk.leave())}
+        {refused(walk)}
+    }
+}
+
+fn head(walk: Walk, i: usize, stop: &Stop) -> impl IntoView + use<> {
+    let total = walk.stops.with_untracked(Vec::len);
     let certain = walk.certain.get_untracked();
     let note = (certain > 0).then(|| {
         let first = plural(certain, "certain folder");
@@ -418,92 +287,285 @@ fn head(walk: Walk, i: usize, b: &Blocked) -> impl IntoView + use<> {
         let need = if total == 1 { "needs" } else { "need" };
         format!("{first} {was} written first. {total} {need} you.")
     });
-    let sub = format!("{} \u{b7} {} left alone", b.reason, plural(b.files, "file"));
+    let waiting = move || {
+        let n = walk.steps.count(Done::Queued);
+        (n > 0).then(|| format!("Writing {} \u{b7} ", plural(n, "album")))
+    };
     view! {
         <div class="sect-h">
-            <h2>{b.folder.clone()}<small class="fx-why">{sub}</small></h2>
-            <span class="fx-count">{format!("{} of {total}", i + 1)}</span>
+            <h2>{stop.title.clone()}<small class="fx-why">{stop.why.clone()}</small></h2>
+            <span class="fx-count" role="status">{waiting}{format!("{} of {total}", i + 1)}</span>
         </div>
-        {walk.steps.bar(i, |d| match d {
-            Done::Written => "written",
-            Done::Skipped => "skipped",
-            Done::No => "",
-        })}
+        {walk.steps.bar(i, colour)}
         {note.map(|n| view! { <p class="c-note">{n}</p> })}
     }
 }
 
-fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
-    let id = StoredValue::new(blocked.id.clone());
-    let unsolvable = hopeless(&blocked.reason);
-    let artists = spelled(&blocked.reason);
-    let tags = !unsolvable && !artists;
-    let was_written = walk
-        .steps
-        .done
-        .with_untracked(|d| d.get(i) == Some(&Done::Written));
-    let editable = tags && !was_written;
-    let case = RwSignal::new(None::<Result<Case, String>>);
-    let typed = [(); FIELDS.len()].map(|()| RwSignal::new(String::new()));
-    let looking = RwSignal::new(false);
-    let show = move |found: Result<Case, String>| {
-        if let Ok(c) = &found {
-            for (input, field) in typed.iter().zip(&c.fields) {
-                input.try_set(field.write.clone());
-            }
+#[derive(Clone)]
+struct Form {
+    case: Case,
+    choice: Option<usize>,
+    start: Start,
+    shared: Vec<RwSignal<String>>,
+    tracks: Vec<Vec<RwSignal<String>>>,
+}
+
+impl Form {
+    fn new(case: Case, choice: Option<usize>) -> Self {
+        let start = case.start(choice);
+        let typed = |s: &Shown| RwSignal::new(s.value.clone());
+        Self {
+            shared: start.shared.iter().map(typed).collect(),
+            tracks: start
+                .tracks
+                .iter()
+                .map(|t| t.iter().map(typed).collect())
+                .collect(),
+            case,
+            choice,
+            start,
         }
-        case.try_set(Some(found));
+    }
+
+    fn edits(&self) -> Vec<tonearm_proto::tidy::Change> {
+        let shared: Vec<String> = self.shared.iter().map(|s| s.get()).collect();
+        let tracks: Vec<Vec<String>> = self
+            .tracks
+            .iter()
+            .map(|t| t.iter().map(|s| s.get()).collect())
+            .collect();
+        self.case.edits(self.choice, &shared, &tracks)
+    }
+}
+
+fn rewritten(
+    shown: &Shown,
+    typed: RwSignal<String>,
+    kept_when_empty: bool,
+) -> impl Fn() -> bool + Clone + Send + Sync + use<> {
+    let (now, value, differs) = (shown.now.clone(), shown.value.clone(), shown.differs);
+    move || {
+        let typed = typed.get();
+        match typed.trim() {
+            "" => !(kept_when_empty || differs || now.is_empty() || value != now),
+            typed => typed != now,
+        }
+    }
+}
+
+fn input(
+    typed: RwSignal<String>,
+    class: &'static str,
+    label: String,
+    hint: String,
+    changed: impl Fn() -> bool + Clone + Send + Sync + 'static,
+) -> impl IntoView {
+    let marked = changed.clone();
+    view! {
+        <span class=format!("fx-in {class}") class:changed=changed>
+            <input
+                class="inp"
+                type="text"
+                autocomplete="off"
+                aria-label=label
+                placeholder=hint
+                prop:value=move || typed.get()
+                on:input=move |e| typed.set(event_target_value(&e))
+            />
+            {move || marked().then(|| view! { <b aria-hidden="true">"After"</b> })}
+        </span>
+    }
+}
+
+fn before(
+    text: impl Fn() -> String + Send + Sync + 'static,
+    changed: impl Fn() -> bool + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        <small class="fx-was" class:same=move || !changed()>
+            <b>"Before"</b>
+            <span>{text}</span>
+        </small>
+    }
+}
+
+fn stays(shown: &Shown, empty: &str) -> String {
+    match (shown.now.as_str(), shown.value != shown.now) {
+        ("", _) | (_, false) => empty.to_owned(),
+        (now, true) => format!("stays {now}"),
+    }
+}
+
+fn fields(form: &Form) -> impl IntoView + use<> {
+    let shared = SHARED
+        .iter()
+        .zip(&form.start.shared)
+        .zip(&form.shared)
+        .map(|((name, shown), typed)| {
+            let hint = if shown.differs {
+                "differs, see the tracks".to_owned()
+            } else {
+                stays(shown, "empty")
+            };
+            let changed = rewritten(shown, *typed, false);
+            let was = match shown.now.as_str() {
+                "" => "empty".to_owned(),
+                now => now.to_owned(),
+            };
+            view! {
+                <label class="fx-row">
+                    <span class="fx-name">{*name}</span>
+                    {before(move || was.clone(), changed.clone())}
+                    {input(*typed, "fx-new", (*name).to_owned(), hint, changed)}
+                </label>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="fx-form">
+            <p class="fx-row fx-head" aria-hidden="true">
+                <span class="fx-was">"Before"</span>
+                <span class="fx-new">"After"</span>
+            </p>
+            {shared}
+        </div>
+    }
+}
+
+fn track_list(form: &Form) -> impl IntoView + use<> {
+    let all = RwSignal::new(false);
+    let artists = form.start.shared.get(2).is_some_and(|s| s.differs);
+    let n = form.tracks.len();
+    let form = StoredValue::new(form.clone());
+    let row = move |j: usize| {
+        form.with_value(|f| {
+            let (shown, typed) = (&f.start.tracks[j], &f.tracks[j]);
+            let file = f.case.rows[j].file.rsplit('/').next().unwrap_or_default();
+            let or = |k: usize, none: String| match shown[k].now.as_str() {
+                "" => none,
+                now => now.to_owned(),
+            };
+            let changed = |k: usize| rewritten(&shown[k], typed[k], k == 1);
+            let (number, title, artist) = (changed(0), changed(1), changed(2));
+            let was_number = or(0, "no number".to_owned());
+            let mut rest = or(1, format!("no title, {file}"));
+            if artists {
+                rest = format!("{rest} \u{b7} {}", or(2, "no artist".to_owned()));
+            }
+            let renumbered = number.clone();
+            let was = move || match renumbered() {
+                true => format!("{was_number} \u{b7} {rest}"),
+                false => rest.clone(),
+            };
+            let any = [number.clone(), title.clone()];
+            let new_artist = artist.clone();
+            let any = move || any.iter().any(|c| c()) || (artists && new_artist());
+            let at = j + 1;
+            let hint = |k: usize, empty: &str| stays(&shown[k], empty);
+            view! {
+                <li class="fx-row">
+                    {input(typed[0], "te-no", format!("Number of track {at}"), "#".to_owned(), number)}
+                    {before(was, any)}
+                    {input(typed[1], "fx-new", format!("Title of track {at}"), hint(1, "Title"), title)}
+                    {artists.then(|| input(typed[2], "te-artist", format!("Artist of track {at}"), hint(2, "Artist"), artist))}
+                </li>
+            }
+        })
+    };
+    view! {
+        <ol class="fx-tracks" aria-label="Tracks">
+            {move || {
+                let take = if all.get() || n <= TRACKS_SHOWN + 1 { n } else { TRACKS_SHOWN };
+                (0..take).map(row).collect_view()
+            }}
+        </ol>
+        {(n > TRACKS_SHOWN + 1)
+            .then(|| {
+                view! {
+                    <button class="more" type="button" aria-expanded=move || all.get().to_string() on:click=move |_| all.update(|a| *a = !*a)>
+                        {move || if all.get() { "Show fewer tracks".to_owned() } else { format!("Show all {n} tracks") }}
+                    </button>
+                }
+            })}
+    }
+}
+
+fn step(walk: Walk, i: usize, stop: Stop, state: Done) -> impl IntoView {
+    let st = store();
+    let id = StoredValue::new(stop.id.clone());
+    let title = StoredValue::new(stop.title.clone());
+    let unsolvable = hopeless(&stop.why);
+    let artists = spelled(&stop.why);
+    let sent = matches!(state, Done::Written | Done::Queued);
+    let editable = !unsolvable && !artists && !sent;
+    let form = RwSignal::new(None::<Result<Form, String>>);
+    let looking = RwSignal::new(false);
+    let owner = StoredValue::new(Owner::current().unwrap_or_default());
+    let build = move |case: Case, choice: Option<usize>| {
+        owner.try_with_value(|o| o.with(|| Form::new(case, choice)))
+    };
+    let show = move |found: Result<Case, String>| {
+        let found = found.map(|case| {
+            let first = case.best();
+            build(case, first)
+        });
+        form.try_set(found.transpose());
     };
     if editable {
         spawn_local(async move { show(load(&id.get_value()).await) });
     }
-    let values = move || typed.map(|s| s.get()).to_vec();
     let pending = Memo::new(move |_| {
-        let values = values();
-        case.with(|c| match c {
-            Some(Ok(c)) => outcome(c, &values),
-            _ => Outcome::Nothing,
-        }) != Outcome::Nothing
+        form.with(|f| match f {
+            Some(Ok(f)) => {
+                let edits = f.edits();
+                f.case.writes(f.choice, &edits)
+            }
+            _ => Default::default(),
+        })
     });
-    let ready = move || pending.get() && !walk.steps.writing.get() && walk.w.open();
+    let ready = Memo::new(move |_| pending.get().files > 0 && walk.w.writable());
     let write = move || {
-        if !untrack(ready) {
+        if !ready.get_untracked() {
             return;
         }
-        let Some(Ok(c)) = case.get_untracked() else {
+        let Some(Ok(f)) = form.get_untracked() else {
             return;
         };
-        let values = untrack(values);
-        let (url, body) = match outcome(&c, &values) {
-            Outcome::Nothing => return,
-            Outcome::Apply(candidate) => (
-                format!("/api/tidy/album/{}/apply", http::seg(&c.album)),
-                json!({ "version": c.version, "candidate": candidate }),
-            ),
-            Outcome::Edit(changes) => ("/api/tidy/edit".to_owned(), json!(EditTags { changes })),
+        let (candidate, edits) = f.case.send(f.choice, untrack(|| f.edits()));
+        let body = ApplyFix {
+            version: f.case.version.clone(),
+            candidate,
+            edits,
         };
-        walk.steps.writing.set(true);
-        walk.steps.problem.set(None);
-        spawn_local(async move {
-            let done = written(walk.w, &url, &body).await;
-            walk.steps.writing.try_set(false);
-            match done {
-                Ok(()) => walk.steps.mark(|now| after(now, Done::Written)),
-                Err(e) => {
-                    walk.steps.problem.try_set(Some(e));
+        walk.refused.update(|r| {
+            r.remove(&i);
+        });
+        walk.steps.mark(|_| Done::Queued);
+        let url = format!("/api/tidy/album/{}/apply", http::seg(&f.case.album));
+        let title = title.get_value();
+        queue(walk.w, url, json!(body), move |done| {
+            let how = if done.is_ok() {
+                Done::Written
+            } else {
+                Done::Failed
+            };
+            let there = walk.steps.done.try_update(|d| {
+                if let Some(slot) = d.get_mut(i) {
+                    *slot = how;
                 }
+            });
+            if let Err(why) = done {
+                if there.is_none() {
+                    st.flash(&format!("{title} was not written: {why}"));
+                }
+                walk.refused.try_update(|r| r.insert(i, why));
             }
         });
     };
-    let skip = move || {
-        if !walk.steps.writing.get_untracked() {
-            walk.steps.mark(|now| after(now, Done::Skipped));
-        }
-    };
+    let skip = move || walk.steps.mark(|now| after(now, Done::Skipped));
     let back = move || walk.steps.back();
-    let can_look_up = move || editable && walk.online.get();
     let look_up = move || {
-        if !untrack(can_look_up) || looking.get_untracked() || walk.steps.writing.get_untracked() {
+        if !editable || !walk.online.get_untracked() || looking.get_untracked() {
             return;
         }
         looking.set(true);
@@ -520,7 +582,6 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
             looking.try_set(false);
         });
     };
-    let first = NodeRef::<leptos::html::Input>::new();
     walk_keys(move |key, typing| {
         match key {
             WalkKey::Leave => walk.leave(),
@@ -531,8 +592,10 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
             WalkKey::Other(key) => match key.as_str() {
                 "l" | "L" => look_up(),
                 "e" | "E" => {
-                    if let Some(input) = first.get_untracked() {
-                        let _ = input.focus();
+                    let first = document().query_selector(".fx-form input").ok().flatten();
+                    if let Some(input) = first {
+                        use wasm_bindgen::JsCast;
+                        let _ = input.unchecked_into::<web_sys::HtmlElement>().focus();
                     }
                 }
                 _ => return false,
@@ -541,50 +604,80 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
         true
     });
 
-    let table = move || match case.get() {
-        None => loading(LOADING),
-        Some(Err(e)) => failed(e),
-        Some(Ok(c)) => {
-            let fields = c
-                .fields
-                .iter()
-                .zip(typed)
-                .enumerate()
-                .map(|(n, (f, input))| {
-                    let node = if n == 0 { first } else { NodeRef::new() };
+    let pick = move |choice: Option<usize>| {
+        let case = form.with_untracked(|f| match f {
+            Some(Ok(f)) => Some(f.case.clone()),
+            _ => None,
+        });
+        if let Some(new) = case.and_then(|case| build(case, choice)) {
+            form.set(Some(Ok(new)));
+        }
+    };
+    let from = move |f: &Form| {
+        let choices = f.case.choices.len();
+        let options = f
+            .case
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(k, c)| {
+                view! {
+                    <option value=k.to_string() selected=f.choice == Some(k)>
+                        {c.name.clone()}
+                    </option>
+                }
+            })
+            .collect_view();
+        let none = f.choice.is_none();
+        let nothing = match f.case.lookup {
+            Lookup::Nothing => {
+                "MusicBrainz knows no album like this one. Type what is missing, or skip it."
+            }
+            _ => "No suggestion yet. Type what is missing, or look it up.",
+        };
+        view! {
+            <div class="fx-from">
+                {if choices > 0 {
                     view! {
-                        <tr>
-                            <th scope="row">{f.name}</th>
-                            <td>{f.now.clone()}</td>
-                            <td>
-                                <input
-                                    class="inp"
-                                    node_ref=node
-                                    aria-label=f.name
-                                    prop:value=move || input.get()
-                                    disabled=move || walk.steps.writing.get()
-                                    on:input=move |e| input.set(event_target_value(&e))
-                                />
-                            </td>
-                        </tr>
+                        <select
+                            class="inp"
+                            aria-label="Suggestion"
+                            on:change=move |e| pick(event_target_value(&e).parse().ok())
+                        >
+                            {options}
+                            <option value="" selected=none>"No suggestion, by hand"</option>
+                        </select>
                     }
-                })
-                .collect_view();
-            let summaries = c
-                .summaries
-                .iter()
-                .map(|s| {
-                    view! {
-                        <tr>
-                            <th scope="row">{s.name}</th>
-                            <td>{s.now.clone()}</td>
-                            <td>{s.write.clone()}</td>
-                        </tr>
-                    }
-                })
-                .collect_view();
-            view! {
-                {c.mixed
+                        .into_any()
+                } else {
+                    view! { <p class="c-note">{nothing}</p> }.into_any()
+                }}
+                {move || {
+                    (walk.online.get())
+                        .then(|| {
+                            if looking.get() {
+                                view! { <span class="fx-look" role="status">"Looking up\u{2026}"</span> }.into_any()
+                            } else {
+                                view! {
+                                    <button class="btn ghost" type="button" on:click=move |_| look_up()>
+                                        "Look up"
+                                    </button>
+                                }
+                                    .into_any()
+                            }
+                        })
+                }}
+            </div>
+        }
+    };
+    let body = move || {
+        form.with(|f| match f {
+            None => loading(LOADING),
+            Some(Err(e)) => failed(e.clone()),
+            Some(Ok(f)) => view! {
+                {f.case.note.clone().map(failed)}
+                {f.case
+                    .not_one
                     .then(|| {
                         view! {
                             <p class="c-note">
@@ -592,72 +685,78 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
                             </p>
                         }
                     })}
-                <table class="fx-tags" aria-label="Tags">
-                    <thead>
-                        <tr><th scope="col">"Tag"</th><th scope="col">"Now"</th><th scope="col">"Write"</th></tr>
-                    </thead>
-                    <tbody>{fields}{summaries}</tbody>
-                </table>
+                {from(f)}
+                {fields(f)}
+                {track_list(f)}
             }
-            .into_any()
+                .into_any(),
+        })
+    };
+    let also = move || {
+        let w = pending.get();
+        let mut out = Vec::new();
+        if w.discs {
+            out.push("disc numbers");
         }
+        if w.ids {
+            out.push("MusicBrainz ids");
+        }
+        (!out.is_empty()).then(|| {
+            view! { <p class="c-note">{format!("Also writes {}.", out.join(" and "))}</p> }
+        })
+    };
+    let problem = move || {
+        walk.refused
+            .with(|r| r.get(&i).cloned())
+            .map(|why| format!("Not written: {why}"))
+            .or_else(|| walk.steps.problem.get())
+            .map(failed)
     };
 
     view! {
         <div class="fixstep">
-            {head(walk, i, &blocked)}
-            {if was_written {
-                view! { <p class="ok-msg" role="status">"Written."</p> }.into_any()
+            {head(walk, i, &stop)}
+            {problem}
+            {if sent {
+                let words = if state == Done::Written { "Written." } else { "Being written." };
+                view! { <p class="ok-msg" role="status">{words}</p> }.into_any()
             } else if unsolvable {
                 view! { <p class="c-note">"Tags cannot solve this one."</p> }.into_any()
             } else if artists {
                 view! {
                     <p class="c-note">
-                        <button class="link" type="button" on:click=move |_| walk.tab.set(1)>
+                        <button class="link" type="button" on:click=move |_| walk.artists.run(())>
                             "Merge the spellings on the Artists tab"
                         </button>
                     </p>
                 }
                     .into_any()
             } else {
-                table.into_any()
+                view! { {body}{also} }.into_any()
             }}
-            {move || walk.steps.problem.get().map(failed)}
-            <div class="btns wrap fx-acts">
-                {editable
+            {refused(walk)}
+            <div class="btns fx-acts">
+                {(i > 0)
                     .then(|| {
                         view! {
-                            <button class="btn" type="button" disabled=move || !ready() on:click=move |_| write()>
-                                {move || if walk.steps.writing.get() { "Writing\u{2026}" } else { "Write and next" }}
+                            <button class="btn ghost" type="button" on:click=move |_| back()>
+                                "Back"
                             </button>
                         }
                     })}
-                <button class="btn ghost" type="button" disabled=move || walk.steps.writing.get() on:click=move |_| skip()>
-                    {if was_written { "Next" } else { "Skip" }}
+                <button class="btn ghost" type="button" on:click=move |_| skip()>
+                    {if sent { "Next" } else { "Skip" }}
                 </button>
                 {move || {
-                    can_look_up()
+                    (editable && ready.get())
                         .then(|| {
                             view! {
-                                <button
-                                    class="btn ghost"
-                                    type="button"
-                                    disabled=move || looking.get() || walk.steps.writing.get()
-                                    on:click=move |_| look_up()
-                                >
-                                    {move || if looking.get() { "Looking up\u{2026}" } else { "Look up" }}
+                                <button class="btn fx-go" type="button" on:click=move |_| write()>
+                                    "Write and next"
                                 </button>
                             }
                         })
                 }}
-                <button
-                    class="btn ghost fx-back"
-                    type="button"
-                    disabled=move || walk.steps.writing.get() || walk.steps.at.get() == 0
-                    on:click=move |_| back()
-                >
-                    "Back"
-                </button>
             </div>
             <p class="fx-keys">
                 <kbd>"Enter"</kbd>" write and next "<kbd>"S"</kbd>" or "<kbd>"\u{2192}"</kbd>" skip "
@@ -668,38 +767,62 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
     }
 }
 
+fn stages(walk: Walk) -> impl IntoView {
+    walk.w.quiet.set(true);
+    on_cleanup(move || {
+        walk.w.quiet.try_set(false);
+    });
+    let now = Memo::new(move |_| {
+        let i = walk.steps.at.get();
+        let state = walk.steps.done.with(|d| d.get(i).copied());
+        (i, state)
+    });
+    move || match walk.stage.get() {
+        Stage::Loading => loading("Reading the tags\u{2026}"),
+        Stage::Failed(e) => view! {
+            {failed(e)}
+            <button class="btn ghost" type="button" on:click=move |_| walk.leave()>"Back"</button>
+        }
+        .into_any(),
+        Stage::Confirm(picks) => confirm(walk, picks).into_any(),
+        Stage::Walk => {
+            let (i, state) = now.get();
+            match (walk.stops.with_untracked(|s| s.get(i).cloned()), state) {
+                (Some(stop), Some(state)) => step(walk, i, stop, state).into_any(),
+                _ => end(walk).into_any(),
+            }
+        }
+    }
+}
+
 #[component]
 pub(super) fn FixAll(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
-    let walk = Walk {
-        w,
-        tab,
-        stage: RwSignal::new(Stage::Loading),
-        cases: RwSignal::new(Vec::new()),
-        steps: Steps::new(Vec::new()),
-        certain: RwSignal::new(0),
-        online: RwSignal::new(false),
-    };
+    let leave = Callback::new(move |()| {
+        w.walking.try_set(false);
+    });
+    let walk = Walk::new(w, leave, Callback::new(move |()| tab.set(1)));
     walk.start();
+    view! { <section aria-label="Fix all tags">{stages(walk)}</section> }
+}
+
+#[component]
+pub(super) fn FixEach(
+    w: Writes,
+    tab: RwSignal<usize>,
+    stops: Vec<Stop>,
+    at: usize,
+    online: bool,
+    leave: Callback<()>,
+) -> impl IntoView {
+    let walk = Walk::new(w, leave, Callback::new(move |()| tab.set(1)));
+    walk.online.set(online);
+    walk.take(stops, at);
     view! {
-        <section aria-label="Fix all tags">
-            {move || match walk.stage.get() {
-                Stage::Loading => loading("Reading the tags\u{2026}"),
-                Stage::Failed(e) => {
-                    view! {
-                        {failed(e)}
-                        <button class="btn ghost" type="button" on:click=move |_| walk.leave()>"Back"</button>
-                    }
-                        .into_any()
-                }
-                Stage::Confirm(picks) => confirm(walk, picks).into_any(),
-                Stage::Walk => {
-                    let i = walk.steps.at.get();
-                    match walk.cases.with(|c| c.get(i).cloned()) {
-                        Some(b) => step(walk, i, b).into_any(),
-                        None => end(walk).into_any(),
-                    }
-                }
-            }}
+        <section aria-label="Needs you">
+            <button class="link fx-leave" type="button" on:click=move |_| walk.leave()>
+                "\u{2039} All albums"
+            </button>
+            {stages(walk)}
         </section>
     }
 }
@@ -708,112 +831,23 @@ pub(super) fn FixAll(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
 mod tests {
     use super::*;
 
-    fn row(file: &str, album: &str, genre: &str) -> TagRow {
-        TagRow {
-            file: file.into(),
-            title: "T".into(),
-            artist: "A".into(),
-            album_artist: "A".into(),
-            album: album.into(),
-            genre: genre.into(),
-            track: 0,
-            disc: 0,
-            year: None,
-        }
-    }
-
-    fn change(file: &str, field: &str, old: &str, new: &str) -> Change {
-        Change {
-            file: file.into(),
-            field: field.into(),
-            old: old.into(),
-            new: new.into(),
-        }
-    }
-
-    fn case(candidate: Option<u32>, per_file: Vec<Change>) -> Case {
-        Case {
-            album: "id".into(),
-            version: "v".into(),
-            candidate,
-            mixed: false,
-            rows: vec![row("a/1", "", "Folk"), row("a/2", "Old", "Folk")],
-            fields: vec![
-                Field {
-                    name: "Album",
-                    now: "2 values".into(),
-                    write: "New".into(),
-                },
-                Field {
-                    name: "Genre",
-                    now: "Folk".into(),
-                    write: "Folk".into(),
-                },
-            ],
-            per_file,
-            summaries: Vec::new(),
-        }
-    }
-
-    fn typed(album: &str, genre: &str) -> [String; 2] {
-        [album.to_owned(), genre.to_owned()]
-    }
-
     #[test]
-    fn an_untouched_suggestion_is_applied_as_it_came() {
-        let c = case(Some(1), vec![change("a/1", "Track", "", "1")]);
-        assert_eq!(outcome(&c, &typed("New", "Folk")), Outcome::Apply(1));
-    }
-
-    #[test]
-    fn an_edited_value_goes_to_every_file_that_differs() {
-        let c = case(Some(1), vec![change("a/1", "Track", "", "1")]);
+    fn the_end_counts_each_outcome() {
+        use Done::{Failed, No, Queued, Skipped, Written};
         assert_eq!(
-            outcome(&c, &typed(" Mine ", "Folk")),
-            Outcome::Edit(vec![
-                change("a/1", "Album", "", "Mine"),
-                change("a/2", "Album", "Old", "Mine"),
-                change("a/1", "Track", "", "1"),
-            ]),
-            "a typed value reaches every file that differs"
+            tally(&[Written, Skipped, No, Written]),
+            "2 written \u{b7} 1 skipped \u{b7} 1 left"
         );
-    }
-
-    #[test]
-    fn an_empty_input_leaves_the_tag_alone() {
-        let c = case(None, Vec::new());
         assert_eq!(
-            outcome(&c, &typed("", "")),
-            Outcome::Nothing,
-            "an empty input leaves the tag alone"
+            tally(&[Written, Failed, Queued]),
+            "1 written \u{b7} 1 not written \u{b7} 1 being written \u{b7} 0 skipped \u{b7} 0 left"
         );
     }
 
     #[test]
-    fn a_mixed_folder_is_never_applied_whole() {
-        let mut c = case(Some(0), vec![change("a/1", "Title", "x", "y")]);
-        c.mixed = true;
-        c.fields[0].write = String::new();
-        assert_eq!(
-            outcome(&c, &typed("", "Folk")),
-            Outcome::Edit(vec![change("a/1", "Title", "x", "y")]),
-            "a mixed folder is never applied whole"
-        );
-    }
-
-    #[test]
-    fn per_file_changes_read_as_one_line() {
-        let list = [
-            change("a", "Track", "", "1"),
-            change("b", "Track", "", "12"),
-        ];
-        let s = summary(
-            "Track no.",
-            "Track",
-            &list.iter().collect::<Vec<_>>(),
-            "File and folder names",
-        );
-        assert_eq!(s.now, "\u{2014}");
-        assert_eq!(s.write, "1 to 12 \u{b7} File and folder names");
+    fn an_album_being_written_is_not_marked_skipped_when_passed_again() {
+        assert_eq!(after(Done::Queued, Done::Skipped), Done::Queued);
+        assert_eq!(after(Done::Written, Done::Skipped), Done::Written);
+        assert_eq!(after(Done::Failed, Done::Skipped), Done::Skipped);
     }
 }

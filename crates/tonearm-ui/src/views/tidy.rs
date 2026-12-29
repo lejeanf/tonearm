@@ -31,6 +31,7 @@ pub(super) struct Writes {
     pub fix: RwSignal<Option<String>>,
     pub names: RwSignal<Option<String>>,
     pub walking: RwSignal<bool>,
+    pub quiet: RwSignal<bool>,
 }
 
 impl Writes {
@@ -43,15 +44,13 @@ impl Writes {
     }
 
     pub fn button(self, class: &'static str, text: String, ask: Ask) -> impl IntoView {
+        let (text, ask) = (StoredValue::new(text), StoredValue::new(ask));
         view! {
-            <button
-                class=class
-                type="button"
-                disabled=move || !self.open()
-                on:click=move |_| self.ask.set(Some(ask.clone()))
-            >
-                {text}
-            </button>
+            <Show when=move || self.open()>
+                <button class=class type="button" on:click=move |_| self.ask.set(Some(ask.get_value()))>
+                    {text.get_value()}
+                </button>
+            </Show>
         }
     }
 }
@@ -88,6 +87,7 @@ pub fn Tidy(at: Route) -> impl IntoView {
         fix: RwSignal::new(fix),
         names: RwSignal::new(names),
         walking: RwSignal::new(false),
+        quiet: RwSignal::new(false),
     };
     Effect::new(move |_| {
         if tab.get() != 2 {
@@ -129,16 +129,18 @@ pub fn Tidy(at: Route) -> impl IntoView {
                 .with(|o| o.as_ref().filter(|o| !o.writable).map(|o| o.why.clone()))
                 .map(|why| view! { <p class="muted">{why}</p> })
         }}
-        <JobCard
-            status=w.status
-            stop="/api/tidy/stop"
-            retry="/api/tidy/retry"
-            head=tidy_run::head
-            line=tidy_run::line
-            body=Callback::new(move |()| view! { <Run w=w/> }.into_any())
-            stopping=stopping_words
-            held=Callback::new(move |b| held_line(w, b))
-        />
+        <Show when=move || !w.quiet.get()>
+            <JobCard
+                status=w.status
+                stop="/api/tidy/stop"
+                retry="/api/tidy/retry"
+                head=tidy_run::head
+                line=tidy_run::line
+                body=Callback::new(move |()| view! { <Run w=w/> }.into_any())
+                stopping=stopping_words
+                held=Callback::new(move |b| held_line(w, b))
+            />
+        </Show>
         {move || match tab.get() {
             0 => view! { <Albums w=w tab=tab/> }.into_any(),
             1 => view! { <Artists w=w/> }.into_any(),

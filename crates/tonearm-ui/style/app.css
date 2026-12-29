@@ -822,12 +822,52 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .fx-bar i.written{background:var(--ok)}
 .fx-bar i.skipped{background:var(--warn)}
 .fx-bar i.now{background:var(--accent)}
-.fx-tags{width:100%;table-layout:fixed;border-collapse:collapse;margin:12px 0}
-.fx-tags th,.fx-tags td{padding:6px 8px 6px 0;text-align:left;vertical-align:middle;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
-.fx-tags tr>:first-child{width:8.5em}
-.fx-tags td .inp{width:100%;min-width:0;box-sizing:border-box}
+.fx-bar i.failed{background:var(--err)}
+.fx-leave{min-height:44px;padding:0;border:0;background:none;font:inherit;cursor:pointer}
+.fx-from{display:flex;align-items:center;gap:8px;margin:8px 0}
+.fx-from .inp,.fx-from .c-note{flex:1;min-width:0;margin:0}
+.fx-from .btn{flex:none}
+.fx-look{flex:none;color:var(--dim);font-size:.875rem}
+.fx-row{display:grid;grid-template-columns:78px minmax(0,1fr);align-items:center;gap:1px 8px;margin:0;padding:2px 0}
+.fx-name{grid-row:2;color:var(--dim);font-size:.8125rem;line-height:1.2}
+.fx-was{grid-column:2;overflow:hidden;color:var(--dim);font-size:.75rem;line-height:1.25;white-space:nowrap;text-overflow:ellipsis}
+.fx-was b{margin-right:8px;font-weight:600}
+.fx-in{position:relative;display:block;grid-column:2;min-width:0}
+.fx-in b{position:absolute;top:0;right:10px;color:var(--accent);font-size:.75rem;line-height:34px;pointer-events:none}
+.fx-in .inp{display:block;min-width:0;min-height:34px;height:34px;padding:0 10px}
+.fx-in.changed .inp{padding-right:48px;background:linear-gradient(90deg,var(--accent) 4px,var(--field) 4px)}
+.fx-in.te-no{grid-area:1/1/span 2/auto;align-self:end}
+.fx-in.te-no .inp{padding:0;background:none;color:var(--dim);font-size:.8125rem}
+.fx-in.te-no.changed .inp{color:var(--text)}
+.fx-in.te-no .inp:focus{padding:0 10px;background:var(--field);color:var(--text);font-size:1rem}
+@media (hover:hover){.fx-in.te-no .inp:hover:not(:focus){text-decoration:underline dotted;text-underline-offset:4px}}
+.fx-in.te-no b,.fx-head{display:none}
+@media (max-width:699px){.fx-was.same{display:none}.fx-row:has(.same) :is(.fx-in,.fx-name){grid-row:1}.fx-row:has(.same) .te-artist{grid-row:2}}
+@media (min-width:700px){
+.fx-row{grid-template-columns:78px minmax(0,2fr) minmax(0,3fr);gap:0 12px}
+.fx-row:has(.te-artist){grid-template-columns:78px minmax(0,3fr) minmax(0,3fr) minmax(0,2fr)}
+.fx-head{display:grid;color:var(--dim);font-size:.75rem;font-weight:600}
+.fx-row .fx-was{grid-area:1/2;font-size:.875rem}
+.fx-head .fx-was,.fx-head .fx-new{font-size:.75rem}
+.fx-was b,.fx-in b{display:none}
+.fx-in.changed:not(.te-no) .inp{padding-right:10px}
+.fx-row .fx-new{grid-area:1/3}
+.fx-row .te-artist{grid-area:1/4}
+.fx-name,.fx-in.te-no{grid-area:1/1}
+}
+.fx-leave+.fixstep .sect-h{margin-top:0}
+.more+.filters{margin-top:8px}
+.fx-tracks{margin:6px 0 0;padding:0;list-style:none}
+.fx-tracks li{border-top:.5px solid var(--line)}
+.fx-refused{margin:8px 0;padding:0;list-style:none;color:var(--err);font-size:.875rem;overflow-wrap:anywhere}
+.fx-refused .link{min-height:34px;margin-left:8px;padding:0;border:0;background:none;font:inherit;cursor:pointer}
+.fixstep .fx-acts{position:sticky;bottom:calc(var(--np) + var(--tab) + var(--safe));z-index:5;margin:0;padding:10px 0;background:var(--bg)}
+.fx-acts .fx-go{margin-left:auto}
+.ctbl.need .c-need{display:flex;flex:1;align-items:center;gap:10px;min-width:0}
+.pick-set{display:flex;flex:1 0 100%;flex-wrap:wrap;gap:8px}
+.pick-set .inp{flex:1 1 40%;min-width:0;background-color:var(--field)}
+.pick-set .btn{flex:1 0 auto}
 .btns.fx-acts .btn{flex:0 1 auto;padding:0 20px}
-.btns.fx-acts .fx-back{margin-left:auto}
 .fx-keys{color:var(--dim);font-size:.8125rem}
 .sp-head{flex-wrap:wrap}
 .sp-pick{margin:12px 0 4px;padding:0;border:0}
@@ -836,7 +876,7 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .run-earlier{margin:16px 0}
 @media (max-width:600px){.sp-head h2{flex:1 1 100%}.sp-head .btn{flex:1 1 40%;padding:0 8px}}
 .fx-keys kbd{padding:0 5px;border:1px solid var(--line);border-radius:4px;font:inherit}
-@media (max-width:600px){.fx-keys{display:none}.fx-tags tr>:first-child{width:5.5em}.btns.fx-acts .btn{flex:1 1 40%}.btns.fx-acts .fx-back{margin-left:0}}
+@media (max-width:600px){.fx-keys{display:none}.btns.fx-acts .btn{flex:0 1 auto;padding:0 16px}.btns.fx-acts .fx-go{flex:1}}
 .kp-hd{display:flex;align-items:center;gap:12px;margin-top:20px}
 .kp-hd .gh{flex:1;margin:0;white-space:nowrap}
 .kp-mode{margin:8px 0}
@@ -858,3 +898,20 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .pod-why{display:block;margin-top:8px}
 .pod-sub{display:inline-grid;align-content:center;justify-items:center;gap:0;white-space:nowrap}
 .pod-sub::after{content:"Subscribed";height:0;overflow:hidden;visibility:hidden}
+@media (min-width:900px){.fixstep .fx-acts,.ctbl-bar.pick{bottom:calc(var(--np) + var(--safe))}}
+.lk-one{display:flex;align-items:center;gap:10px;border-top:.5px solid var(--line)}
+.lk-one label{flex:1;min-width:0;padding:6px 0}
+.lk-one small{display:block;color:var(--dim);font-size:.75rem;overflow-wrap:anywhere}
+.lk-one input{flex:none;accent-color:var(--accent)}
+.lk-one .link,.lk-own .link{display:inline-flex;flex:none;align-items:center;min-height:44px}
+.lk-own{display:flex;align-items:center;gap:10px;margin:8px 0}
+.lk-own .inp{flex:1;min-width:0}
+.lk-diff{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:8px 0;font-size:.875rem}
+.lk-diff dt{color:var(--dim)}
+.lk-diff dd{min-width:0;margin:0;overflow-wrap:anywhere}
+.lk-diff .new{padding-left:8px;box-shadow:inset 4px 0 var(--accent)}
+.lk-sure summary{min-height:44px;color:var(--dim);font-size:.875rem;line-height:44px;cursor:pointer}
+.lk-sure li{padding:8px 0;border-top:.5px solid var(--line)}
+.lk-sure ul{margin:0;padding:0;list-style:none}
+.lk-sure .lk-diff{margin:4px 0 0}
+@media (min-width:700px){.lk-sure li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);align-items:baseline;gap:12px}.lk-sure .lk-diff{grid-template-columns:auto auto auto minmax(0,1fr);margin:0}}

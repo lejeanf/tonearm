@@ -8,6 +8,41 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Go through the albums that need you one at a time.** In **Tags & names**, tap an album under **Needs
+  you**, or **Start**: every field shows what the files hold and what will be written. Correct what you
+  want, then **Write and next**. Writing goes on in the background while the next album is open.
+- **Change several albums at once.** Tap **Select** under **Needs you**, tick the albums, and write one
+  album artist, artist, album, year or genre to all of them.
+- **Give your artists their MusicBrainz id.** The **Artists** tab lists the artists without one. **Look up**
+  finds them from your albums, **Link** writes the certain ones in one go, and you choose among namesakes
+  for the others. Artist links in Radio and covers from fanart.tv need this id: after the update, open
+  **Music > Artists > Tags & names > Artists** and tap **Look up**.
+
+### Changed
+
+- **Old MP3 tags are saved in the newer form.** A file with an ID3v2.2 tag gets an ID3v2.4 tag with everything
+  it held.
+
+### Fixed
+
+- **Tags are written to many files that were refused.** FLAC files whose cover is labelled in an unusual way
+  ("would change the sound"), MP3 files with the side of a record as track number, such as A1 ("would
+  lose a tag (TRCK)"), MP3 files with old iTunes tags, and MP3 files with two tags. Tap **Fix** again
+  after the update.
+- **A track number keeps its form.** A 03 or a 3/12 stays as it is when you change another tag, and the
+  total stays when you change the number.
+- **A file that cannot be written says why.** Its album is listed under **Needs you** with the reason, and no
+  longer comes back among the certain fixes.
+- **File names such as "Artist - Album Tr 11" give the track number.** They were suggested as titles. When
+  one file alone has no number and one number is missing, it gets that one.
+- **More albums find their match on MusicBrainz.** Albums with missing songs are found too, and the release
+  that fits the most files comes first.
+- **Albums called "+" or "( )" get covers.** A title made only of signs was taken for no title.
+- **Buttons in Tags & names no longer turn grey.** A button is there when it works, and is gone while a
+  change is being written.
+
 ## [1.3.1] - 2026-12-28
 
 ### Fixed

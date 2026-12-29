@@ -14,6 +14,9 @@ use super::confirm::Ask;
 use super::job_card::StopSearch;
 use super::tidy::{POLL, Writes, plural};
 use super::tidy_diff::{detail, mixed, mixed_changes};
+use super::tidy_fix::{FixEach, Stop};
+use super::tidy_link::LinkList;
+use super::tidy_pick::PickBar;
 use super::tidy_spell::FixSpellings;
 use crate::http;
 use crate::ui::{Ic, Store, bump, store};
@@ -41,19 +44,42 @@ fn short(i: Issue) -> &'static str {
     }
 }
 
+fn missing(i: Issue) -> bool {
+    matches!(
+        i,
+        Issue::Title
+            | Issue::Artist
+            | Issue::AlbumArtist
+            | Issue::Album
+            | Issue::Track
+            | Issue::Disc
+            | Issue::Year
+            | Issue::Genre
+    )
+}
+
 fn problems(a: &TidyAlbum) -> String {
+    if let Some(r) = &a.refused {
+        return format!("{} not written: {}", plural(r.files, "file"), r.why);
+    }
     let mixed = a.issues.contains(&Issue::MixedAlbumArtist);
-    let words: Vec<&str> = a
+    let (gone, wrong): (Vec<Issue>, Vec<Issue>) = a
         .issues
         .iter()
-        .filter(|i| !(mixed && **i == Issue::AlbumArtist))
-        .map(|i| short(*i))
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words.is_empty() {
+        .filter(|i| !(mixed && **i == Issue::AlbumArtist) && !short(**i).is_empty())
+        .partition(|i| missing(**i));
+    let list = |v: Vec<Issue>| v.into_iter().map(short).collect::<Vec<_>>().join(", ");
+    let mut out = Vec::new();
+    if !gone.is_empty() {
+        out.push(format!("no {}", list(gone)));
+    }
+    if !wrong.is_empty() {
+        out.push(list(wrong));
+    }
+    if out.is_empty() {
         "not linked to MusicBrainz".into()
     } else {
-        words.join(", ")
+        out.join(", ")
     }
 }
 
@@ -73,7 +99,7 @@ fn will_change(s: &Sure) -> String {
     }
 }
 
-fn title_of(a: &TidyAlbum) -> String {
+pub(super) fn title_of(a: &TidyAlbum) -> String {
     if a.title.is_empty() {
         a.folder.clone()
     } else {
@@ -182,34 +208,122 @@ impl Scanned {
             self.again();
         });
     }
+}
 
-    fn lookup_one(self, st: Store, id: String) {
-        spawn_local(async move {
-            let url = format!("/api/tidy/album/{}/search", http::seg(&id));
-            if let Err(e) = http::post_empty(&url).await {
-                st.flash(&e.text);
+fn stop(a: &TidyAlbum) -> Stop {
+    let artist = if a.artist.is_empty() {
+        String::new()
+    } else {
+        format!("{} \u{b7} ", a.artist)
+    };
+    Stop {
+        id: a.id.clone(),
+        title: title_of(a),
+        why: format!(
+            "{artist}{} \u{b7} {}",
+            problems(a),
+            plural(a.tracks, "track")
+        ),
+    }
+}
+
+pub(super) type Picked = RwSignal<Option<BTreeSet<String>>>;
+
+fn needs(a: TidyAlbum, picked: Picked, open: Callback<String>) -> impl IntoView {
+    let id = StoredValue::new(a.id.clone());
+    let title = StoredValue::new(title_of(&a));
+    let words = problems(&a);
+    let sub = if a.artist.is_empty() {
+        words.clone()
+    } else {
+        format!("{} \u{b7} {words}", a.artist)
+    };
+    let picking = Memo::new(move |_| picked.with(Option::is_some));
+    let ticked = move || {
+        picked.with(|p| {
+            p.as_ref()
+                .is_some_and(|p| id.with_value(|id| p.contains(id)))
+        })
+    };
+    let tick = move || {
+        picked.update(|p| {
+            let Some(p) = p else {
+                return;
+            };
+            let id = id.get_value();
+            if !p.remove(&id) {
+                p.insert(id);
             }
-            self.again();
         });
+    };
+    view! {
+        <li>
+            <div class="ctr">
+                <span class="c-meta">{a.artist.clone()}</span>
+                <span class="c-need">
+                    <Show when=move || picking.get()>
+                        <input
+                            class="c-sel"
+                            type="checkbox"
+                            aria-label=format!("Choose {}", title.get_value())
+                            prop:checked=ticked
+                            on:change=move |_| tick()
+                        />
+                    </Show>
+                    <button
+                        class="c-main"
+                        type="button"
+                        on:click=move |_| {
+                            if picking.get_untracked() { tick() } else { open.run(id.get_value()) }
+                        }
+                    >
+                        <span>{title.get_value()}</span>
+                        <small>{sub}</small>
+                    </button>
+                </span>
+                <span class="c-meta c-num">{a.tracks}</span>
+                <span class="c-meta c-why">{words}</span>
+                <Show when=move || !picking.get()>
+                    <span class="c-tog" aria-hidden="true"><Ic n="chevron-right"/></span>
+                </Show>
+            </div>
+        </li>
+    }
+}
+
+fn needs_table(
+    label: &'static str,
+    rows: Signal<Vec<TidyAlbum>>,
+    picked: Picked,
+    open: Callback<String>,
+) -> impl IntoView {
+    view! {
+        <div class="ctbl-head cols need" aria-hidden="true">
+            <span>"Artist"</span>
+            <span>"Album"</span>
+            <span>"Tracks"</span>
+            <span>"What is wrong"</span>
+        </div>
+        <ul class="ctbl cols need" aria-label=label>
+            <For
+                each=move || rows.get()
+                key=|a| (a.id.clone(), a.issues.clone())
+                children=move |a| needs(a, picked, open)
+            />
+        </ul>
     }
 }
 
 #[derive(Clone, Copy)]
 struct Row {
     w: Writes,
-    s: Scanned,
     open: RwSignal<Option<String>>,
     writable: Memo<bool>,
     online: Memo<bool>,
 }
 
 impl Row {
-    fn action(
-        self,
-        st: Store,
-        a: &TidyAlbum,
-        toggle: impl Fn() + Copy + Send + 'static,
-    ) -> AnyView {
+    fn action(self, a: &TidyAlbum, toggle: impl Fn() + Copy + Send + 'static) -> AnyView {
         let title = title_of(a);
         let plain = |text: &'static str| {
             view! {
@@ -231,44 +345,23 @@ impl Row {
                 std::slice::from_ref(a),
             );
             let w = self.w;
+            let label = StoredValue::new(format!("Fix: {title}"));
+            let ask = StoredValue::new(ask);
             return view! {
-                <button
-                    class="btn ghost"
-                    type="button"
-                    aria-label=format!("Fix: {title}")
-                    disabled=move || !w.open()
-                    on:click=move |_| w.ask.set(Some(ask.clone()))
-                >
-                    "Fix"
-                </button>
-            }
-            .into_any();
-        }
-        match a.lookup {
-            Lookup::Choose => plain("Choose"),
-            Lookup::Searching => view! {
-                <button class="btn ghost" type="button" disabled=true>
-                    "Searching…"
-                </button>
-            }
-            .into_any(),
-            Lookup::Not if self.online.get() => {
-                let id = a.id.clone();
-                let s = self.s;
-                view! {
+                <Show when=move || w.open()>
                     <button
                         class="btn ghost"
                         type="button"
-                        aria-label=format!("Look up: {title}")
-                        on:click=move |_| s.lookup_one(st, id.clone())
+                        aria-label=label.get_value()
+                        on:click=move |_| w.ask.set(Some(ask.get_value()))
                     >
-                        "Look up"
+                        "Fix"
                     </button>
-                }
-                .into_any()
+                </Show>
             }
-            _ => plain("Review"),
+            .into_any();
         }
+        plain("Preview")
     }
 
     fn album(self, st: Store, a: TidyAlbum) -> impl IntoView {
@@ -428,19 +521,15 @@ impl Row {
             if open.get() && self.writable.get() {
                 let label = format!("Write: {}", album.with_value(title_of));
                 view! {
-                    <button
-                        class="btn"
-                        type="button"
-                        aria-label=label
-                        disabled=move || !w.open() || !writes()
-                        on:click=move |_| write()
-                    >
-                        "Write"
-                    </button>
+                    <Show when=move || w.open() && writes()>
+                        <button class="btn" type="button" aria-label=label.clone() on:click=move |_| write()>
+                            "Write"
+                        </button>
+                    </Show>
                 }
                 .into_any()
             } else {
-                album.with_value(|a| self.action(st, a, toggle))
+                album.with_value(|a| self.action(a, toggle))
             }
         };
         view! {
@@ -518,7 +607,6 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
     let running = Memo::new(move |_| s.read(|o| o.job.running));
     let row = Row {
         w,
-        s,
         open: unfolded,
         writable,
         online,
@@ -574,6 +662,20 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
         })
     });
     let state = s.state();
+    let picked: Picked = RwSignal::new(None);
+    let walk = RwSignal::new(None::<(Vec<Stop>, usize)>);
+    let walk_from = Callback::new(move |(from_unlinked, id): (bool, String)| {
+        let list = if from_unlinked { unlinked } else { care };
+        let stops: Vec<Stop> = list.with_untracked(|v| v.iter().map(stop).collect());
+        let at = stops.iter().position(|s| s.id == id).unwrap_or(0);
+        walk.set(Some((stops, at)));
+    });
+    let open_care = Callback::new(move |id| walk_from.run((false, id)));
+    let open_unlinked = Callback::new(move |id| walk_from.run((true, id)));
+    let left = Callback::new(move |()| {
+        walk.set(None);
+        s.again();
+    });
 
     Effect::new(move |_| {
         if state.get() != 2 {
@@ -589,9 +691,12 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             return;
         };
         problem.set(None);
-        query.set(title_of(&a));
+        if a.sure.is_none() {
+            query.set(String::new());
+            walk_from.run((a.unlinked_only(), id));
+            return;
+        }
         all_sure.set(true);
-        unlinked_open.set(a.unlinked_only());
         unfolded.set(Some(id));
         set_timeout(
             || {
@@ -610,7 +715,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             (online.get() && n > 0 && !running.get()).then(|| {
                 view! {
                     <button class=class type="button" on:click=move |_| s.lookup(st, BulkAction::Start)>
-                        {format!("Look up {n}")}
+                        {if class == "more" { format!("Look up {n} on MusicBrainz") } else { format!("Look up {n}") }}
                     </button>
                 }
             })
@@ -678,6 +783,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
                 v,
             )
         });
+        let ask = StoredValue::new(ask);
         view! {
             <section>
                 <div class="sect-h">
@@ -687,20 +793,11 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
                         <span class="units">{tracks.clone()}</span>
                         <small>"Certain: the names, or tracks and lengths, agree"</small>
                     </h2>
-                    {writable
-                        .get()
-                        .then(|| {
-                            view! {
-                                <button
-                                    class="btn"
-                                    type="button"
-                                    disabled=move || !w.open() || running.get()
-                                    on:click=move |_| w.ask.set(Some(ask.clone()))
-                                >
-                                    {format!("Fix {albums}")}
-                                </button>
-                            }
-                        })}
+                    <Show when=move || w.open() && !running.get()>
+                        <button class="btn" type="button" on:click=move |_| w.ask.set(Some(ask.get_value()))>
+                            {format!("Fix {}", plural(n, "album"))}
+                        </button>
+                    </Show>
                 </div>
                 {row
                     .table(
@@ -788,6 +885,10 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
 
     view! {
         {move || match state.get() {
+            2 if walk.with(Option::is_some) => {
+                let (stops, at) = walk.get_untracked().unwrap_or_default();
+                view! { <FixEach w=w tab=tab stops=stops at=at online=online.get_untracked() leave=left/> }.into_any()
+            }
             2 => view! {
                 {move || {
                     (s.read(|o| !o.spellings.is_empty() && o.albums.iter().all(|a| a.lookup == Lookup::Not)))
@@ -822,20 +923,29 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
                         <div class="sect-h">
                             <h2>
                                 {move || format!("Needs you · {}", care_total.get())}
-                                <small>"Check these one by one"</small>
+                                <small>"Tap an album to check it, then write or skip."</small>
                             </h2>
-                            {move || (!sure.with(Vec::is_empty)).then(|| look_up_button("btn ghost"))}
+                            <Show when=move || writable.get() && picked.with(Option::is_none)>
+                                <button class="btn ghost" type="button" on:click=move |_| picked.set(Some(BTreeSet::new()))>
+                                    "Select"
+                                </button>
+                                <Show when=move || !care.with(Vec::is_empty)>
+                                    <button class="btn" type="button" on:click=move |_| open_care.run(String::new())>
+                                        "Start"
+                                    </button>
+                                </Show>
+                            </Show>
                         </div>
+                        {move || (!sure.with(Vec::is_empty)).then(|| look_up_button("more"))}
                         {filters}
-                        {row
-                            .table(
-                                st,
-                                "Needs you",
-                                "Problem",
-                                Signal::derive(move || {
-                                    care.with(|v| v.iter().take(shown.get()).cloned().collect())
-                                }),
-                            )}
+                        {needs_table(
+                            "Needs you",
+                            Signal::derive(move || {
+                                care.with(|v| v.iter().take(shown.get()).cloned().collect())
+                            }),
+                            picked,
+                            open_care,
+                        )}
                         {move || {
                             let more = care.with(Vec::len).saturating_sub(shown.get());
                             (more > 0)
@@ -859,14 +969,16 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
                                 }}
                             </button>
                             <Show when=move || unlinked_open.get()>
-                                {row
-                                    .table(
-                                        st,
-                                        "Only not linked to MusicBrainz",
-                                        "Problem",
-                                        Signal::derive(move || unlinked.get()),
-                                    )}
+                                {needs_table(
+                                    "Only not linked to MusicBrainz",
+                                    Signal::derive(move || unlinked.get()),
+                                    picked,
+                                    open_unlinked,
+                                )}
                             </Show>
+                        </Show>
+                        <Show when=move || picked.with(Option::is_some)>
+                            <PickBar w=w picked=picked listed=care every=rest/>
                         </Show>
                     </section>
                 </Show>
@@ -941,7 +1053,7 @@ fn merge_all_words(all: &MergeAll) -> String {
     )
 }
 
-fn artist_row(w: Writes, writable: Memo<bool>, picks: Picks, g: SpellingGroup) -> impl IntoView {
+fn artist_row(w: Writes, picks: Picks, g: SpellingGroup) -> impl IntoView {
     let first = g.names.first().map(|n| n.name.clone()).unwrap_or_default();
     let group = StoredValue::new(format!("keep-{first}"));
     let key = StoredValue::new(group_key(&g));
@@ -998,23 +1110,16 @@ fn artist_row(w: Writes, writable: Memo<bool>, picks: Picks, g: SpellingGroup) -
                 </button>
                 <span class="c-meta">{move || format!("{} to change", changed())}</span>
                 <div class="c-act">
-                    {move || {
-                        writable
-                            .get()
-                            .then(|| {
-                                view! {
-                                    <button
-                                        class="btn ghost"
-                                        type="button"
-                                        aria-label=move || format!("Merge into {}", keep.get())
-                                        disabled=move || !w.open()
-                                        on:click=merge
-                                    >
-                                        "Merge"
-                                    </button>
-                                }
-                            })
-                    }}
+                    <Show when=move || w.open()>
+                        <button
+                            class="btn ghost"
+                            type="button"
+                            aria-label=move || format!("Merge into {}", keep.get())
+                            on:click=merge
+                        >
+                            "Merge"
+                        </button>
+                    </Show>
                 </div>
                 <button
                     class="c-tog"
@@ -1084,6 +1189,7 @@ pub fn Artists(w: Writes) -> impl IntoView {
                 view! { <FixSpellings w=w on=walking groups=groups.get_untracked()/> }.into_any()
             }
             2 => view! {
+                <LinkList w=w/>
                 <div class="sect-h sp-head">
                     <h2>
                         {move || match groups.with(Vec::len) {
@@ -1096,14 +1202,11 @@ pub fn Artists(w: Writes) -> impl IntoView {
                         </Show>
                     </h2>
                     <Show when=move || writable.get() && !groups.with(Vec::is_empty)>
-                        <button
-                            class="btn ghost"
-                            type="button"
-                            disabled=move || !w.open() || all.with(|a| a.names.is_empty())
-                            on:click=ask_all
-                        >
-                            {move || format!("Merge all ({})", all.with(|a| a.names.len()))}
-                        </button>
+                        <Show when=move || w.open() && !all.with(|a| a.names.is_empty())>
+                            <button class="btn ghost" type="button" on:click=ask_all>
+                                {move || format!("Merge all ({})", all.with(|a| a.names.len()))}
+                            </button>
+                        </Show>
                         <button class="btn" type="button" on:click=move |_| walking.set(true)>
                             "Fix all spellings"
                         </button>
@@ -1113,7 +1216,7 @@ pub fn Artists(w: Writes) -> impl IntoView {
                     <For
                         each=move || groups.get()
                         key=group_key
-                        children=move |g| artist_row(w, writable, picks, g)
+                        children=move |g| artist_row(w, picks, g)
                     />
                 </ul>
             }

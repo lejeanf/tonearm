@@ -3,9 +3,11 @@ pub mod edit;
 pub mod files;
 mod id3;
 pub mod journal;
+pub mod link;
 mod log;
 pub mod naming;
 pub mod parse;
+mod refused;
 mod sound;
 pub mod suggest;
 pub mod sync;
@@ -148,6 +150,8 @@ pub struct Tidy {
     again: Mutex<work::Again>,
     listed: journal::Listed,
     run_log: Mutex<log::Log>,
+    refused: refused::List,
+    links: link::Links,
     bell: crate::fixes::Bell,
 }
 
@@ -223,6 +227,8 @@ impl Tidy {
             #[cfg(test)]
             hold: Arc::default(),
             again: Mutex::new(again),
+            refused: refused::List::load(cfg.state_dir.as_deref()),
+            links: link::Links::load(cfg.state_dir.as_deref()),
             cfg,
             scan: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
@@ -427,6 +433,7 @@ impl Tidy {
 
     fn album_view(&self, g: &Group) -> TidyAlbum {
         let found = self.lookup_of(g);
+        let refused = self.refused.of(g);
         TidyAlbum {
             id: g.id.clone(),
             artist: g.filing_artist().to_owned(),
@@ -434,7 +441,11 @@ impl Tidy {
             folder: g.dir.clone(),
             tracks: count(g.songs.len()),
             issues: g.issues.iter().copied().collect(),
-            sure: Self::sure(g, found.as_ref()),
+            sure: match refused {
+                Some(_) => None,
+                None => Self::sure(g, found.as_ref()),
+            },
+            refused,
             lookup: found.map(|f| f.state).unwrap_or_default(),
         }
     }

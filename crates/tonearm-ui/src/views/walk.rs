@@ -3,6 +3,8 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, KeyboardEvent};
 
+const BAR: usize = 40;
+
 #[derive(Clone, Copy)]
 pub(super) struct Steps<D: Send + Sync + 'static> {
     pub done: RwSignal<Vec<D>>,
@@ -48,15 +50,21 @@ impl<D: Copy + PartialEq + Send + Sync + 'static> Steps<D> {
     }
 
     pub fn bar(self, i: usize, class: fn(D) -> &'static str) -> impl IntoView {
+        let total = self.done.with_untracked(Vec::len);
         view! {
             <div class="fx-bar" aria-hidden="true">
                 {move || {
+                    if total > BAR {
+                        let style = format!("flex:none;width:{}%", (i + 1) * 100 / total);
+                        return view! { <i class="now" style=style></i> }.into_any();
+                    }
                     self.done
                         .get()
                         .into_iter()
                         .enumerate()
                         .map(|(j, d)| view! { <i class=if j == i { "now" } else { class(d) }></i> })
                         .collect_view()
+                        .into_any()
                 }}
             </div>
         }

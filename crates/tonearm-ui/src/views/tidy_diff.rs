@@ -309,7 +309,7 @@ fn mixed_view(
     }
 }
 
-fn source(c: &FixCandidate) -> String {
+pub(super) fn source(c: &FixCandidate) -> String {
     if [BY_ARTIST, BY_TRACK_ARTIST].contains(&c.source.as_str()) {
         return c.source.clone();
     }
@@ -644,6 +644,7 @@ mod tests {
                 issues: vec![Issue::Placeholder],
                 lookup: tonearm_proto::tidy::Lookup::Not,
                 sure: None,
+                refused: None,
             },
             version: String::new(),
             files: Vec::new(),

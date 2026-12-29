@@ -74,17 +74,29 @@ pub struct TidyAlbum {
     pub issues: Vec<Issue>,
     pub lookup: Lookup,
     pub sure: Option<Sure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    pub files: u32,
+    pub why: String,
 }
 
 impl TidyAlbum {
     pub fn listed(&self) -> bool {
-        self.sure.is_some() || self.issues.iter().any(|i| *i != Issue::Spelling)
+        self.sure.is_some()
+            || self.refused.is_some()
+            || self.issues.iter().any(|i| *i != Issue::Spelling)
     }
 
     pub fn unlinked_only(&self) -> bool {
-        self.issues
-            .iter()
-            .all(|i| matches!(i, Issue::MbId | Issue::Spelling))
+        self.refused.is_none()
+            && self
+                .issues
+                .iter()
+                .all(|i| matches!(i, Issue::MbId | Issue::Spelling))
     }
 
     pub fn to_fix(&self) -> bool {
@@ -131,6 +143,42 @@ pub struct Job {
     pub done: u32,
     pub total: u32,
     pub current: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Namesake {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub albums: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unlinked {
+    pub key: String,
+    pub name: String,
+    pub albums: Vec<String>,
+    pub tracks: u32,
+    pub lookup: Lookup,
+    pub found: Vec<Namesake>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlinkedArtists {
+    pub artists: Vec<Unlinked>,
+    pub job: Job,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub key: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkArtists {
+    pub artists: Vec<Link>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,7 +346,16 @@ pub struct LidarrNaming {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyFix {
     pub version: String,
-    pub candidate: u32,
+    pub candidate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTag {
+    pub albums: Vec<String>,
+    pub field: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

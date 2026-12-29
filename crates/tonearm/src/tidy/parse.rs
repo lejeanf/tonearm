@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+
+use super::analyze::same_words;
+
 pub fn parse_file_name(stem: &str) -> (Option<u16>, Option<u16>, String) {
     let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).count();
     let stem = stem.trim();
@@ -19,6 +23,104 @@ pub fn parse_file_name(stem: &str) -> (Option<u16>, Option<u16>, String) {
         return (None, None, stem.replace('_', " "));
     }
     (disc, track, title.replace('_', " ").trim().to_owned())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Named {
+    pub disc: Option<u16>,
+    pub track: Option<u16>,
+    pub title: String,
+}
+
+const MARKS: [&str; 6] = ["track", "tr", "trk", "piste", "no", "#"];
+
+fn without_mark(stem: &str) -> (String, bool) {
+    let stem = stem.trim().replace('_', " ");
+    let trimmed = stem.trim_end_matches([' ', '.', '-', '(', '#']);
+    let word = trimmed
+        .rsplit(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    let marked = MARKS.contains(&word.to_lowercase().as_str());
+    let title = match marked {
+        true => &trimmed[..trimmed.len() - word.len()],
+        false => trimmed,
+    };
+    let title = title.trim_end_matches([' ', '.', '-', '(']).trim();
+    (title.to_owned(), marked)
+}
+
+fn numbered_end(stem: &str) -> Option<(String, u16, bool)> {
+    let stem = stem.trim().replace('_', " ");
+    let head = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &stem[head.len()..];
+    let track = digits
+        .parse()
+        .ok()
+        .filter(|n| *n > 0 && digits.len() <= 3)?;
+    let trimmed = head.trim_end_matches([' ', '.', '-', '(', '#']);
+    let word = trimmed
+        .rsplit(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    let marked = head.ends_with('#') || MARKS.contains(&word.to_lowercase().as_str());
+    if head.len() == trimmed.len() && !marked {
+        return None;
+    }
+    let title = match marked && !head.ends_with('#') {
+        true => &trimmed[..trimmed.len() - word.len()],
+        false => trimmed,
+    };
+    let title = title.trim_end_matches([' ', '.', '-', '(']).trim();
+    Some((title.to_owned(), track, marked))
+}
+
+pub fn names_of(stems: &[&str], known: &[&str]) -> Vec<Named> {
+    let read = |stem: &&str| {
+        let (disc, track, title) = parse_file_name(stem);
+        Named { disc, track, title }
+    };
+    let mut out: Vec<Named> = stems.iter().map(read).collect();
+    let says_album = |title: &str| known.iter().any(|k| same_words(k, title));
+    let one_title =
+        |titles: Vec<&str>| titles.len() > 1 && titles.iter().all(|t| same_words(t, titles[0]));
+    let ends: Vec<_> = stems.iter().map(|s| numbered_end(s)).collect();
+    let told: Vec<_> = ends.iter().flatten().collect();
+    let numbers: BTreeSet<u16> = told.iter().map(|e| e.1).collect();
+    let same = one_title(told.iter().map(|e| e.0.as_str()).collect());
+    let bare = ends.iter().position(Option::is_none);
+    let one_bare = bare.is_none_or(|i| {
+        told.len() > 1 && told.len() + 1 == stems.len() && same && {
+            let (title, marked) = without_mark(stems[i]);
+            marked && same_words(&title, &told[0].0)
+        }
+    });
+    if out.iter().all(|n| n.track.is_none())
+        && one_bare
+        && numbers.len() == told.len()
+        && (same || told.iter().all(|e| e.2))
+    {
+        let mut left =
+            (1..=u16::try_from(stems.len()).unwrap_or(u16::MAX)).filter(|n| !numbers.contains(n));
+        let gap = left.next().filter(|_| left.next().is_none());
+        for (name, end) in out.iter_mut().zip(ends) {
+            (name.title, name.track) = match end {
+                Some((title, track, _)) => (title, Some(track)),
+                None => (String::new(), gap),
+            };
+        }
+        if same {
+            out.iter_mut().for_each(|n| n.title.clear());
+        }
+    }
+    let numbered = out.iter().all(|n| n.track.is_some());
+    let same = one_title(out.iter().map(|n| n.title.as_str()).collect());
+    for name in out.iter_mut().filter(|_| numbered) {
+        if same || says_album(&name.title) && stems.len() == 1 {
+            name.title.clear();
+        }
+    }
+    out
 }
 
 pub fn parse_folder_name(name: &str) -> (Option<u16>, String) {
@@ -108,6 +210,102 @@ mod tests {
             (Some(1989), "Disintegration".into())
         );
         assert_eq!(parse_folder_name("Vol. 4"), (None, "Vol. 4".into()));
+    }
+
+    fn named(stems: &[&str], known: &[&str]) -> Vec<(Option<u16>, String)> {
+        let read = names_of(stems, known);
+        read.into_iter().map(|n| (n.track, n.title)).collect()
+    }
+
+    #[test]
+    fn a_number_at_the_end_is_the_track_number_and_the_album_name_is_no_title() {
+        let stems: Vec<String> = [1, 2, 4, 11, 12, 13]
+            .iter()
+            .map(|n| format!("Ada Vale - Night Ferry Or Drown Trying Tr {n:02}"))
+            .collect();
+        let stems: Vec<&str> = stems.iter().map(String::as_str).collect();
+        let read = named(&stems, &["Night Ferry"]);
+        let numbers: Vec<_> = read.iter().map(|r| r.0).collect();
+        assert_eq!(
+            numbers,
+            [1, 2, 4, 11, 12, 13].map(Some),
+            "the number at the end is the track"
+        );
+        assert!(read.iter().all(|r| r.1.is_empty()), "{read:?}");
+        for stems in [
+            ["Side_1", "Side_2"],
+            ["Side #1", "Side #2"],
+            ["01 - Side", "02 - Side"],
+        ] {
+            let read = named(&stems, &[]);
+            assert_eq!(
+                read,
+                [(Some(1), String::new()), (Some(2), String::new())],
+                "{stems:?}"
+            );
+        }
+        assert_eq!(
+            named(&["Night Ferry Track 7"], &["Night Ferry"]),
+            [(Some(7), String::new())]
+        );
+    }
+
+    #[test]
+    fn the_one_file_without_a_number_gets_the_number_that_is_missing() {
+        let stems = |of: &[&str]| -> Vec<String> {
+            of.iter()
+                .map(|n| format!("Various - Slow River Tr{n}"))
+                .collect()
+        };
+        let read = |of: &[&str]| -> Vec<(Option<u16>, String)> {
+            let all = stems(of);
+            let all: Vec<&str> = all.iter().map(String::as_str).collect();
+            let named = names_of(&all, &["Slow River"]);
+            named.into_iter().map(|n| (n.track, n.title)).collect()
+        };
+        let none = String::new;
+        assert_eq!(
+            read(&[
+                " 1", " 11", " 2", " 3", " 4", " 5", " 6", " 7", " 8", " 9", ""
+            ]),
+            [1, 11, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(|n| (Some(n), none())),
+        );
+        assert_eq!(
+            read(&[" 1", " 4", ""]),
+            [(Some(1), none()), (Some(4), none()), (None, none())],
+            "two numbers are missing, so neither is guessed"
+        );
+        let two = read(&[" 1", " 2", "", ""]);
+        assert!(two.iter().all(|n| n.0.is_none()), "two files without one");
+    }
+
+    #[test]
+    fn a_number_that_belongs_to_a_title_stays_in_it() {
+        let whole = |t: &str| (None, t.to_owned());
+        assert_eq!(
+            named(&["Movement 5", "Prelude"], &[]),
+            [whole("Movement 5"), whole("Prelude")]
+        );
+        assert_eq!(
+            named(&["Movement 5", "Suite 6"], &[]),
+            [whole("Movement 5"), whole("Suite 6")],
+            "different words and no mark"
+        );
+        assert_eq!(named(&["Area 51"], &[]), [whole("Area 51")]);
+        assert_eq!(
+            named(&["Harbour Tr 3", "Lantern Tr 4"], &[]),
+            [
+                (Some(3), "Harbour".to_owned()),
+                (Some(4), "Lantern".to_owned())
+            ]
+        );
+        assert_eq!(
+            named(&["01 - Copper", "02 - Tin 2"], &[]),
+            [
+                (Some(1), "Copper".to_owned()),
+                (Some(2), "Tin 2".to_owned())
+            ]
+        );
     }
 
     #[test]

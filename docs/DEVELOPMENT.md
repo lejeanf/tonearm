@@ -108,6 +108,7 @@ targets enable and a release build does not.
 | `--library titles` | Titles that repeat the number and artist, for the tag editor. |
 | `--library garbled` | UTF-16 tags read in the wrong byte order. |
 | `--library swapped` | An artist `!!!`: one album without its album artist, and one album split into folders by swapped title and album tags. |
+| `--library undated` | Five albums without a year and with nothing to suggest it: what Needs you asks about. |
 | `--library genres` | 24 albums with genres and years, for Keep playing. |
 | `--library contact` | Albums named with contact text. |
 | `--library scale` or `300x4000` | A generated library: the scale budgets' (3,000 albums, 40,000 tracks), or any size. |

@@ -4,14 +4,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tonearm_proto::lidarr::valid_mbid;
 use tonearm_proto::tidy::{
-    Blocked, Change, FixCandidate, LogResult, Pick, Work, WorkStatus, grouped,
+    Blocked, Change, FixCandidate, Link, LogResult, Pick, SetTag, Work, WorkStatus, grouped,
 };
 use tonearm_proto::{Severity, Source};
 
 use super::analyze::{Group, common, spelling_key};
 use super::edit;
 use super::journal::{Batch, Journal, Move, TagEdit};
+use super::link;
 use super::log::Entry;
 use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
@@ -262,6 +264,7 @@ struct TagWork {
     skipped: Skipped,
     seen: Option<Seen>,
     units: Units,
+    together: bool,
 }
 
 enum Job {
@@ -284,6 +287,23 @@ impl Job {
             skipped,
             seen,
             units,
+            together: false,
+        })
+    }
+
+    fn together(label: &str, albums: Vec<Vec<Change>>, units: Units) -> Self {
+        let many = albums.len() > ALBUMS_PER_BATCH;
+        let list = albums
+            .chunks(ALBUMS_PER_BATCH)
+            .map(|chunk| (label.to_owned(), chunk.concat()))
+            .collect();
+        Self::Tags(TagWork {
+            list,
+            left_out: Vec::new(),
+            skipped: Skipped::new(),
+            seen: None,
+            units,
+            together: many,
         })
     }
 }
@@ -436,25 +456,36 @@ impl Tidy {
         self: &Arc<Self>,
         id: &str,
         version: &str,
-        candidate: u32,
+        candidate: Option<u32>,
+        edits: &[Change],
     ) -> Result<(), TidyError> {
         let ready = self.ready().await?;
         let fix = self.album(id).await?;
         if fix.version != version {
             return Err(refuse("the album changed since you looked: open it again"));
         }
-        let chosen = fix
-            .candidates
-            .into_iter()
-            .nth(candidate as usize)
-            .filter(|c| !c.changes.is_empty())
-            .ok_or_else(|| refuse("there is nothing to write"))?;
         let s = self.scan().await?;
+        let suggested = match candidate {
+            Some(i) => fix
+                .candidates
+                .into_iter()
+                .nth(i as usize)
+                .map(|c| c.changes)
+                .ok_or_else(|| refuse("that suggestion is not there any more"))?,
+            None => Vec::new(),
+        };
+        let group = s.groups.iter().find(|g| g.id == id);
+        let rows: HashMap<&str, &DbSong> = group
+            .iter()
+            .flat_map(|g| &g.songs)
+            .map(|s| (s.uri.as_str(), s))
+            .collect();
+        let changes = edit::over(suggested, edits, |f| rows.get(f).map(|s| edit::row_of(s)))?;
         let names = s
             .groups
             .iter()
             .find(|g| g.id == id)
-            .map(|g| names_after(g, &chosen.changes));
+            .map(|g| names_after(g, &changes));
         let label = match names {
             Some((a, b)) if !a.is_empty() && !b.is_empty() => format!("Tags: {a} · {b}"),
             _ => format!("Tags: {}", fix.album.folder),
@@ -462,7 +493,7 @@ impl Tidy {
         self.start(
             ready,
             Job::tags(
-                vec![(label, chosen.changes)],
+                vec![(label, changes)],
                 Vec::new(),
                 Skipped::new(),
                 None,
@@ -487,7 +518,11 @@ impl Tidy {
             .iter()
             .filter_map(|g| {
                 let version = picked.get(g.id.as_str())?;
-                match Self::certain(g, found.get(&g.id)) {
+                let certain = match self.refused.of(g) {
+                    Some(_) => None,
+                    None => Self::certain(g, found.get(&g.id)),
+                };
+                match certain {
                     Some((sure, changes)) if sure.version == *version => Some((g, changes)),
                     _ => {
                         left_out.push(format!(
@@ -592,6 +627,82 @@ impl Tidy {
             ),
             "Writing tags",
         )
+    }
+
+    pub async fn set(self: &Arc<Self>, ask: &SetTag) -> Result<(), TidyError> {
+        if !edit::SETTABLE.contains(&ask.field.as_str()) {
+            return Err(refuse("that tag cannot be set on several albums"));
+        }
+        let new = edit::value(&ask.field, &ask.value)?;
+        if new.is_empty() {
+            return Err(refuse("type a value first"));
+        }
+        let ready = self.ready().await?;
+        let s = self.scan().await?;
+        let asked: BTreeSet<&str> = ask.albums.iter().map(String::as_str).collect();
+        let picked = s.groups.iter().filter(|g| asked.contains(g.id.as_str()));
+        let mut units = Units::default();
+        let mut albums: Vec<Vec<Change>> = Vec::new();
+        for g in picked {
+            let changes: Vec<Change> = g
+                .songs
+                .iter()
+                .filter_map(|song| {
+                    let old = edit::row_of(song).value(&ask.field)?;
+                    (old != new).then(|| Change {
+                        file: song.uri.clone(),
+                        field: ask.field.clone(),
+                        old,
+                        new: new.clone(),
+                    })
+                })
+                .collect();
+            if !changes.is_empty() {
+                units.add(label_of(g), changes.iter().map(|c| c.file.as_str()));
+                albums.push(changes);
+            }
+        }
+        if albums.is_empty() {
+            return Err(refuse("every track of these albums has that value already"));
+        }
+        let label = format!("{} \u{2192} {new}", ask.field);
+        self.start(ready, Job::together(&label, albums, units), "Writing tags")
+    }
+
+    pub async fn link(self: &Arc<Self>, links: &[Link]) -> Result<(), TidyError> {
+        if links.iter().any(|l| !valid_mbid(&l.id)) {
+            return Err(refuse("that is not a MusicBrainz artist id"));
+        }
+        let ready = self.ready().await?;
+        let s = self.scan().await?;
+        let asked: HashMap<&str, &str> = links
+            .iter()
+            .map(|l| (l.key.as_str(), l.id.as_str()))
+            .collect();
+        let mut units = Units::default();
+        let mut albums: Vec<Vec<Change>> = Vec::new();
+        let mut names = Vec::new();
+        for artist in link::wanting(&s.groups) {
+            let Some(id) = asked.get(artist.key.as_str()) else {
+                continue;
+            };
+            for g in &artist.groups {
+                let changes = link::changes(g, &artist.name, id);
+                if !changes.is_empty() {
+                    units.add(label_of(g), per_file(&changes).into_keys());
+                    albums.push(changes);
+                }
+            }
+            names.push(artist.name);
+        }
+        if albums.is_empty() {
+            return Err(refuse("these artists have an id already"));
+        }
+        let label = match names.as_slice() {
+            [one] => format!("MusicBrainz id: {one}"),
+            many => format!("MusicBrainz ids of {} artists", grouped(count(many.len()))),
+        };
+        self.start(ready, Job::together(&label, albums, units), "Writing tags")
     }
 
     pub async fn respell(self: &Arc<Self>, name: &str) -> Result<(), TidyError> {
@@ -917,6 +1028,7 @@ impl Tidy {
             let retry = again.files();
             let _ = off(move || {
                 it.keep_for_retry(again);
+                it.refused.save();
                 Ok::<_, FileError>(())
             })
             .await;
@@ -1190,7 +1302,12 @@ impl Tidy {
             mut skipped,
             seen,
             mut units,
+            together,
         } = work;
+        let run = match together {
+            true => ready.journal.next_id(),
+            false => 0,
+        };
         let mut seen = seen.unwrap_or_default();
         let mut total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
         let albums = units.albums.len();
@@ -1219,7 +1336,7 @@ impl Tidy {
             match self
                 .write_tags(
                     ready,
-                    label.clone(),
+                    (label.clone(), run),
                     &changes,
                     &seen,
                     &mut units,
@@ -1418,7 +1535,7 @@ impl Tidy {
     async fn write_tags(
         &self,
         ready: &Ready,
-        label: String,
+        (label, run): (String, u64),
         changes: &[Change],
         seen: &Seen,
         units: &mut Units,
@@ -1461,12 +1578,14 @@ impl Tidy {
         }
         for (uri, why) in unreadable {
             outcome.skip(&uri, &why, changes);
+            self.refused.note(&uri, &why);
             self.wrote(units, &uri, LogResult::Failed, &why.to_string());
         }
         let journal = ready.journal.clone();
         let mut batch = Batch {
             id: journal.next_id(),
             label,
+            run,
             tags: edits,
             ..Batch::default()
         };
@@ -1489,12 +1608,14 @@ impl Tidy {
             }
             match done {
                 Ok(()) => {
+                    self.refused.written(&edit.uri);
                     self.wrote(units, &edit.uri, LogResult::Written, "");
                     written.push(edit);
                 }
                 Err(e) => {
                     let why = unconfirmed_write(e);
                     outcome.skip(&edit.uri, &why, changes);
+                    self.refused.note(&edit.uri, &why);
                     self.wrote(units, &edit.uri, LogResult::Failed, &why.to_string());
                 }
             }
