@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-29
+
 ### Added
 
 - **Go through the albums that need you one at a time.** In **Tags & names**, tap an album under **Needs
@@ -18,7 +20,8 @@ means nothing has been released yet.
 - **Give your artists their MusicBrainz id.** The **Artists** tab lists the artists without one. **Look up**
   finds them from your albums, **Link** writes the certain ones in one go, and you choose among namesakes
   for the others. Artist links in Radio and covers from fanart.tv need this id: after the update, open
-  **Music > Artists > Tags & names > Artists** and tap **Look up**.
+  **Music > Artists > Tags & names > Artists** and tap **Look up**. MusicBrainz is often busy: tap it
+  again and only the artists still left are asked for.
 
 ### Changed
 
