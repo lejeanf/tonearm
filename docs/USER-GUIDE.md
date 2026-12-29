@@ -483,22 +483,40 @@ Fix the tags first, then rename: files with missing tags are not renamed.
     names, so you check it under **Needs you** unless MusicBrainz agrees.
     Each row says what it adds or replaces. **Fix** writes one album, **Fix N albums** all of them
     (exactly the ones counted, also those folded under **Show all**).
-  - **Needs you** is everything else, one row each: **Choose** between several releases,
-    **Look up** an album not asked about yet, or **Review** what there is. Filter it by problem
-    or search it. Albums whose only gap is a MusicBrainz id are folded at the bottom.
+  - **Needs you** is everything else, one row each with what is wrong. Filter it by problem or
+    search it. Albums whose only gap is a MusicBrainz id are folded at the bottom.
+
+  Tap an album under **Needs you**, or **Start** for the first one, and go through them one at a
+  time. **Before** is what the files hold, **After** what will be written, already filled in with the
+  best suggestion; choose another one in the list at the top, or type over any field. Track numbers
+  and titles are one line each. A field left empty where the tracks differ keeps what each one has.
+  **Write and next** writes in the background and opens the next album at once (keep the page open until the
+  last one is written: the browser asks before it closes sooner), **Skip** passes,
+  **Look up** asks MusicBrainz and **Back** returns. If a file could not be written, the album is named
+  with the reason and **Go back**. Keys: Enter writes, S or the right arrow skips, the left arrow goes
+  back, L looks up, E goes to the first field, Esc leaves.
+
+  **Select** changes several albums at once: tick them (or **All**), choose the album artist,
+  artist, album, year or genre, type the value and **Write to N albums**.
+
+  An album with a file that cannot be written says so in the list, with the reason.
 
   **Look up N** asks MusicBrainz about every album not asked about yet, one a second; **Stop**
-  gives up the album being asked about at once and leaves it not asked about. Tap an
-  album to unfold it: choose where the values come from (the file and folder names, or a
-  release), and read **Before** and **After** side by side. What every track shares (album,
-  album artist, year, genre) is said once, then one line per track in number order; changed
-  values are highlighted. **Write** on the row writes the chosen source. Values read from file
-  and folder names are never counted as certain.
+  gives up the album being asked about at once and leaves it not asked about. Unfold an album
+  ready to fix to choose where the values come from (the file and folder names, or a release)
+  and to read **Before** and **After** side by side. Values read from file and folder names are never
+  counted as certain.
 
   A folder that mixes many albums (several artists, the same track number twice, no real album
-  name) says **not one album**. Nothing shared and no track number is written there: tick the
-  artists whose titles and artists you want, then **Write**.
-- **Artists** lists each artist spelled several ways. **Merge** writes the most used spelling
+  name) gets no album name suggested.
+- **Artists** starts with the **artists without a MusicBrainz id**. Artist links in Radio and the
+  covers of fanart.tv need that id. **Look up N** asks MusicBrainz who they are, by their name and
+  your albums, one a second. The certain ones are linked together with **Link N artists** (unfold the
+  line below to read them first). Tap one of the others to choose among the artists of that name,
+  each with the albums of yours it has, or paste a link from musicbrainz.org; **Link and next**
+  writes the id into all their albums and opens the next one.
+
+  Below, it lists each artist spelled several ways. **Merge** writes the most used spelling
   over the others; unfold the row first to keep another one.
 
   **Fix all spellings** shows them one at a time, with the spellings to choose from. **Merge
@@ -522,13 +540,8 @@ Fix the tags first, then rename: files with missing tags are not renamed.
   which opens that album on the **Albums** tab.
 
   **Fix all tags**, beside that line, writes the certain fixes first, after asking, then shows
-  the folders left alone one at a time. For each one, **Now** is what the files hold and
-  **Write** what will be written: change the album, album artist, year or genre, or leave a
-  field empty to keep what each file has. Titles, artists and track numbers are one line each.
-  **Write and next** writes and moves on, **Skip** passes, **Look up** asks MusicBrainz and
-  **Back** returns. Keys: Enter writes, S or the right arrow skips, the left arrow goes back,
-  L looks up, E goes to the first field, Esc leaves. A CUE sheet or two files that would get
-  one name cannot be solved with tags, and an artist spelled several ways is merged on the
+  the folders left alone one at a time, as under **Needs you**. A CUE sheet or two files that would
+  get one name cannot be solved with tags, and an artist spelled several ways is merged on the
   **Artists** tab.
 - **Changes** lists what was done, each with a line saying what changed, the number of files,
   the date and **Undo**. Unfold one for the values before and after, file by file, or the old
@@ -553,8 +566,8 @@ and the ones a Stop or a restart of the server left. A file that was changed in 
 by you or another program, is left alone and named instead of being written over. An album
 whose tags changed since the list was shown is left alone and named. A file whose other tags
 could not all be kept is not written, and the reason names the tag ("rewriting it would lose
-a tag it holds (TSOP)"): this happens with MP3 tags in the old ID3v2.2 form, and with a tag
-that has no spare room left. What a file holds beside its tags is kept as it is: the
+a tag it holds (TSOP)"). Old MP3 tags (ID3v2.2, from early iTunes) are saved in the newer form,
+ID3v2.4, with everything they held. What a file holds beside its tags is kept as it is: the
 Lyrics3 block of an MP3, an ID3 tag in front of a FLAC. A cover stored among the comments of
 a FLAC is moved to a picture block of its own when the file is written. A file that failed is exactly as before: each file is
 rewritten as a copy, the copy is read back and compared (the new values, every other tag, the

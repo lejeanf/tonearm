@@ -9,8 +9,9 @@ test("a contact name is listed for a look, with the folder's name to write", asy
   await expect(needs.getByRole("listitem")).toHaveCount(2);
   await expect(needs).toContainText("contact info");
   await expect(page.getByRole("list", { name: "Ready to fix" })).toHaveCount(0);
-  await needs.getByRole("button", { name: "Review: booking@example.com" }).click();
-  await expect(page.getByText("Night Train").first()).toBeVisible();
+  await needs.getByRole("button", { name: /^booking@example\.com/ }).click();
+  const step = page.getByRole("region", { name: "Needs you" });
+  await expect(step.getByRole("textbox", { name: "Album", exact: true })).toHaveValue("Night Train");
 });
 
 test("Covers does not search for a contact name and links to the fix", async ({ page }) => {

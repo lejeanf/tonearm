@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tonearm_proto::tidy::{Change, MAX_EDITS, TagRow};
 
@@ -18,6 +18,7 @@ pub fn row_of(s: &DbSong) -> TagRow {
         track: s.track,
         disc: s.disc,
         year: s.year,
+        track_text: String::new(),
     }
 }
 
@@ -37,6 +38,38 @@ pub fn value(field: &str, given: &str) -> Result<String, TidyError> {
         return Err(refuse(format!("{field}: a number is needed")));
     }
     Ok(new)
+}
+
+pub const SETTABLE: [&str; 5] = ["Album artist", "Artist", "Album", "Year", "Genre"];
+
+pub fn over(
+    suggested: Vec<Change>,
+    edits: &[Change],
+    row: impl Fn(&str) -> Option<TagRow>,
+) -> Result<Vec<Change>, TidyError> {
+    if edits.len() > MAX_EDITS {
+        return Err(refuse("there is too much to write at once"));
+    }
+    let typed: BTreeSet<(&str, &str)> = edits
+        .iter()
+        .map(|c| (c.file.as_str(), c.field.as_str()))
+        .collect();
+    let mut out: Vec<Change> = suggested
+        .into_iter()
+        .filter(|c| !typed.contains(&(c.file.as_str(), c.field.as_str())))
+        .collect();
+    let changed: Vec<Change> = edits.iter().filter(|c| c.old != c.new).cloned().collect();
+    if !changed.is_empty() {
+        let checked = checked(changed, row)?;
+        if !checked.left.is_empty() {
+            return Err(refuse("the album changed since you looked: open it again"));
+        }
+        out.extend(checked.changes.into_iter().filter(|c| c.old != c.new));
+    }
+    if out.is_empty() {
+        return Err(refuse("there is nothing to write"));
+    }
+    Ok(out)
 }
 
 pub fn fits(c: &Change) -> bool {
@@ -112,6 +145,7 @@ mod tests {
             track: 3,
             disc: 0,
             year: Some(1999),
+            track_text: String::new(),
         })
     }
 

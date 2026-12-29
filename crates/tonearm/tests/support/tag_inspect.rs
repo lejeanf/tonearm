@@ -590,6 +590,21 @@ fn mp4(bytes: &[u8], out: &mut Parts) -> Option<()> {
     Some(())
 }
 
+fn padding_cleared(list: &[u8]) -> Vec<u8> {
+    let mut out = list.to_vec();
+    let mut at = 4;
+    while let Some(len) = out.get(at + 4..at + 8).map(le) {
+        at += 8 + len;
+        if len % 2 == 1 {
+            if let Some(pad) = out.get_mut(at) {
+                *pad = 0;
+            }
+            at += 1;
+        }
+    }
+    out
+}
+
 fn riff(bytes: &[u8], big: bool, out: &mut Parts) -> Option<()> {
     let size = |b: &[u8]| if big { be(b) } else { le(b) };
     if size(bytes.get(4..8)?) + 8 != bytes.len() {
@@ -603,9 +618,26 @@ fn riff(bytes: &[u8], big: bool, out: &mut Parts) -> Option<()> {
         match &head[..4] {
             b"data" | b"SSND" => out.sound = body.to_vec(),
             b"id3 " | b"ID3 " => id3(body, out)?,
+            b"LIST" => out.add("chunk:LIST", padding_cleared(body)),
             id => out.add(format!("chunk:{}", latin1(id)), body),
         }
         at += 8 + len + (len & 1);
     }
     Some(())
+}
+
+pub fn flac_blocks(bytes: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut at = 4;
+    loop {
+        let len = usize::from(bytes[at + 1]) << 16
+            | usize::from(bytes[at + 2]) << 8
+            | usize::from(bytes[at + 3]);
+        out.push((bytes[at] & 0x7F, bytes[at + 4..at + 4 + len].to_vec()));
+        let last = bytes[at] & 0x80 != 0;
+        at += 4 + len;
+        if last {
+            return out;
+        }
+    }
 }

@@ -42,6 +42,9 @@ fn id_like(id: &[u8]) -> bool {
     id.iter()
         .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
+fn padded(id: &[u8]) -> bool {
+    matches!(id, [name @ .., 0] if name.len() == 3 && id_like(name))
+}
 fn boundary(body: &[u8], at: usize) -> bool {
     at == body.len()
         || body
@@ -72,7 +75,8 @@ fn walk(tag: &[u8]) -> Raw {
     let mut frames = Vec::new();
     let mut complete = true;
     while at < body.len() && body[at] != 0 {
-        if at + head > body.len() || !id_like(&body[at..at + id_len]) {
+        let id = body.get(at..at + id_len).unwrap_or_default();
+        if at + head > body.len() || !(id_like(id) || padded(id)) {
             complete = false;
             break;
         }
@@ -163,6 +167,15 @@ pub fn head(f: &mut File) -> std::io::Result<Option<Head>> {
     read_at(f, 0, &mut bytes)?;
     Ok(Some(Head { bytes, tags }))
 }
+
+pub fn sound_follows(f: &mut File, head: &Head) -> std::io::Result<bool> {
+    let end = head.bytes.len() as u64;
+    let at = end + zeros_at(f, end)?;
+    let mut start = [0; 2];
+    let got = read_at(f, at, &mut start)?;
+    Ok(got == 2 && start[0] == 0xFF && start[1] & 0xE0 == 0xE0 && start[1] & 0x06 != 0)
+}
+
 fn strings(b: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -462,9 +475,48 @@ fn set_aside(raw: &mut Raw, strict: bool) -> bool {
     changed
 }
 
+fn long_name(short: &[u8]) -> Option<&'static [u8; 4]> {
+    Some(match short {
+        b"TCP\0" => b"TCMP",
+        b"TS2\0" => b"TSO2",
+        b"TSA\0" => b"TSOA",
+        b"TSC\0" => b"TSOC",
+        b"TSP\0" => b"TSOP",
+        b"TST\0" => b"TSOT",
+        _ => return None,
+    })
+}
+
+fn renamed(raw: &mut Raw) -> bool {
+    if raw.major == 2 || !raw.clean {
+        return false;
+    }
+    let mut changed = false;
+    for at in 0..raw.frames.len() {
+        let frame = &raw.frames[at];
+        if !padded(&frame.id) {
+            continue;
+        }
+        let text = frame.flags[1] == 0 && matches!(frame.body.as_slice(), [0..=3, _, ..]);
+        let name = long_name(&frame.id)
+            .filter(|name| text && raw.frames.iter().all(|f| f.id != name.as_slice()));
+        let frame = &mut raw.frames[at];
+        if let Some(name) = name {
+            frame.id = name.to_vec();
+        } else {
+            frame.body = [&frame.id, frame.body.as_slice()].concat();
+            frame.id = b"PRIV".to_vec();
+            frame.flags = [0, 0];
+        }
+        changed = true;
+    }
+    changed
+}
+
 fn mended(tag: &[u8], strict: bool) -> Option<Raw> {
     let mut raw = walk(tag);
-    let changed = add_boms(&mut raw)
+    let changed = renamed(&mut raw)
+        | add_boms(&mut raw)
         | name_languages(&mut raw)
         | one_date(&mut raw)
         | extended(&raw)
@@ -472,19 +524,20 @@ fn mended(tag: &[u8], strict: bool) -> Option<Raw> {
     changed.then_some(raw)
 }
 
-fn aside(head: &Head, strict: bool) -> Vec<Vec<u8>> {
+fn aside(head: &Head, strict: bool) -> Vec<(Vec<u8>, Vec<u8>)> {
     let [(at, len)] = head.tags.as_slice() else {
         return Vec::new();
     };
     let tag = &head.bytes[*at..at + len];
-    let was = walk(tag);
+    let mut was = walk(tag);
+    renamed(&mut was);
     mended(tag, strict)
         .map(|now| {
             now.frames
                 .into_iter()
                 .zip(was.frames)
                 .filter(|(now, was)| now.id != was.id)
-                .map(|(now, _)| now.id)
+                .map(|(now, was)| (now.id, was.id))
                 .collect()
         })
         .unwrap_or_default()
@@ -603,6 +656,20 @@ fn user_text(f: &Frame) -> Option<(String, String)> {
     Some((decoded(encoding, name), decoded(encoding, value)))
 }
 
+fn other_text(f: &Frame, fields: &[Field]) -> bool {
+    let named = |name: &str| {
+        fields.iter().any(|field| match field {
+            Field::MbTrack => name == "musicbrainz track id",
+            Field::MbAlbum => name == "musicbrainz album id",
+            Field::MbArtist => name == "musicbrainz album artist id",
+            _ => false,
+        })
+    };
+    f.id == b"TXXX"
+        && !blank(f)
+        && user_text(f).is_none_or(|(name, _)| !named(&name.to_ascii_lowercase()))
+}
+
 fn restored(old: &Raw, new: &Raw, fields: &[Field]) -> Option<Vec<Frame>> {
     let same = |a: &Frame, b: &Frame| a.id == b.id && a.body == b.body;
     let changed: Vec<&[u8]> = fields.iter().flat_map(|f| edited(*f)).copied().collect();
@@ -622,6 +689,20 @@ fn restored(old: &Raw, new: &Raw, fields: &[Field]) -> Option<Vec<Frame>> {
         });
         if let Some(frame) = respelled {
             frame.clone_from(was);
+            touched = true;
+        }
+    }
+    if changed.contains(&b"TXXX".as_slice()) {
+        let ours = |f: &&Frame| other_text(f, fields);
+        let was: Vec<&Frame> = old.frames.iter().filter(ours).collect();
+        if was.len() > out.iter().filter(ours).count() {
+            let at = out
+                .iter()
+                .position(|f| f.id == b"TXXX")
+                .unwrap_or(out.len());
+            out.retain(|f| !ours(&f));
+            let at = at.min(out.len());
+            out.splice(at..at, was.into_iter().cloned());
             touched = true;
         }
     }
@@ -701,14 +782,16 @@ pub fn replaced(aside: &[u8], fields: &[Field]) -> bool {
             .any(|field| edited(*field).contains(&kin(&id)))
 }
 
-fn back_in_place(frames: &mut Vec<Frame>, aside: &[Vec<u8>], fields: &[Field]) -> bool {
-    let ours = |f: &Frame| aside.contains(&f.id);
+fn back_in_place(frames: &mut Vec<Frame>, aside: &[(Vec<u8>, Vec<u8>)], fields: &[Field]) -> bool {
+    let was = |f: &Frame| aside.iter().find(|a| a.0 == f.id).map(|a| a.1.clone());
     let before = frames.len();
-    frames.retain(|f| !ours(f) || !replaced(&f.id, fields));
+    frames.retain(|f| was(f).is_none() || !replaced(&f.id, fields));
     let mut changed = frames.len() != before;
-    for f in frames.iter_mut().filter(|f| ours(f)) {
-        f.id = named(&f.id);
-        changed = true;
+    for f in frames.iter_mut() {
+        if let Some(id) = was(f) {
+            f.id = id;
+            changed = true;
+        }
     }
     changed
 }
@@ -792,11 +875,15 @@ pub fn put_back(
     file.write_all(&tag)
 }
 
+pub fn damaged(head: &Head) -> bool {
+    head.raw().iter().any(|t| !t.complete)
+}
+
 pub fn lost_frame(before: Option<&Head>, after: Option<&Head>, fields: &[Field]) -> Option<String> {
     let tags = |h: Option<&Head>| h.map(Head::raw).unwrap_or_default();
-    let (old, new) = (tags(before), tags(after));
-    if old.iter().any(|t| !t.complete) {
-        return Some("a frame of a tag that cannot be read to its end".to_owned());
+    let (mut old, new) = (tags(before), tags(after));
+    for tag in &mut old {
+        renamed(tag);
     }
     let changed: Vec<&[u8]> = fields.iter().flat_map(|f| edited(*f)).copied().collect();
     let have: BTreeMap<&[u8], usize> = new.first().map(count).unwrap_or_default();
@@ -817,6 +904,11 @@ pub fn lost_frame(before: Option<&Head>, after: Option<&Head>, fields: &[Field])
         if !held {
             return Some(String::from_utf8_lossy(id).into_owned());
         }
+    }
+    let texts = |t: &Raw| t.frames.iter().filter(|f| other_text(f, fields)).count();
+    let most = |tags: &[Raw]| tags.iter().map(texts).max().unwrap_or(0);
+    if most(&old) > most(&new) {
+        return Some("TXXX".to_owned());
     }
     let private = |t: &Raw| {
         t.frames

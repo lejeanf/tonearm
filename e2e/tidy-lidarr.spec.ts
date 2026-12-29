@@ -47,7 +47,7 @@ test("renaming waits for Lidarr, and a blocked album holds only its artist folde
   const notice = page.getByRole("region", { name: "Lidarr's naming" });
   await expect(notice).toContainText("Lidarr would name new downloads differently");
   const all = page.getByRole("button", { name: "Rename all" });
-  await expect(all).toBeDisabled();
+  await expect(all).toHaveCount(0);
   await notice.getByRole("button", { name: "Show differences" }).click();
   await expect(notice.getByRole("table", { name: "Differences" })).toContainText("Rename tracks");
   await expectNoSeriousAxe(page);
@@ -67,5 +67,5 @@ test("renaming waits for Lidarr, and a blocked album holds only its artist folde
   await expectNoSeriousAxe(page);
 
   await problems.getByRole("button", { name: "Fix tags: Old Name/Loose Tracks" }).click();
-  await expect(page.getByRole("button", { name: "Details: Loose Tracks" })).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("heading")).toContainText("Loose Tracks");
 });

@@ -83,7 +83,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `podcasts/` | [Podcasts](#podcasts): `directory` (Podcast Index: signing, search, lookup), `store` (`podcasts.json`), and `Podcasts` (`mod`: the key and secret, search, subscribe). |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy. |
 | `lidarr/` | `api` (the keyed request on `net::http`), HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads), `daily` (a value kept in a file and refreshed in the background). |
-| `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
+| `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `link` (artists without a MusicBrainz id), `refused` (files that cannot be written), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
 | `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the plays and skips (`plays`, `plays.jsonl`), the choice of songs or an album (`pick`, pure), the mood of a genre (`mood`, pure). |
@@ -1038,11 +1038,18 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   A MusicBrainz id counts as missing too when the library would not see the artist's: with an
   album artist tag only `MUSICBRAINZ_ALBUMARTISTID` counts, else either artist id does.
 - **Suggestions,** only on request: by the tagged MusicBrainz release id; else a release search
-  by name and track count, reading the best three. An artist made of marks only (`!!!`, `+/-`)
+  by name and track count, reading the best three. An album whose highest number is above its
+  count of files is incomplete and is searched without the count; when no release read that way
+  holds every file, the search without the count follows too. The release that matches the most
+  files is offered first. An artist made of marks only (`!!!`, `+/-`)
   is part of the search; question marks and dashes stand for nobody. A release that would change
   nothing is not offered. Without that, values are read from the file
   and folder names. A candidate fills what is missing or inconsistent and leaves good values
-  alone. It is **confident** only when every file matches a track whose length is within 3 s
+  alone. The names are read for the whole folder at once (`parse::names_of`): `Artist - Album Tr
+  11` on every file gives the track number and no title, because words that all files share are
+  no title. When one file alone has no number and one number is missing, it gets that number; a
+  number is never guessed when two could fit. The numbers read this way also match files
+  without a track tag to a release. A suggestion is **confident** only when every file matches a track whose length is within 3 s
   (a search match also needs the same track count), and no other confident release would give
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
@@ -1130,23 +1137,40 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   library. After a write the album can change id (a new title or album artist makes it another
   album to the library): once the catalog has changed the editor leaves for the album with the
   typed title and artist, or for Artists, and after eight seconds it closes anyway.
+- **Files that cannot be written** (`tidy/refused.rs`): a write that fails for a reason trying
+  again does not change (`FileError::for_good`) is kept with its sentence in
+  `<state>/tidy-refused.json`, until the file is written or another version of Tonearm starts.
+  The album then leaves the certain ones and is listed under Needs you with that reason
+  (`TidyAlbum::refused`).
+- **Artists without a MusicBrainz id** (`tidy/link.rs`, `GET /api/tidy/artists`): one entry per
+  artist none of whose albums carries an artist id, compilations and placeholder names left
+  out. `POST /api/tidy/artists/lookup` asks MusicBrainz for releases by that name with one of
+  the artist's album titles, then for the artists of that name. It is **certain** when one
+  artist alone has two of the albums, or one of them when nobody else has the name; an album
+  named after the artist does not count, and an answer MusicBrainz cut short is never certain.
+  The namesakes are otherwise offered with the albums each one has. Answers are kept in
+  `<state>/tidy-artists.json` until the artist's album titles change. `POST
+  /api/tidy/artists/link` writes the id into every album of the artist, and a missing album
+  artist with it, because the library reads the album artist's id once there is one.
+- **One value on several albums** (`POST /api/tidy/set`): one of `edit::SETTABLE` (album artist,
+  artist, album, year, genre) on every track of the albums named that does not hold it. More
+  than ten albums make several batches of one run, undone together.
 - **The bulk fix** writes only what the page listed. A confident match that would change
   something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
   and changes; `POST /api/tidy/apply-confident` takes those albums and versions, writes the
   ones that still match and leaves out the others, each named in the end report ("its tags or
   its match changed since the list was shown, so it was left alone").
-- **The page** keeps albums (certain ones apart from the rest), artist spellings and file names
+- **The page** keeps albums (certain ones apart from the rest), artists and file names
   on separate tabs, in the compact table (`.ctbl`; `.ctbl.cols` lines the rows up in columns from
-  700 px). An album row unfolds into its sources (one radio each) and, for the chosen one,
-  Before | After (`views/tidy_diff.rs`): the values every changed file shares in one table, then
-  a line per file in track order. The current values come from `/api/tidy/tags`, asked once for
-  the files of all sources, so the rows stay the same when the source changes. There is no
-  separate dialog besides the confirmation of a write. A **mixed folder** (album missing or a
-  placeholder, three or more proposed artists, one track number on several files; judged by the
-  page on the file-names source) shows no shared values: files are grouped by proposed artist,
-  and **Write** sends only the ticked titles and artists to `/api/tidy/edit`. A folder's name
-  proposed as artist by the file names is dropped there. The overview is read again in place after a write, so the list keeps
-  its place.
+  700 px). A certain album's row unfolds into its sources (one radio each) and, for the chosen
+  one, Before | After (`views/tidy_diff.rs`): the values every changed file shares in one table,
+  then a line per file in track order. The current values come from `/api/tidy/tags`, asked once
+  for the files of all sources, so the rows stay the same when the source changes. A tap on an
+  album under Needs you starts the walk there (`FixEach`), over the albums the filter and the
+  search leave. **Select** ticks albums and `views/tidy_pick.rs` sets one value on them. A button
+  that would be refused at that moment (a job runs, the folder is read-only) is not shown. There
+  is no separate dialog besides the confirmation of a write. The overview is read again in place
+  after a write, so the list keeps its place.
 - **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
   folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when
   its row is unfolded.
@@ -1181,14 +1205,22 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   and gets its own turn. Spellings asked since the last rescan are hidden from the overview
   and refused if asked again; any other job's `follow` clears them too. There is one job
   state: the queue adds none.
-- **Fix all tags** (`views/tidy_fix.rs`) is a walk through those folders inside the File names
-  tab. It first writes the certain fixes (`/api/tidy/apply-confident`), then reads the plan
-  again. A case is `GET /api/tidy/album/{id}`, whose `files` names every file of the folder,
-  with current values from `/api/tidy/tags`. An untouched suggestion goes through
-  `/api/tidy/album/{id}/apply`; typed values go through `/api/tidy/edit` for every file of the
-  folder that differs, without MusicBrainz ids. A mixed folder never gets a suggested album
-  name and is never applied whole. The step waits on `GET /api/tidy/work` until the job ends;
-  a refusal or a failure keeps the case. Skips last until the tab is left.
+- **The album walk** (`views/tidy_fix.rs`) shows one album at a time: under Needs you
+  (`FixEach`), and over the folders the renames leave alone (`FixAll`, **Fix all tags** on the
+  File names tab, which first writes the certain fixes and reads the plan again). A case is
+  `GET /api/tidy/album/{id}`, whose `files` names every file of the folder, with current values
+  from `/api/tidy/tags`. `views/tidy_case.rs` holds what is not on the screen: the suggestion to
+  start with (a release before the names), the values each field starts from, and what to send.
+  Write posts `/api/tidy/album/{id}/apply` with the suggestion chosen, if any, and the typed
+  values as `edits`, which win over the suggestion (`edit::over`). A **mixed folder** (album
+  missing or a placeholder, three or more proposed artists, one track number on several files)
+  never gets a suggested album name and its suggestion is never applied whole.
+- **Writing in the background** (`views/tidy_queue.rs`): a write joins a queue in the page and
+  the next album is shown at once. The queue posts one write, waits on `GET /api/tidy/work`
+  until the job ends, then posts the next. A write that fails marks its step and is named, with
+  its reason and a way back to it, on the step shown and on the last screen. Leaving the walk
+  does not empty the queue; closing the page does, so the browser asks first while a write is
+  waiting (Safari on a phone may not ask).
 
 ### The naming convention
 
@@ -1280,12 +1312,17 @@ server"), which leaves every preview working.
   every tag format (`Format`: ID3v2, Vorbis comments, MP4 atoms, APE). Vorbis comments are
   edited by their own key names, so a comment `lofty`'s generic tag would convert badly (a
   bare `RATING`) is written back as it was, and every key `lofty` reads as the edited field
-  (`ALBUM ARTIST` beside `ALBUMARTIST`) is replaced with it; the other formats go through the
-  generic tag. After `lofty` has written an ID3v2 tag (MP3, WAV, AIFF), `id3::put_back` walks
+  (`ALBUM ARTIST` beside `ALBUMARTIST`) is replaced with it. An ID3v2 tag is split
+  (`Format::edited`): only the frames that hold an edited field go through the generic tag, so
+  the others keep their spelling (a track `01/04`, or `A1` for a side of a record), and a new
+  number keeps the total of the old one. MP4 and APE tags go through the generic tag whole. For
+  FLAC, Ogg Vorbis and Opus `lofty` reads the numbers as they are spelled for a write
+  (`implicit_conversions` off), so `03` does not become `3`. After `lofty` has written an ID3v2 tag (MP3, WAV, AIFF), `id3::put_back` walks
   the tag before and after and puts back, byte for byte and in their order, every frame
   the edit does not name that `lofty` left out or wrote in other bytes: the sort names `TSOP`,
   `TSOA` and `TSOT` in ID3v2.3, a second `TXXX` with the same name, a `TXXX` whose name it
-  wrote in upper case, a genre of two values it wrote as `(A)B`. It does so when the tag after
+  wrote in upper case, a genre of two values it wrote as `(A)B`, and every `TXXX` frame beside
+  the MusicBrainz ones when an id is written. It does so when the tag after
   holds no more frames of that id than the tag before and the result fits the padding;
   otherwise the check below decides.
   An item with an empty value is not counted as lost. The check refuses a copy
@@ -1295,8 +1332,11 @@ server"), which leaves every preview working.
   differs (`SoundChanged`): `tidy/sound.rs` compares, per container, the bytes that are not
   tags (MPEG, APE and WavPack streams without ID3 and APE tags; FLAC blocks other than
   comments and padding plus the frames; the MP4 `mdat`; the RIFF `data` or AIFF `SSND` chunk;
-  Ogg packets other than the comment header). Three things `lofty` cannot carry through a
-  write are carried around it. A Lyrics3v2 block at the end of an MP3 (`lofty` strips it) is
+  Ogg packets other than the comment header). Some things `lofty` cannot carry through a
+  write are carried around it. The `PICTURE` blocks of a FLAC, whose label, sizes or length
+  `lofty` would write anew, get an unused block type for the write and their own back after it
+  (`sound::hide_covers`, `show_covers`); a copy where one differs is refused as `Changes`, which
+  names what changed. A Lyrics3v2 block at the end of an MP3 (`lofty` strips it) is
   cut from the copy before `lofty` writes and pasted back before the ID3v1 tag after
   (`sound::cut_lyrics3`, `paste_lyrics3`); the check requires the same block in both files
   and does not count it as sound. A FLAC that starts with ID3v2 tags (`lofty` will not save
@@ -1310,7 +1350,7 @@ server"), which leaves every preview working.
   refused instead: for a write every type but MP3 is parsed strictly (a comment that is not
   UTF-8, a field name outside the specification, a damaged atom or chunk make the file
   `Unreadable`); an MP3, WAV or AIFF whose ID3 frames cannot be walked to the end of the tag
-  or are fewer after the write (`id3::lost_frame`), and an MP4 whose
+  (`Damaged`) or are fewer after the write (`id3::lost_frame`), and an MP4 whose
   list of atoms (walked by `sound::keeps_atoms`, not by `lofty`) is not all there after the
   write, or that holds a `meta` directly under `moov` beside a `udta` (`lofty` would add a
   second tag list there), are `OthersLost`. An atom that holds a whole number must come back
@@ -1335,7 +1375,8 @@ server"), which leaves every preview working.
   anything is read, a file whose content `lofty` takes for MPEG only by finding a frame after
   other bytes, under a name of another type (a damaged AIFF or WAV), is `Unreadable`, and
   a file whose type only its name tells is `Unsupported`, unless that name says MP3 and it
-  starts as one. A tag
+  starts as one. A file named MP3 is one when the sound that follows its ID3 tags starts with an
+  MPEG frame, whatever `lofty` finds inside a second tag. A tag
   `lofty` refuses to read is read a second time in its relaxed
   mode, so the file is listed with its other tags; a write still parses as before. Before
   `lofty` reads an MP3, a WAV or an AIFF, `tidy/id3.rs` mends the ID3 tag (at the head of the
@@ -1349,7 +1390,12 @@ server"), which leaves every preview working.
   first winning where they disagree, as it does for MPD). A date frame `lofty` cannot read (a
   year `2007/2008`, `unknown`, two different years) is set aside for the write under a name
   that starts with `X`, which `lofty` carries as bytes; `id3::put_back` gives it its name
-  back, so it stays byte for byte, or leaves it out when the edit names the year. The check
+  back, so it stays byte for byte, or leaves it out when the edit names the year. A frame that
+  iTunes left in a later tag under its three-letter name and a zero byte makes MPD refuse the
+  whole tag: such a file would be written and still show its old names. `renamed` gives the known
+  ones (`TCP` and the sort names) their four-letter name and keeps any other, name and body, in a
+  `PRIV` frame. `lofty` drops a track or disc that is no number (`A1`); `odd_number` reads it from
+  the frame, so the undo log holds it and an undo writes it back. The check
   reads the written file through the same mending. A tag is mended only when its frames can
   be walked to padding that is all zeros. A long gap between tag and sound is
   allowed for up to 1 MiB. The new file has a new inode: the mode and, where the system allows
@@ -1357,7 +1403,7 @@ server"), which leaves every preview working.
   attributes and ACLs are lost**. At startup the server deletes the copies an interrupted write
   left; other `.tonearm-*.tmp` files (a case-only rename in progress among them) are only
   reported in the log, as they may hold someone's music. Tags the edit
-  does not name are kept, and ID3v2.3 files stay 2.3. The modification time always moves on by
+  does not name are kept. ID3v2.3 files stay 2.3; an ID3v2.2 tag is saved as 2.4. The modification time always moves on by
   at least a second, or MPD would not read the file again. In ID3v2 the release id is written
   as its own user text frame, which `lofty` reads but does not write back by itself.
 - **Renames** (`tidy/files.rs`): paths must stay inside the music root; nothing is overwritten;
@@ -3117,7 +3163,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
 | `library-list.json` | The latest library list (albums and their ids). Dated copies go to `[library] list_dir`. |
 | `running` | Present while the server runs; left behind by a kill, which the next start reports in Activity. |
-| `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
+| `tidy-journal/`, `tidy-lookups.json`, `tidy-artists.json`, `tidy-refused.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups of albums and of artists, the files that cannot be written and why, and the tag changes a job has not written (unreached or failed). |
 | `duplicates.json`, `duplicates-followed.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the last rename batch the flags followed; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
 | `plays.jsonl` | [Keep playing](#keep-playing): one line per song played, the latest 20,000 to 22,000. Safe to delete: Radio forgets what was skipped. |
