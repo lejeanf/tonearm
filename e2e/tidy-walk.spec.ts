@@ -35,6 +35,8 @@ test("five albums are written in a row on a phone without waiting, and the refus
 
   await page.getByRole("button", { name: "Start", exact: true }).click();
   const step = page.getByRole("region", { name: "Needs you" });
+  let write = () => {};
+  const held = new Promise<void>((resolve) => (write = resolve));
   for (const [i, album] of ALBUMS.entries()) {
     await expect(step.getByRole("heading")).toContainText(album);
     await expect(step).toContainText(`${i + 1} of 5`);
@@ -46,14 +48,29 @@ test("five albums are written in a row on a phone without waiting, and the refus
       await step.getByRole("textbox", { name: "Title of track 2" }).fill("High Tide");
       expect(await wide(page)).toBeLessThanOrEqual(0);
       await expectNoSeriousAxe(page);
+      await page.route("**/api/tidy/work", async (route) => {
+        await held;
+        await route.continue();
+      });
     }
     await step.getByRole("button", { name: "Write and next" }).click();
+    if (i === 1) {
+      const asked = page.waitForEvent("dialog", { timeout: 5000 });
+      await page.close({ runBeforeUnload: true });
+      const dialog = await asked;
+      expect(dialog.type()).toBe("beforeunload");
+      await dialog.dismiss();
+      write();
+    }
   }
   await expect(step).toContainText("4 written · 1 not written · 0 skipped · 0 left", { timeout: 30_000 });
   const refused = step.getByRole("alert");
   await expect(refused).toContainText(/^Siding was not written: .*02\.flac/);
   await expect(refused).not.toContainText("os error");
   await expectNoSeriousAxe(page);
+
+  const free = () => page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  await expect.poll(free, { message: "nothing waits any more" }).toBe(true);
 
   const now = await written(page);
   for (const [i, album] of ALBUMS.entries()) {
@@ -96,6 +113,29 @@ for (const size of [{ name: "desktop", width: 1280, height: 800 }, { name: "phon
     );
   });
 }
+
+test("a file refused by a change to several albums is named in the list at once", async ({ page }) => {
+  await page.route("**/api/tidy", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (!sent) for (const album of json.albums) delete album.refused;
+    await route.fulfill({ response, json });
+  });
+  let sent = false;
+  await gotoReady(page, `${target.url}/#/music/tags`);
+  const row = page.getByRole("list", { name: "Needs you" }).getByRole("listitem").filter({ hasText: "Siding" });
+  await expect(row).toBeVisible();
+  await expect(row).not.toContainText("not written");
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Choose Siding" }).check();
+  const bar = page.getByRole("group", { name: "Change the selected albums" });
+  await bar.getByRole("combobox", { name: "Tag to change" }).selectOption("Genre");
+  await bar.getByRole("textbox", { name: "New value" }).fill("Sea Song");
+  await bar.getByRole("button", { name: "Write to 1 album" }).click();
+  sent = true;
+  await page.getByRole("dialog", { name: "Please confirm" }).getByRole("button", { name: "Write tags" }).click();
+  await expect(row).toContainText(/1 file not written: \S/, { timeout: 15_000 });
+});
 
 test("artists without a MusicBrainz id are linked: the certain ones together, the others one by one", async ({ page }) => {
   const id = (n: number) => `${n}`.repeat(8) + "-1111-4111-8111-111111111111";

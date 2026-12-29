@@ -307,7 +307,7 @@ fn needs_table(
         <ul class="ctbl cols need" aria-label=label>
             <For
                 each=move || rows.get()
-                key=|a| (a.id.clone(), a.issues.clone())
+                key=|a| (a.id.clone(), a.issues.clone(), a.refused.clone())
                 children=move |a| needs(a, picked, open)
             />
         </ul>

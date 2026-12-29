@@ -26,7 +26,10 @@ fn flac(song: &Song) -> Vec<u8> {
         "ARTIST=Nova Harbor".to_owned(),
         "ALBUMARTIST=Nova Harbor".to_owned(),
         format!("ALBUM={}", song.album),
-        format!("TRACKNUMBER={}", song.track),
+        match song.track {
+            0 => "TRACKNUMBER=A1".to_owned(),
+            n => format!("TRACKNUMBER={n}"),
+        },
     ];
     let mut block = 4u32.to_le_bytes().to_vec();
     block.extend(b"test");
@@ -170,6 +173,26 @@ async fn first_album(h: &Harness) -> Result<Value, Box<dyn std::error::Error>> {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     Err("no album".into())
+}
+
+#[tokio::test]
+async fn a_vinyl_side_is_told_beside_the_missing_number() -> TestResult {
+    let songs = [0, 2].map(|track| Song {
+        uri: ["Nova Harbor/Tide/a.flac", "", "Nova Harbor/Tide/b.flac"][usize::from(track)],
+        title: "One",
+        album: "Tide",
+        track,
+    });
+    let rig = rig(&songs).await?;
+    first_album(&rig.h).await?;
+    let files: Vec<&str> = songs.iter().map(|s| s.uri).collect();
+    let asked = Some(json!({ "files": files }));
+    let (_, told) = send(&rig.h, "POST", "/api/tidy/tags", asked).await?;
+    let sides: Vec<&Value> = [0, 1].map(|i| &told["rows"][i]["track_text"]).to_vec();
+    assert_eq!(sides, [&json!("A1"), &Value::Null], "track_text of {told}");
+    let edit = [change(files[0], "Track", "", "1")];
+    done(&rig.h, "/api/tidy/edit", json!({ "changes": edit })).await?;
+    Ok(())
 }
 
 #[tokio::test]

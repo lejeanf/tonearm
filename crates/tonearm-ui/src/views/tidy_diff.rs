@@ -50,7 +50,7 @@ fn lines(rows: &[TagRow], changes: &[Change]) -> Vec<Line> {
         .iter()
         .map(|row| {
             let values = ALL.map(|field| {
-                let before = row.value(field).unwrap_or_default();
+                let before = row.shown(field);
                 let after = changes
                     .iter()
                     .find(|c| c.file == row.file && c.field == field)
@@ -542,9 +542,16 @@ pub fn detail(
             {online
                 .then(|| {
                     view! {
-                        <button class="link" type="button" disabled=searching on:click=move |_| search()>
-                            {if searching { "Asking MusicBrainz…" } else { "Look up on MusicBrainz" }}
-                        </button>
+                        {if searching {
+                            view! { <span role="status">"Asking MusicBrainz…"</span> }.into_any()
+                        } else {
+                            view! {
+                                <button class="link" type="button" on:click=move |_| search()>
+                                    "Look up on MusicBrainz"
+                                </button>
+                            }
+                                .into_any()
+                        }}
                     }
                 })}
         </div>
@@ -586,7 +593,23 @@ mod tests {
             track,
             disc: 0,
             year: None,
+            track_text: String::new(),
         }
+    }
+
+    #[test]
+    fn a_vinyl_side_is_shown_before_its_number() {
+        let mut side = row("a/one.flac", 0, "One");
+        side.track_text = "A1".to_owned();
+        let to = Change {
+            file: side.file.clone(),
+            field: "Track".into(),
+            old: String::new(),
+            new: "1".into(),
+        };
+        let shown = lines(&[side], &[to]);
+        let number = shown[0].get("Track");
+        assert_eq!((number.before.as_str(), number.after.as_str()), ("A1", "1"));
     }
 
     #[test]

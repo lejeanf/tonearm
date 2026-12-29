@@ -490,7 +490,8 @@ Fix the tags first, then rename: files with missing tags are not renamed.
   time. **Before** is what the files hold, **After** what will be written, already filled in with the
   best suggestion; choose another one in the list at the top, or type over any field. Track numbers
   and titles are one line each. A field left empty where the tracks differ keeps what each one has.
-  **Write and next** writes in the background and opens the next album at once, **Skip** passes,
+  **Write and next** writes in the background and opens the next album at once (keep the page open until the
+  last one is written: the browser asks before it closes sooner), **Skip** passes,
   **Look up** asks MusicBrainz and **Back** returns. If a file could not be written, the album is named
   with the reason and **Go back**. Keys: Enter writes, S or the right arrow skips, the left arrow goes
   back, L looks up, E goes to the first field, Esc leaves.

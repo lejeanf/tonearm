@@ -18,6 +18,7 @@ pub fn row_of(s: &DbSong) -> TagRow {
         track: s.track,
         disc: s.disc,
         year: s.year,
+        track_text: String::new(),
     }
 }
 
@@ -144,6 +145,7 @@ mod tests {
             track: 3,
             disc: 0,
             year: Some(1999),
+            track_text: String::new(),
         })
     }
 

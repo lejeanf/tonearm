@@ -852,7 +852,8 @@ test.describe("Fix all spellings", () => {
       await expect(step).toContainText("1 of 3", { timeout: 3000 });
       await expect(step).toContainText("Merging into “Salt and Cedar”.");
       await expect(step.getByRole("button", { name: "Merge and next" })).toHaveCount(0);
-      await expect(step.getByRole("button", { name: "Back" })).toBeDisabled();
+      await expect(step.getByRole("button", { name: "Back" })).toHaveCount(0);
+      await expect(step.locator(":disabled")).toHaveCount(0);
       await step.getByRole("button", { name: "Next" }).click();
       await expect(step).toContainText("2 of 3");
 

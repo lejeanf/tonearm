@@ -51,6 +51,11 @@ thread_local! {
     static BUSY: RefCell<bool> = const { RefCell::new(false) };
 }
 
+fn warn(e: web_sys::BeforeUnloadEvent) {
+    e.prevent_default();
+    e.set_return_value("Albums are still waiting to be written.");
+}
+
 pub(super) fn queue(
     w: Writes,
     url: String,
@@ -68,11 +73,13 @@ pub(super) fn queue(
     if BUSY.replace(true) {
         return;
     }
-    spawn_local(async {
+    let leaving = window_event_listener(leptos::ev::beforeunload, warn);
+    spawn_local(async move {
         while let Some(t) = TASKS.with_borrow_mut(VecDeque::pop_front) {
             let how = written(t.w, &t.url, &t.body).await;
             (t.done)(how);
         }
         BUSY.set(false);
+        leaving.remove();
     });
 }

@@ -32,6 +32,7 @@ pub(super) struct Case {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Shown {
     pub now: String,
+    pub was: String,
     pub differs: bool,
     pub value: String,
 }
@@ -129,8 +130,10 @@ impl Case {
         let shared = SHARED.iter().map(|field| {
             let now = one(self.rows.iter().map(|r| old(r, field)));
             let new = one(self.rows.iter().map(|r| value(r, field)));
+            let now = now.unwrap_or_else(|| "several values".to_owned());
             Shown {
-                now: now.unwrap_or_else(|| "several values".to_owned()),
+                was: now.clone(),
+                now,
                 differs: new.is_none(),
                 value: new.unwrap_or_default(),
             }
@@ -138,6 +141,7 @@ impl Case {
         let track = |row: &TagRow| {
             let shown = |field: &&str| Shown {
                 now: old(row, field),
+                was: row.shown(field),
                 differs: false,
                 value: value(row, field),
             };
@@ -264,6 +268,7 @@ mod tests {
             track: 0,
             disc: 0,
             year: None,
+            track_text: String::new(),
         }
     }
 
@@ -333,6 +338,23 @@ mod tests {
             .map(|t| t[1].value.clone())
             .collect();
         assert_eq!(titles, ["Song 2", "Song 10"], "by suggested number");
+    }
+
+    #[test]
+    fn a_vinyl_side_is_what_stood_there_before() {
+        let mut case = case();
+        case.rows[0].track_text = "A1".to_owned();
+        let start = case.start(None);
+        let number = &start.tracks[0][0];
+        assert_eq!((number.was.as_str(), number.value.as_str()), ("A1", ""));
+        let shared = values(&start.shared);
+        let mut tracks: Vec<Vec<String>> = start.tracks.iter().map(|t| values(t)).collect();
+        assert_eq!(case.edits(None, &shared, &tracks), []);
+        tracks[0][0] = "1".to_owned();
+        assert_eq!(
+            case.edits(None, &shared, &tracks),
+            [change(2, "Track", "", "1")]
+        );
     }
 
     #[test]

@@ -408,7 +408,7 @@ fn fields(form: &Form) -> impl IntoView + use<> {
                 stays(shown, "empty")
             };
             let changed = rewritten(shown, *typed, false);
-            let was = match shown.now.as_str() {
+            let was = match shown.was.as_str() {
                 "" => "empty".to_owned(),
                 now => now.to_owned(),
             };
@@ -441,7 +441,7 @@ fn track_list(form: &Form) -> impl IntoView + use<> {
         form.with_value(|f| {
             let (shown, typed) = (&f.start.tracks[j], &f.tracks[j]);
             let file = f.case.rows[j].file.rsplit('/').next().unwrap_or_default();
-            let or = |k: usize, none: String| match shown[k].now.as_str() {
+            let or = |k: usize, none: String| match shown[k].was.as_str() {
                 "" => none,
                 now => now.to_owned(),
             };

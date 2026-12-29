@@ -78,7 +78,7 @@ pub struct TidyAlbum {
     pub refused: Option<Refused>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Refused {
     pub files: u32,
     pub why: String,
@@ -200,7 +200,7 @@ pub struct Change {
     pub new: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagRow {
     pub file: String,
     pub title: String,
@@ -211,9 +211,18 @@ pub struct TagRow {
     pub track: u16,
     pub disc: u16,
     pub year: Option<u16>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub track_text: String,
 }
 
 impl TagRow {
+    pub fn shown(&self, field: &str) -> String {
+        if field == "Track" && self.track == 0 {
+            return self.track_text.clone();
+        }
+        self.value(field).unwrap_or_default()
+    }
+
     pub fn value(&self, field: &str) -> Option<String> {
         let number = |n: u16| if n == 0 { String::new() } else { n.to_string() };
         Some(match field {
@@ -496,6 +505,7 @@ mod tests {
             track: 3,
             disc: 0,
             year: Some(1999),
+            track_text: String::new(),
         };
         let of = |f: &str| row.value(f);
         assert_eq!(of("Title").as_deref(), Some("T"));
@@ -505,6 +515,22 @@ mod tests {
         assert_eq!(of("Year").as_deref(), Some("1999"));
         assert_eq!(of("Composer"), None);
         assert_eq!(of("MusicBrainz album id"), None);
+    }
+
+    #[test]
+    fn a_vinyl_side_is_shown_and_is_no_value_to_check_an_edit_against() {
+        let side = TagRow {
+            track: 0,
+            track_text: "A1".into(),
+            ..TagRow::default()
+        };
+        assert_eq!(side.shown("Track"), "A1");
+        assert_eq!(side.value("Track").as_deref(), Some(""));
+        let numbered = TagRow {
+            track: 7,
+            ..side.clone()
+        };
+        assert_eq!(numbered.shown("Track"), "7");
     }
 
     #[test]
