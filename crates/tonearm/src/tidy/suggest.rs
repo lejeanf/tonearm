@@ -4,11 +4,11 @@ use tonearm_proto::lidarr::valid_mbid;
 
 use serde_json::Value;
 use tonearm_proto::library::fold;
-use tonearm_proto::tidy::{Change, FixCandidate, Issue, ReleaseInfo};
+use tonearm_proto::tidy::{BY_ARTIST, BY_TRACK_ARTIST, Change, FixCandidate, Issue, ReleaseInfo};
 
-use super::analyze::{Group, is_placeholder, known_artist, spelling_key};
+use super::analyze::{Group, is_placeholder, known_artist, same_words, spelling_key};
 use super::parse::{embedded, parse_file_name, parse_folder_name, unscrambled};
-use crate::covers::sources::{PACE, lucene_escape, search_names};
+use crate::covers::sources::{PACE, lucene_escape, search_names, search_title};
 use crate::library::model::DbSong;
 use crate::library::names::without_contact;
 use crate::net::Fetcher;
@@ -16,6 +16,7 @@ use crate::net::fetch::{Request, encode};
 
 pub const BY_ID: &str = "MusicBrainz id";
 pub const BY_SEARCH: &str = "MusicBrainz search";
+pub const BY_SWAP: &str = "MusicBrainz, title and album swapped";
 pub const BY_NAMES: &str = "File and folder names";
 pub const BY_BYTES: &str = "The same text, read in the right byte order";
 const BY_CONTACT: &str = "The folder and file names, without the contact info";
@@ -23,6 +24,7 @@ const BY_CONTACT: &str = "The folder and file names, without the contact info";
 const MAX_JSON: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const DETAILS: usize = 3;
+const ALL: u8 = 100;
 const SAME_MS: u32 = 3_000;
 
 #[derive(Debug, Clone, Default)]
@@ -41,6 +43,7 @@ pub struct MbRelease {
     pub title: String,
     pub artist: String,
     pub artist_id: String,
+    pub artists: usize,
     pub year: Option<u16>,
     pub genre: String,
     pub discs: u16,
@@ -146,6 +149,7 @@ pub fn parse_release(v: &Value) -> Option<MbRelease> {
         id: id.to_owned(),
         title: text(v, "title").to_owned(),
         artist: credit(v),
+        artists: list(v, "artist-credit").len(),
         artist_id: list(v, "artist-credit")
             .first()
             .and_then(|c| c.get("artist"))
@@ -253,6 +257,9 @@ fn num(n: u16) -> String {
 }
 
 pub fn candidate(g: &Group, r: &MbRelease, source: &str) -> FixCandidate {
+    if g.swapped && source == BY_SWAP {
+        return unswapped(g, r);
+    }
     let mut out = Changes::default();
     let mut exact = !g.songs.is_empty();
     let mixed_artist = g.issues.contains(&Issue::MixedAlbumArtist);
@@ -313,6 +320,170 @@ pub fn candidate(g: &Group, r: &MbRelease, source: &str) -> FixCandidate {
     }
 }
 
+fn unswapped(g: &Group, r: &MbRelease) -> FixCandidate {
+    let mut out = Changes::default();
+    let mut exact = !g.songs.is_empty();
+    for s in &g.songs {
+        let track = r
+            .tracks
+            .iter()
+            .find(|t| t.disc == s.disc.max(1) && t.no == s.track && same_words(&t.title, &s.album));
+        let Some(t) = track.filter(|_| same_words(&r.title, &s.title)) else {
+            exact = false;
+            continue;
+        };
+        exact &= close(t.ms, s.duration_ms, SAME_MS);
+        if same_words(&s.title, &s.album) {
+            exact &= [&s.artist, &s.album_artist]
+                .iter()
+                .all(|a| bad(a) || same_words(a, &r.artist))
+                && !(bad(&s.artist) && bad(&s.album_artist));
+        }
+        out.set(s, "Title", &s.title, &t.title);
+        let artist = [&t.artist, &r.artist]
+            .into_iter()
+            .find(|a| !a.is_empty())
+            .map_or("", String::as_str);
+        out.set(s, "Artist", &s.artist, artist);
+        out.set(s, "Album artist", &s.album_artist, &r.artist);
+        out.set(s, "Album", &s.album, &r.title);
+        if s.disc == 0 && r.discs > 1 {
+            out.set(s, "Disc", "", &num(t.disc));
+        }
+        if s.year.is_none() {
+            out.set(s, "Year", "", &r.year.map(num).unwrap_or_default());
+        }
+        if s.genre.trim().is_empty() {
+            out.set(s, "Genre", "", &r.genre);
+        }
+        out.set(s, "MusicBrainz track id", &s.mb_track, &t.recording);
+        out.set(s, "MusicBrainz album id", &s.mb_album, &r.id);
+        out.set(s, "MusicBrainz artist id", &s.mb_album_artist, &r.artist_id);
+    }
+    FixCandidate {
+        source: BY_SWAP.to_owned(),
+        label: r.label.clone(),
+        release: Some(r.info.clone()),
+        confident: exact && !out.refused,
+        changes: out.list,
+    }
+}
+
+fn artist_of(g: &Group) -> Option<&str> {
+    let artist = g.filing_artist();
+    let one = g
+        .songs
+        .iter()
+        .all(|s| s.album_artist.trim().is_empty() || s.album_artist == artist);
+    (one && !bad(artist)).then_some(artist)
+}
+
+#[derive(Debug, Default)]
+struct Hits {
+    all: Vec<MbRelease>,
+    whole: bool,
+}
+
+fn hits(found: &Value) -> Hits {
+    let releases = list(found, "releases");
+    Hits {
+        all: releases
+            .iter()
+            .filter(|r| number(r, "score") >= 80)
+            .filter_map(parse_release)
+            .collect(),
+        whole: found
+            .get("count")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n <= releases.len() as u64),
+    }
+}
+
+fn same_id(have: &str, id: &str) -> bool {
+    have.is_empty() || have.eq_ignore_ascii_case(id)
+}
+
+pub fn from_same_album(g: &Group, releases: &[MbRelease]) -> Option<FixCandidate> {
+    let artist = artist_of(g).filter(|a| !same_words(a, &g.album))?;
+    let album = search_title(artist, &g.album);
+    let mut named = releases
+        .iter()
+        .filter(|r| same_words(&r.artist, artist))
+        .filter(|r| same_words(&r.title, &album) || same_words(&r.title, &g.album));
+    let first = named
+        .next()
+        .filter(|r| valid_mbid(&r.artist_id) && r.artists <= 1)?;
+    let told_apart = |s: &DbSong| {
+        same_id(&s.mb_album_artist, &first.artist_id)
+            && (!same_words(&s.artist, artist) || same_id(&s.mb_artist, &first.artist_id))
+    };
+    if !g.songs.iter().all(told_apart) {
+        return None;
+    }
+    if bad(&album) || named.any(|r| r.artist_id != first.artist_id) {
+        return None;
+    }
+    let mut out = Changes::default();
+    for s in &g.songs {
+        if bad(&s.album_artist) {
+            out.set(s, "Album artist", &s.album_artist, artist);
+        }
+        if s.mb_album_artist.is_empty() {
+            out.set(s, "MusicBrainz artist id", "", &first.artist_id);
+        }
+    }
+    (!out.list.is_empty() && !out.refused).then(|| FixCandidate {
+        source: BY_ARTIST.to_owned(),
+        label: format!("{} · {}", first.artist, first.title),
+        release: None,
+        confident: true,
+        changes: out.list,
+    })
+}
+
+pub fn from_track_artist(g: &Group) -> Option<FixCandidate> {
+    let artist = g.artist.as_str();
+    if g.swapped
+        || bad(artist)
+        || bad(&g.album)
+        || !g.album_artist.trim().is_empty()
+        || g.songs.iter().any(|s| s.artist != artist)
+    {
+        return None;
+    }
+    let ids: BTreeSet<String> = g
+        .songs
+        .iter()
+        .flat_map(|s| [&s.mb_artist, &s.mb_album_artist])
+        .filter(|id| !id.is_empty())
+        .map(|id| id.to_ascii_lowercase())
+        .collect();
+    if ids.len() > 1 {
+        return None;
+    }
+    let mut folders = g.dir.rsplit('/');
+    let folder = folders.next().unwrap_or_default();
+    let above = folders.next().unwrap_or_default();
+    let in_folder = folder.split_once(" - ").map_or("", |(a, _)| a);
+    if ![above, in_folder].iter().any(|f| same_words(f, artist)) {
+        return None;
+    }
+    let mut out = Changes::default();
+    for s in &g.songs {
+        out.set(s, "Album artist", &s.album_artist, artist);
+        if s.mb_album_artist.is_empty() && valid_mbid(&s.mb_artist) {
+            out.set(s, "MusicBrainz artist id", "", &s.mb_artist);
+        }
+    }
+    (!out.list.is_empty() && !out.refused).then(|| FixCandidate {
+        source: BY_TRACK_ARTIST.to_owned(),
+        label: g.dir.clone(),
+        release: None,
+        confident: true,
+        changes: out.list,
+    })
+}
+
 pub fn settle(candidates: &mut [FixCandidate]) {
     candidates.sort_by_key(|c| !c.confident);
     let visible = |c: &FixCandidate| {
@@ -350,7 +521,7 @@ async fn release(http: &Fetcher, base: &str, id: &str) -> Result<Option<MbReleas
     Ok(parse_release(&json(http, &url).await?))
 }
 
-async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, String> {
+fn query(g: &Group) -> Option<String> {
     let (folder_artist, folder_album, _) = folder_names(g);
     let named = |tag: &str, folder: String| match without_contact(tag) {
         Some(left) if left.is_empty() => folder,
@@ -362,18 +533,29 @@ async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, St
         &named(&g.album, folder_album),
     );
     if bad(&album) {
-        return Ok(Vec::new());
+        return None;
     }
     let mut query = format!("release:\"{}\"", lucene_escape(&album));
     if !bad(&artist) && fold(&artist) != "various artists" {
         query.push_str(&format!(" AND artist:\"{}\"", lucene_escape(&artist)));
     }
+    Some(query)
+}
+
+async fn releases(http: &Fetcher, base: &str, q: &str, limit: u8) -> Result<Value, String> {
+    let url = format!(
+        "{base}/ws/2/release/?query={}&fmt=json&limit={limit}",
+        encode(q)
+    );
+    json(http, &url).await
+}
+
+async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, String> {
+    let Some(query) = query(g) else {
+        return Ok(Vec::new());
+    };
     for q in [format!("{query} AND tracks:{}", g.songs.len()), query] {
-        let url = format!(
-            "{base}/ws/2/release/?query={}&fmt=json&limit=10",
-            encode(&q)
-        );
-        let found = json(http, &url).await?;
+        let found = releases(http, base, &q, 10).await?;
         let ids: Vec<String> = list(&found, "releases")
             .iter()
             .filter(|r| number(r, "score") >= 80 && valid_mbid(text(r, "id")))
@@ -387,6 +569,32 @@ async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, St
     Ok(Vec::new())
 }
 
+async fn search_swapped(http: &Fetcher, base: &str, s: &DbSong) -> Result<Vec<String>, String> {
+    let q = format!(
+        "recording:\"{}\" AND release:\"{}\"",
+        lucene_escape(&s.album),
+        lucene_escape(&s.title)
+    );
+    let url = format!(
+        "{base}/ws/2/recording/?query={}&fmt=json&limit=10",
+        encode(&q)
+    );
+    let found = json(http, &url).await?;
+    let mut ids: Vec<String> = Vec::new();
+    for r in list(&found, "recordings")
+        .iter()
+        .flat_map(|r| list(r, "releases"))
+    {
+        let id = text(r, "id");
+        if same_words(text(r, "title"), &s.title) && valid_mbid(id) && !ids.iter().any(|i| i == id)
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.truncate(DETAILS);
+    Ok(ids)
+}
+
 pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCandidate>, String> {
     let tagged = g
         .songs
@@ -396,16 +604,53 @@ pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCand
     if let Some(id) = tagged
         && let Some(r) = release(http, base, id).await?
     {
-        return Ok(vec![candidate(g, &r, BY_ID)]);
+        let mut out = vec![candidate(g, &r, BY_ID)];
+        out.retain(|c| !c.changes.is_empty());
+        with_artist(g, &[r], &mut out);
+        return Ok(out);
     }
-    let mut out = Vec::new();
-    for id in search(http, base, g).await? {
-        if let Some(r) = release(http, base, &id).await? {
-            out.push(candidate(g, &r, BY_SEARCH));
+    let mut swapped = Vec::new();
+    if g.swapped
+        && let [s] = g.songs.as_slice()
+    {
+        for id in search_swapped(http, base, s).await? {
+            if let Some(r) = release(http, base, &id).await? {
+                swapped.push(candidate(g, &r, BY_SWAP));
+            }
+        }
+        settle(&mut swapped);
+        swapped.retain(|c| !c.changes.is_empty());
+        if swapped.first().is_some_and(|c| c.confident) {
+            return Ok(swapped);
         }
     }
+    let mut read = Vec::new();
+    for id in search(http, base, g).await? {
+        read.extend(release(http, base, &id).await?);
+    }
+    let mut out: Vec<FixCandidate> = read.iter().map(|r| candidate(g, r, BY_SEARCH)).collect();
     settle(&mut out);
+    out.retain(|c| !c.changes.is_empty());
+    if !out.first().is_some_and(|c| c.confident)
+        && from_same_album(g, &read).is_some()
+        && let Some(q) = query(g)
+    {
+        let mut everyone = hits(&releases(http, base, &q, ALL).await?);
+        if everyone.whole {
+            read.append(&mut everyone.all);
+            with_artist(g, &read, &mut out);
+        }
+    }
+    out.append(&mut swapped);
     Ok(out)
+}
+
+fn with_artist(g: &Group, releases: &[MbRelease], out: &mut Vec<FixCandidate>) {
+    if !out.first().is_some_and(|c| c.confident)
+        && let Some(c) = from_same_album(g, releases)
+    {
+        out.insert(0, c);
+    }
 }
 
 const SORTING_FOLDERS: [&str; 9] = [
@@ -869,5 +1114,445 @@ mod tests {
         let http = Fetcher::new(Some(fake.addr));
         let got = super::json(&http, "http://musicbrainz.org/ws/2/release/x").await;
         assert_eq!(got, Ok(serde_json::json!({"id": "kept"})));
+    }
+
+    const OTHER: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ff";
+
+    type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    async fn musicbrainz(
+        answer: impl Fn(&str) -> Value + Send + 'static,
+    ) -> (std::sync::Arc<Fetcher>, Asked) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = Fetcher::new(Some(l.local_addr().unwrap()));
+        let asked = Asked::default();
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let n = c.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let body = answer(&path).to_string();
+                log.lock().unwrap().push(path);
+                let head = format!(
+                    "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = c.write_all(head.as_bytes()).await;
+                let _ = c.write_all(body.as_bytes()).await;
+            }
+        });
+        (http, asked)
+    }
+
+    fn untagged_by(artist: &str, album: &str) -> DbSong {
+        let mut s = song(
+            &format!("{artist}/2008 - {album}/01.mp3"),
+            artist,
+            album,
+            1,
+            "First",
+        );
+        s.album_artist.clear();
+        s.mb_track.clear();
+        s.mb_album.clear();
+        s.mb_album_artist.clear();
+        s.duration_ms = 200_000;
+        s
+    }
+
+    fn only(songs: Vec<DbSong>) -> Group {
+        analyze(songs).0.remove(0)
+    }
+
+    fn values(c: &FixCandidate) -> Vec<(&str, &str)> {
+        c.changes
+            .iter()
+            .map(|c| (c.field.as_str(), c.new.as_str()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_artist_named_with_marks_only_is_part_of_the_search() {
+        let (http, asked) = musicbrainz(|path| match path.contains("artist") {
+            true => json!({"releases": []}),
+            false => json!({"releases": [{"id": ID, "score": 100}]}),
+        })
+        .await;
+        let g = only(vec![untagged_by("!!!", "Louden")]);
+        let found = online(&http, "http://musicbrainz.org", &g).await.unwrap();
+        assert_eq!(found, [], "no release of somebody else is offered");
+        let asked = asked.lock().unwrap();
+        assert!(!asked.is_empty());
+        assert!(
+            asked
+                .iter()
+                .all(|p| p.contains(&encode(r#"artist:"\!\!\!""#))),
+            "{asked:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_release_that_changes_nothing_is_not_offered() {
+        let (http, _) = musicbrainz(|path| match path.contains("query=") {
+            true => json!({"releases": [{"id": ID, "score": 100}]}),
+            false => release_json(),
+        })
+        .await;
+        let mut s = untagged_by("Somebody", "Elsewhere");
+        s.track = 9;
+        s.duration_ms = 1_000;
+        let found = online(&http, "http://musicbrainz.org", &only(vec![s])).await;
+        assert_eq!(found.unwrap(), []);
+    }
+
+    fn swapped_folder() -> Vec<DbSong> {
+        [(3, "Second Song"), (5, "Fifth Song"), (7, "Seventh Song")]
+            .into_iter()
+            .map(|(n, track_title)| {
+                let mut s = untagged_by("!!!", track_title);
+                s.title = "Real Album".into();
+                s.track = n;
+                s
+            })
+            .collect()
+    }
+
+    fn real_album() -> Value {
+        json!({
+            "id": ID, "title": "Real Album", "date": "2008",
+            "artist-credit": [{"name": "Real Singer", "artist": {"id": OTHER}}],
+            "media": [{"position": 1, "tracks": [
+                {"position": 3, "title": "Second Song", "length": 201_000, "recording": {"id": "r3"}}
+            ]}]
+        })
+    }
+
+    #[tokio::test]
+    async fn an_album_split_by_swapped_tags_is_put_right() {
+        let (http, _) = musicbrainz(|path| match path {
+            p if p.starts_with("/ws/2/recording/") => json!({"recordings": [{"releases": [
+                {"id": OTHER, "title": "Hits"}, {"id": ID, "title": "Real album"}]}]}),
+            p if p.contains(ID) => real_album(),
+            _ => json!({"releases": []}),
+        })
+        .await;
+        let g = analyze(swapped_folder())
+            .0
+            .into_iter()
+            .find(|g| g.album == "Second Song")
+            .unwrap();
+        let found = online(&http, "http://musicbrainz.org", &g).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].confident, "title, number and length agree");
+        assert_eq!(
+            values(&found[0]),
+            [
+                ("Title", "Second Song"),
+                ("Artist", "Real Singer"),
+                ("Album artist", "Real Singer"),
+                ("Album", "Real Album"),
+                ("MusicBrainz track id", "r3"),
+                ("MusicBrainz album id", ID),
+                ("MusicBrainz artist id", OTHER),
+            ]
+        );
+    }
+
+    #[test]
+    fn swapped_tags_that_disagree_with_the_release_are_not_certain() {
+        let r = parse_release(&real_album()).unwrap();
+        let mut songs = swapped_folder();
+        songs[0].duration_ms = 260_000;
+        let groups = analyze(songs).0;
+        let of = |album: &str| {
+            let g = groups.iter().find(|g| g.album == album).unwrap();
+            candidate(g, &r, BY_SWAP)
+        };
+        assert!(!of("Second Song").confident, "another length");
+        assert_eq!(of("Fifth Song").changes, [], "a track it does not have");
+        assert!(!of("Fifth Song").confident);
+    }
+
+    #[test]
+    fn tags_are_taken_for_swapped_only_when_a_folder_repeats_the_title() {
+        assert!(analyze(swapped_folder()).0.iter().all(|g| g.swapped));
+        let two = analyze(swapped_folder().split_off(1)).0;
+        assert!(two.iter().all(|g| g.swapped), "two are not taken for right");
+        let one = analyze(swapped_folder().split_off(2)).0;
+        assert!(one.iter().all(|g| !g.swapped), "nothing repeats");
+        let mut same = swapped_folder();
+        same.iter_mut().for_each(|s| s.track = 1);
+        assert!(analyze(same).0.iter().all(|g| !g.swapped));
+    }
+
+    #[test]
+    fn the_album_artist_is_the_one_artist_the_tracks_and_the_folder_name() {
+        let c = from_track_artist(&only(vec![untagged_by("!!!", "Louden")])).unwrap();
+        assert!(c.confident);
+        assert_eq!(values(&c), [("Album artist", "!!!")]);
+
+        let mut s = untagged_by("Band", "Record");
+        s.mb_artist = ID.into();
+        let c = from_track_artist(&only(vec![s])).unwrap();
+        assert_eq!(
+            values(&c),
+            [("Album artist", "Band"), ("MusicBrainz artist id", ID)],
+            "the id the library showed for the artist is kept"
+        );
+
+        let mut elsewhere = untagged_by("Band", "Record");
+        elsewhere.uri = "Various/Record/01.mp3".into();
+        let mut guest = untagged_by("Band", "Record");
+        guest.uri = "Band/2008 - Record/02.mp3".into();
+        guest.artist = "Guest".into();
+        let mut nobody = guest.clone();
+        nobody.artist.clear();
+        let mut named = guest.clone();
+        named.artist = "Band".into();
+        named.album_artist = "Other".into();
+        for songs in [
+            vec![elsewhere],
+            vec![untagged_by("Band", "Record"), guest],
+            vec![untagged_by("Band", "Record"), nobody],
+            vec![untagged_by("Band", "Record"), named],
+            vec![untagged_by("Band", "Unknown Album")],
+            vec![untagged_by("Unknown Artist", "Record")],
+        ] {
+            assert_eq!(from_track_artist(&only(songs.clone())), None, "{songs:?}");
+        }
+        for g in analyze(swapped_folder()).0 {
+            assert_eq!(from_track_artist(&g), None, "the artist is wrong too");
+        }
+    }
+
+    #[test]
+    fn the_artist_is_certain_when_another_edition_has_the_same_names() {
+        let release = |artist: &str, title: &str, id: &str| MbRelease {
+            title: title.into(),
+            artist: artist.into(),
+            artist_id: id.into(),
+            ..MbRelease::default()
+        };
+        let g = only(vec![untagged_by("Band", "Record")]);
+        let c = from_same_album(&g, &[release("The Band", "Record", ID)]).unwrap();
+        assert!(c.confident);
+        assert_eq!(
+            values(&c),
+            [("Album artist", "Band"), ("MusicBrainz artist id", ID)]
+        );
+        let two = [
+            release("Band", "Record", ID),
+            release("Band", "Record", OTHER),
+        ];
+        assert_eq!(from_same_album(&g, &two), None, "two artists of one name");
+        for wrong in [
+            release("Bandits", "Record", ID),
+            release("Band", "Records", ID),
+            release("Band", "Record", ""),
+        ] {
+            assert_eq!(from_same_album(&g, &[wrong]), None);
+        }
+        let g = only(vec![untagged_by("Band", "Band")]);
+        let own = release("Band", "Band", ID);
+        assert_eq!(
+            from_same_album(&g, &[own]),
+            None,
+            "an album named after its artist tells no two artists apart"
+        );
+    }
+
+    #[test]
+    fn an_album_without_its_artist_id_can_still_be_linked() {
+        let mut s = song("Band/Record/01.flac", "Band", "Record", 1, "One");
+        assert_eq!(only(vec![s.clone()]).issues.len(), 0);
+        s.mb_album_artist.clear();
+        s.mb_artist = ID.into();
+        let g = only(vec![s]);
+        assert!(g.issues.contains(&Issue::MbId), "the library ignores it");
+    }
+
+    #[test]
+    fn what_is_left_of_a_swapped_album_keeps_its_guard() {
+        for (moved, dir) in [(1, "!!!"), (2, "!!!"), (2, "Real Singer")] {
+            let mut songs = swapped_folder();
+            for s in &mut songs[..moved] {
+                std::mem::swap(&mut s.title, &mut s.album);
+                s.artist = "Real Singer".into();
+                s.album_artist = "Real Singer".into();
+                s.uri = s.uri.replacen("!!!", dir, 1);
+            }
+            for g in analyze(songs).0.iter().filter(|g| g.artist == "!!!") {
+                assert!(g.swapped, "{moved} put right in {dir}: {}", g.album);
+                assert_eq!(from_track_artist(g), None);
+            }
+        }
+        let single = untagged_by("Band", "First");
+        assert!(
+            !only(vec![single]).swapped,
+            "a single is named after its song"
+        );
+    }
+
+    fn named_alike(artists: &'static [&'static str], count: usize) -> impl Fn(&str) -> Value {
+        let id = |i: usize| format!("0f5a2f3c-1b2a-4c3d-9e8f-01234567890{i}");
+        move |path| {
+            let one = |i: usize| {
+                json!({"id": id(i), "score": 100, "title": "Record",
+                    "artist-credit": [{"name": "Band", "artist": {"id": artists[i]}}],
+                    "media": [{"position": 1, "tracks": [{"position": 1, "title": "Other",
+                        "length": 999_000, "recording": {"id": "x"}}]}]})
+            };
+            if path.contains("query=") {
+                let few = path.contains("tracks%3A");
+                let shown = if few { 3 } else { artists.len() };
+                return json!({"count": count, "releases": (0..shown).map(one).collect::<Vec<_>>()});
+            }
+            one((0..artists.len()).find(|i| path.contains(&id(*i))).unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_artist_is_certain_only_when_every_result_agrees() {
+        let g = only(vec![untagged_by("Band", "Record")]);
+        for (artists, count, certain, why) in [
+            (&[ID; 5][..], 5, true, "one artist"),
+            (
+                &[ID, ID, ID, ID, OTHER][..],
+                5,
+                false,
+                "a namesake further down",
+            ),
+            (&[ID; 5][..], 200, false, "more results than were read"),
+        ] {
+            let (http, _) = musicbrainz(named_alike(artists, count)).await;
+            let found = online(&http, "http://musicbrainz.org", &g).await.unwrap();
+            assert_eq!(
+                found.iter().any(|c| c.confident),
+                certain,
+                "{why}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_artist_id_the_files_disagree_with_is_not_certain() {
+        let release = MbRelease {
+            title: "Record".into(),
+            artist: "Band".into(),
+            artist_id: ID.into(),
+            artists: 1,
+            ..MbRelease::default()
+        };
+        let with = |album_artist_id: &str, artist_id: &str| {
+            let mut a = untagged_by("Band", "Record");
+            let mut b = a.clone();
+            b.uri = "Band/2008 - Record/02.mp3".into();
+            b.track = 2;
+            a.mb_album_artist = album_artist_id.into();
+            a.mb_artist = artist_id.into();
+            b.mb_artist = if artist_id.is_empty() { "" } else { ID }.into();
+            only(vec![a, b])
+        };
+        assert!(
+            from_same_album(
+                &with(&ID.to_uppercase(), ID),
+                std::slice::from_ref(&release)
+            )
+            .is_some()
+        );
+        for (album_artist_id, artist_id) in [(OTHER, ""), ("", OTHER)] {
+            let g = with(album_artist_id, artist_id);
+            assert_eq!(from_same_album(&g, std::slice::from_ref(&release)), None);
+        }
+        assert_eq!(from_track_artist(&with("", OTHER)), None, "two ids");
+        let two = MbRelease {
+            artists: 2,
+            ..release
+        };
+        assert_eq!(from_same_album(&with("", ""), &[two]), None, "two artists");
+    }
+
+    fn beside(uri: &str, artist: &str, album: &str, title: &str, track: u16) -> DbSong {
+        let mut s = untagged_by(artist, album);
+        s.uri = uri.into();
+        s.title = title.into();
+        s.track = track;
+        s.year = Some(2008);
+        s
+    }
+
+    #[tokio::test]
+    async fn a_single_named_after_its_song_keeps_its_artist() {
+        for neighbour in [
+            beside(
+                "Somebody/2008 - Home/01.mp3",
+                "Somebody",
+                "Home",
+                "First",
+                1,
+            ),
+            beside("Right/Best Of/05.mp3", "Right", "Best Of", "Home", 5),
+            beside("Right/2009 - Home/02.mp3", "Right", "Home", "First", 2),
+        ] {
+            for (credit, certain) in [("Stranger", false), ("Right", true)] {
+                let mut single = beside("Right/Home/01.mp3", "Right", "Home", "Home", 1);
+                single.album_artist = "Right".into();
+                let groups = analyze(vec![single, neighbour.clone()]).0;
+                let g = groups.iter().find(|g| g.dir == "Right/Home").unwrap();
+                assert!(g.swapped, "looked at twice: {}", neighbour.uri);
+                let (http, _) = musicbrainz(move |path| {
+                    if path.contains("/recording/") {
+                        return json!({"recordings": [{"releases": [{"id": ID, "title": "Home"}]}]});
+                    }
+                    if path.contains("query=") {
+                        return json!({"count": 0, "releases": []});
+                    }
+                    json!({"id": ID, "title": "Home",
+                        "artist-credit": [{"name": credit, "artist": {"id": OTHER}}],
+                        "media": [{"position": 1, "tracks": [{"position": 1, "title": "Home",
+                            "length": 201_000, "recording": {"id": "x"}}]}]})
+                })
+                .await;
+                let found = online(&http, "http://musicbrainz.org", g).await.unwrap();
+                assert_eq!(found.len(), 1, "still offered to choose");
+                assert_eq!(found[0].confident, certain, "by {credit}: {found:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_album_taken_for_swapped_still_gets_the_usual_search() {
+        let (http, _) = musicbrainz(|path| {
+            let of = |id: &str, credit: &str, length: u32| {
+                json!({"id": id, "score": 100, "title": "Home",
+                    "artist-credit": [{"name": credit, "artist": {"id": id}}],
+                    "media": [{"position": 1, "tracks": [{"position": 1, "title": "Home",
+                        "length": length, "recording": {"id": "x"}}]}]})
+            };
+            match path {
+                p if p.contains("/recording/") => {
+                    json!({"recordings": [{"releases": [{"id": OTHER, "title": "Home"}]}]})
+                }
+                p if p.contains("query=") => {
+                    json!({"count": 1, "releases": [of(ID, "Right", 200_000)]})
+                }
+                p if p.contains(ID) => of(ID, "Right", 200_000),
+                _ => of(OTHER, "Stranger", 200_000),
+            }
+        })
+        .await;
+        let songs = vec![
+            beside("Right/Home/01.mp3", "Right", "Home", "Home", 1),
+            beside("Right/Best Of/05.mp3", "Right", "Best Of", "Home", 5),
+        ];
+        let groups = analyze(songs).0;
+        let g = groups.iter().find(|g| g.dir == "Right/Home").unwrap();
+        let found = online(&http, "http://musicbrainz.org", g).await.unwrap();
+        assert_eq!((found.len(), found[0].source.as_str()), (2, BY_SEARCH));
+        assert!(found[0].confident, "the artist in the tags comes first");
+        assert!(!found[1].confident);
     }
 }

@@ -153,6 +153,12 @@ async fn ratings_survive_a_restart_and_follow_a_renamed_file() -> TestResult {
         Some(Rating::Dislike),
     )?;
     assert_eq!(ratings.list().tracks.len(), 1);
+    let stopped = Arc::downgrade(&ratings);
+    drop(ratings);
+    eventually("the first run to end", Duration::from_secs(10), || {
+        stopped.strong_count() == 0
+    })
+    .await?;
 
     let mut moved = SONGS;
     moved[0].0 = "A/Own/01 - First.flac";
