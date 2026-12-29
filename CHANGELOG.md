@@ -8,6 +8,28 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-29
+
+### Fixed
+
+- **Tags are written to more files that were refused.** MP3 files with the same cover twice ("would
+  lose a tag (APIC)"), with old iTunes entries (CM1), with a cover that cannot be read, or with a damaged
+  tag, and M4A files from iTunes ("an item of the tag list"). Only the tags you change are written anew,
+  the others are copied as they are. Tap **Fix** again after the update.
+- **What can be read in a damaged MP3 tag is saved.** Tags after the damaged spot show again once the
+  album is fixed.
+- **What was just written is shown.** Some podcasts, M4A files and MP3 files hold an entry that hid the ones
+  after it from Tonearm, so an album could stay in the list after a fix.
+- **MP3 files cut in the middle of the sound take tags.**
+- **Tags written to files with a second set of tags are shown.** Some FLAC files hold the track and disc
+  number under two names, and some MP3 files hold an APE tag that players read first: both now say what you
+  wrote.
+- **MP3 files with only an old ID3v1 tag keep their title and artist.** Writing one tag, such as a MusicBrainz
+  id, made the player forget the others. They are now copied into the new tag.
+- **Genres of old iTunes files keep their name.** They could turn into a number such as (17) after a write.
+- **Undo brings back what a file said on more files.** It could be refused on M4A files, and it could lose
+  the disc number of a FLAC file that holds it under another name.
+
 ## [1.4.0] - 2026-12-29
 
 ### Added

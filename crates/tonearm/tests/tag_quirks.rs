@@ -535,27 +535,6 @@ fn an_id3_extended_header_does_not_stop_a_write() {
     all_pass(&failures);
 }
 
-#[test]
-fn an_id3_tag_that_cannot_be_walked_to_its_end_is_refused() {
-    let good = audio::frame(3, "TIT2", &audio::latin("Old title"));
-    let mut overrun = audio::frame(3, "TALB", &audio::latin("Old album"));
-    overrun[6] = 0xFF;
-    let odd_id = audio::frame(3, "TT2!", &audio::latin("keep me"));
-    let late = audio::frame(3, "TPE1", &audio::latin("Old artist"));
-    for (name, broken) in [("overrun", overrun), ("odd id", odd_id)] {
-        let frames = [&good[..], &broken, &late].concat();
-        let bytes = [audio::id3v2(3, &frames), audio::mpeg(1500)].concat();
-        let (folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
-        let done = tags::write(&path, &title("A new title"));
-        assert!(
-            matches!(done, Err(FileError::Damaged | FileError::Unreadable)),
-            "{name}: {done:?}"
-        );
-        assert_eq!(std::fs::read(&path).expect("read"), bytes, "{name}");
-        assert_eq!(folder.names(), ["a.mp3"], "{name}");
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn a_link_is_refused_as_a_link_and_read_through() {

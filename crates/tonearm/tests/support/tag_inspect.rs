@@ -147,6 +147,8 @@ fn utf16(b: &[u8], big: bool) -> String {
 }
 
 fn strings(encoding: u8, b: &[u8]) -> Vec<String> {
+    let marked = b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]);
+    let encoding = if encoding > 3 && marked { 1 } else { encoding };
     let mut out: Vec<String> = match encoding {
         1 | 2 => {
             let mut pieces = Vec::new();
@@ -200,6 +202,9 @@ fn described(encoding: u8, b: &[u8]) -> Option<(String, &[u8])> {
 }
 
 fn id3_frame(id: &str, body: &[u8], out: &mut Parts) -> Option<()> {
+    let codeless = id.starts_with('T') && matches!(body.first(), Some(0x20..0x7F));
+    let coded = [&[0], body].concat();
+    let body = if codeless { &coded } else { body };
     let first = *body.first().unwrap_or(&0);
     match id {
         "TXXX" => {
