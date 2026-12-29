@@ -1219,7 +1219,8 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   the next album is shown at once. The queue posts one write, waits on `GET /api/tidy/work`
   until the job ends, then posts the next. A write that fails marks its step and is named, with
   its reason and a way back to it, on the step shown and on the last screen. Leaving the walk
-  does not empty the queue; closing the page does.
+  does not empty the queue; closing the page does, so the browser asks first while a write is
+  waiting (Safari on a phone may not ask).
 
 ### The naming convention
 
@@ -1390,9 +1391,10 @@ server"), which leaves every preview working.
   year `2007/2008`, `unknown`, two different years) is set aside for the write under a name
   that starts with `X`, which `lofty` carries as bytes; `id3::put_back` gives it its name
   back, so it stays byte for byte, or leaves it out when the edit names the year. A frame that
-  iTunes left in a later tag under its three-letter name and a zero byte (`TCP`, `LEN`) is set
-  aside the same way and put back as the last frame of the tag, because some readers stop at
-  it. The check
+  iTunes left in a later tag under its three-letter name and a zero byte makes MPD refuse the
+  whole tag: such a file would be written and still show its old names. `renamed` gives the known
+  ones (`TCP` and the sort names) their four-letter name and keeps any other, name and body, in a
+  `PRIV` frame. The check
   reads the written file through the same mending. A tag is mended only when its frames can
   be walked to padding that is all zeros. A long gap between tag and sound is
   allowed for up to 1 MiB. The new file has a new inode: the mode and, where the system allows

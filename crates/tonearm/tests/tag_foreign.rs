@@ -344,41 +344,96 @@ fn a_vinyl_side_as_track_number_gives_way_to_a_new_number() {
     all_pass(&failures);
 }
 
+fn a_strict_reader_takes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let size = |b: &[u8], bits: u32| {
+        b.iter()
+            .fold(0, |n, &x| (n << bits) | usize::from(x) & ((1 << bits) - 1))
+    };
+    let (major, mut at) = (bytes[3], 10);
+    let end = 10 + size(&bytes[6..10], 7);
+    let mut frames = Vec::new();
+    while at < end && bytes[at] != 0 {
+        let id = &bytes[at..at + 4];
+        if !id
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        {
+            return Err(format!("refused at the frame {}", id.escape_ascii()));
+        }
+        let len = size(&bytes[at + 4..at + 8], if major == 4 { 7 } else { 8 });
+        let from = at + 10;
+        frames.push((
+            String::from_utf8_lossy(id).into_owned(),
+            bytes[from..from + len].to_vec(),
+        ));
+        at = from + len;
+    }
+    Ok(frames)
+}
+
 #[test]
-fn an_old_three_letter_frame_in_a_later_tag_is_kept_byte_for_byte() {
+fn an_old_three_letter_frame_no_longer_makes_a_player_refuse_the_whole_tag() {
     let mut failures = Vec::new();
     let length = b"41066\0TDEN\0\0\0\x05\0\0\x002007".to_vec();
-    for (id, body) in [("TCP\0", b"\x001\0".to_vec()), ("LEN\0", length)] {
-        let odd = audio::frame(3, id, &body);
-        let frames = [
-            audio::frame(3, "TIT2", &latin("Paper Moon")),
-            odd.clone(),
-            audio::frame(3, "TPE1", &latin("The Example Band")),
-            audio::frame(3, "APIC", &[b"\0image/png\0\x03\0", PNG].concat()),
-        ]
-        .concat();
-        let bytes = [audio::id3v2(3, &frames), audio::mpeg(1500)].concat();
-        let (_folder, path) = folder_with("foreign", Kind::Mp3V23, &bytes);
-        if let Err(e) = tags::write(&path, &artist()) {
-            failures.push(format!("{id:?}: {e:?}"));
-            continue;
-        }
-        let after = std::fs::read(&path).expect("read");
-        let at = after.windows(odd.len()).position(|w| w == odd);
-        let last = after.windows(4).rposition(|w| w == b"TXXX" || w == b"APIC");
-        if at.is_none() || at < last {
-            failures.push(format!(
-                "{id:?}: at {at:?}, the last other frame at {last:?}"
-            ));
-        }
-        for (field, text) in [
-            (Field::Title, "Paper Moon"),
-            (Field::Artist, "The Example Band"),
-            (Field::MbArtist, ARTIST_ID),
-        ] {
-            let is = tags::read(&path, &[field]);
-            if is != Ok(vec![(field, vec![text.to_owned()])]) {
-                failures.push(format!("{id:?}: {field:?} is {is:?}"));
+    let kept = |id: &str, body: &[u8]| ("PRIV", [id.as_bytes(), body].concat());
+    let one = b"\x001\0".to_vec();
+    let cases = [
+        ("TCP\0", one.clone(), None, ("TCMP", one.clone())),
+        (
+            "TSP\0",
+            latin("Band, The"),
+            None,
+            ("TSOP", latin("Band, The")),
+        ),
+        ("LEN\0", length.clone(), None, kept("LEN\0", &length)),
+        ("RCK\0", b"3\0".to_vec(), None, kept("RCK\0", b"3\0")),
+        ("TCP\0", one.clone(), Some("TCMP"), kept("TCP\0", &one)),
+        (
+            "TCP\0",
+            b"\x09\x01".to_vec(),
+            None,
+            kept("TCP\0", b"\x09\x01"),
+        ),
+    ];
+    for version in [3, 4] {
+        for (id, body, beside, (name, held)) in &cases {
+            let what = format!("{id:?} in 2.{version}, beside {beside:?}");
+            let frames = [
+                audio::frame(version, "TIT2", &latin("Paper Moon")),
+                audio::frame(version, id, body),
+                audio::frame(version, "TPE1", &latin("The Example Band")),
+                beside.map_or_else(Vec::new, |b| audio::frame(version, b, &latin("0"))),
+                audio::frame(version, "APIC", &[b"\0image/png\0\x03\0", PNG].concat()),
+            ]
+            .concat();
+            let bytes = [audio::id3v2(version, &frames), audio::mpeg(1500)].concat();
+            let (_folder, path) = folder_with("foreign", Kind::Mp3V23, &bytes);
+            if let Err(e) = tags::write(&path, &artist()) {
+                failures.push(format!("{what}: {e:?}"));
+                continue;
+            }
+            let after = match a_strict_reader_takes(&std::fs::read(&path).expect("read")) {
+                Ok(frames) => frames,
+                Err(e) => {
+                    failures.push(format!("{what}: {e}"));
+                    continue;
+                }
+            };
+            for (name, wanted) in [
+                (*name, held.clone()),
+                ("TIT2", latin("Paper Moon")),
+                ("TPE1", latin("The Example Band")),
+            ] {
+                let is: Vec<_> = after.iter().filter(|f| f.0 == name).collect();
+                let text = |b: &[u8]| b.strip_suffix(&[0]).unwrap_or(b).to_vec();
+                if !matches!(is.as_slice(), [f] if text(&f.1) == text(&wanted)) {
+                    failures.push(format!("{what}: {name} is {is:?}"));
+                }
+            }
+            for name in ["TPE2", "APIC"] {
+                if !after.iter().any(|f| f.0 == name) {
+                    failures.push(format!("{what}: no {name}"));
+                }
             }
         }
     }

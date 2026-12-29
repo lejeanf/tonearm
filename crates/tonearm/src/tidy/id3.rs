@@ -448,15 +448,6 @@ fn set_aside(raw: &mut Raw, strict: bool) -> bool {
     let mut changed = false;
     for at in 0..raw.frames.len() {
         let frame = &raw.frames[at];
-        if padded(&frame.id) {
-            let mut aside = vec![ASIDE];
-            aside.extend(&frame.id[..3]);
-            if raw.frames.iter().all(|f| f.id != aside) {
-                raw.frames[at].id = aside;
-                changed = true;
-            }
-            continue;
-        }
         let year = frame.body.len() == 5
             && frame.body[0] == 0
             && frame.body[1..].iter().all(u8::is_ascii_digit);
@@ -484,9 +475,48 @@ fn set_aside(raw: &mut Raw, strict: bool) -> bool {
     changed
 }
 
+fn long_name(short: &[u8]) -> Option<&'static [u8; 4]> {
+    Some(match short {
+        b"TCP\0" => b"TCMP",
+        b"TS2\0" => b"TSO2",
+        b"TSA\0" => b"TSOA",
+        b"TSC\0" => b"TSOC",
+        b"TSP\0" => b"TSOP",
+        b"TST\0" => b"TSOT",
+        _ => return None,
+    })
+}
+
+fn renamed(raw: &mut Raw) -> bool {
+    if raw.major == 2 || !raw.clean {
+        return false;
+    }
+    let mut changed = false;
+    for at in 0..raw.frames.len() {
+        let frame = &raw.frames[at];
+        if !padded(&frame.id) {
+            continue;
+        }
+        let text = frame.flags[1] == 0 && matches!(frame.body.as_slice(), [0..=3, _, ..]);
+        let name = long_name(&frame.id)
+            .filter(|name| text && raw.frames.iter().all(|f| f.id != name.as_slice()));
+        let frame = &mut raw.frames[at];
+        if let Some(name) = name {
+            frame.id = name.to_vec();
+        } else {
+            frame.body = [&frame.id, frame.body.as_slice()].concat();
+            frame.id = b"PRIV".to_vec();
+            frame.flags = [0, 0];
+        }
+        changed = true;
+    }
+    changed
+}
+
 fn mended(tag: &[u8], strict: bool) -> Option<Raw> {
     let mut raw = walk(tag);
-    let changed = add_boms(&mut raw)
+    let changed = renamed(&mut raw)
+        | add_boms(&mut raw)
         | name_languages(&mut raw)
         | one_date(&mut raw)
         | extended(&raw)
@@ -499,7 +529,8 @@ fn aside(head: &Head, strict: bool) -> Vec<(Vec<u8>, Vec<u8>)> {
         return Vec::new();
     };
     let tag = &head.bytes[*at..at + len];
-    let was = walk(tag);
+    let mut was = walk(tag);
+    renamed(&mut was);
     mended(tag, strict)
         .map(|now| {
             now.frames
@@ -762,7 +793,6 @@ fn back_in_place(frames: &mut Vec<Frame>, aside: &[(Vec<u8>, Vec<u8>)], fields: 
             changed = true;
         }
     }
-    frames.sort_by_key(|f| padded(&f.id));
     changed
 }
 
@@ -851,7 +881,10 @@ pub fn damaged(head: &Head) -> bool {
 
 pub fn lost_frame(before: Option<&Head>, after: Option<&Head>, fields: &[Field]) -> Option<String> {
     let tags = |h: Option<&Head>| h.map(Head::raw).unwrap_or_default();
-    let (old, new) = (tags(before), tags(after));
+    let (mut old, new) = (tags(before), tags(after));
+    for tag in &mut old {
+        renamed(tag);
+    }
     let changed: Vec<&[u8]> = fields.iter().flat_map(|f| edited(*f)).copied().collect();
     let have: BTreeMap<&[u8], usize> = new.first().map(count).unwrap_or_default();
     if old.iter().any(|t| t.major == 2) {

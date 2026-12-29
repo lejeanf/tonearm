@@ -31,6 +31,8 @@ means nothing has been released yet.
   ("would change the sound"), MP3 files with the side of a record as track number, such as A1 ("would
   lose a tag (TRCK)"), MP3 files with old iTunes tags, and MP3 files with two tags. Tap **Fix** again
   after the update.
+- **MP3 files with a damaged iTunes tag show their names again.** The player refused the whole tag because of one
+  old entry in it. The entry is repaired when you fix the album.
 - **A track number keeps its form.** A 03 or a 3/12 stays as it is when you change another tag, and the
   total stays when you change the number.
 - **A file that cannot be written says why.** Its album is listed under **Needs you** with the reason, and no
