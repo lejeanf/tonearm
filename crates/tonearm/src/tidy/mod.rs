@@ -3,9 +3,11 @@ pub mod edit;
 pub mod files;
 mod id3;
 pub mod journal;
+pub mod link;
 mod log;
 pub mod naming;
 pub mod parse;
+mod refused;
 mod sound;
 pub mod suggest;
 pub mod sync;
@@ -20,14 +22,16 @@ use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::tidy::{
     AlbumFix, Change, FixCandidate, Issue, IssueCount, Job, Lookup, NamePlan, Overview, Rename,
-    RenameAlbum, SpellingGroup, Sure, Tags, TidyAlbum, WorkStatus,
+    RenameAlbum, SpellingGroup, Sure, TagRow, Tags, TidyAlbum, WorkStatus,
 };
 
 use self::analyze::Group;
+use self::tags::Field;
 use crate::library::model::{DbSong, fnv};
 use crate::library::scan;
 use crate::mpd::Client;
@@ -37,6 +41,8 @@ use crate::stop::Stop;
 const LOOKUPS_FILE: &str = "tidy-lookups.json";
 const SAVE_EVERY: u32 = 10;
 const RULES: u32 = 2;
+const SIDES_READ: usize = 200;
+const SIDES_WITHIN: Duration = Duration::from_secs(5);
 pub struct Config {
     pub mpd: Option<Client>,
     pub music_root: Option<PathBuf>,
@@ -148,6 +154,8 @@ pub struct Tidy {
     again: Mutex<work::Again>,
     listed: journal::Listed,
     run_log: Mutex<log::Log>,
+    refused: refused::List,
+    links: link::Links,
     bell: crate::fixes::Bell,
 }
 
@@ -223,6 +231,8 @@ impl Tidy {
             #[cfg(test)]
             hold: Arc::default(),
             again: Mutex::new(again),
+            refused: refused::List::load(cfg.state_dir.as_deref()),
+            links: link::Links::load(cfg.state_dir.as_deref()),
             cfg,
             scan: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
@@ -427,6 +437,7 @@ impl Tidy {
 
     fn album_view(&self, g: &Group) -> TidyAlbum {
         let found = self.lookup_of(g);
+        let refused = self.refused.of(g);
         TidyAlbum {
             id: g.id.clone(),
             artist: g.filing_artist().to_owned(),
@@ -434,7 +445,11 @@ impl Tidy {
             folder: g.dir.clone(),
             tracks: count(g.songs.len()),
             issues: g.issues.iter().copied().collect(),
-            sure: Self::sure(g, found.as_ref()),
+            sure: match refused {
+                Some(_) => None,
+                None => Self::sure(g, found.as_ref()),
+            },
+            refused,
             lookup: found.map(|f| f.state).unwrap_or_default(),
         }
     }
@@ -447,17 +462,47 @@ impl Tidy {
             .flat_map(|g| &g.songs)
             .map(|s| (s.uri.as_str(), s))
             .collect();
-        let rows = files
+        let mut rows: Vec<TagRow> = files
             .iter()
             .filter_map(|f| known.get(f.as_str()))
             .map(|s| edit::row_of(s))
             .collect();
+        self.add_sides(&mut rows).await;
         let ready = self.ready().await;
         Ok(Tags {
             writable: ready.is_ok(),
             why: ready.err().map(|e| e.to_string()).unwrap_or_default(),
             rows,
         })
+    }
+
+    async fn add_sides(&self, rows: &mut [TagRow]) {
+        let Some(root) = self.cfg.music_root.clone() else {
+            return;
+        };
+        let unnumbered: Vec<String> = rows
+            .iter()
+            .filter(|r| r.track == 0)
+            .take(SIDES_READ)
+            .map(|r| r.file.clone())
+            .collect();
+        if unnumbered.is_empty() {
+            return;
+        }
+        let read = off_within(SIDES_WITHIN, move || {
+            let side = |uri: String| {
+                let path = files::file(&root, &uri).ok()?;
+                let values = tags::read(&path, &[Field::Track]).ok()?;
+                let text = values.into_iter().next()?.1.into_iter().next()?;
+                Some((uri, crate::text::visible(&text).trim().to_owned()))
+            };
+            let sides = unnumbered.into_iter().filter_map(side);
+            Ok::<_, FileError>(sides.collect::<HashMap<String, String>>())
+        });
+        let mut sides = read.await.unwrap_or_default();
+        for row in rows {
+            row.track_text = sides.remove(&row.file).unwrap_or_default();
+        }
     }
 
     pub async fn overview(&self) -> Result<Overview, TidyError> {

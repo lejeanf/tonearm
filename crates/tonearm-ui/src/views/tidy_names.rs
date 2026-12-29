@@ -90,15 +90,13 @@ fn rename_button(
     text: &'static str,
     ask: Ask,
 ) -> impl IntoView {
+    let ask = StoredValue::new(ask);
     view! {
-        <button
-            class=class
-            type="button"
-            disabled=move || !w.open() || differs.get()
-            on:click=move |_| w.ask.set(Some(ask.clone()))
-        >
-            {text}
-        </button>
+        <Show when=move || w.open() && !differs.get()>
+            <button class=class type="button" on:click=move |_| w.ask.set(Some(ask.get_value()))>
+                {text}
+            </button>
+        </Show>
     }
 }
 
@@ -185,7 +183,7 @@ fn left_alone(w: Writes, blocked: Vec<Blocked>, files: u32) -> impl IntoView {
                 }}
             </button>
             {move || writable().then(|| view! {
-                <button class="btn" type="button" disabled=move || !w.open() on:click=move |_| w.walking.set(true)>
+                <button class="btn" type="button" on:click=move |_| w.walking.set(true)>
                     "Fix all tags"
                 </button>
             })}

@@ -162,6 +162,7 @@ fn open_routes() -> Vec<Row> {
         get("/api/lidarr", "/api/lidarr", Open, 200),
         get("/api/tidy", "/api/tidy", Open, 503),
         get("/api/tidy/album/{id}", "/api/tidy/album/a1", Open, 503),
+        get("/api/tidy/artists", "/api/tidy/artists", Open, 503),
         get("/api/tidy/names", "/api/tidy/names", Open, 503),
         get("/api/tidy/names/{id}", "/api/tidy/names/a1", Open, 503),
         get("/api/tidy/lidarr", "/api/tidy/lidarr", Open, 200),
@@ -454,6 +455,24 @@ fn file_routes() -> Vec<Row> {
             "/api/tidy/apply-confident",
             "/api/tidy/apply-confident",
             Json(r#"{"albums":[]}"#),
+            503,
+        ),
+        tidy(
+            "/api/tidy/artists/lookup",
+            "/api/tidy/artists/lookup",
+            Json(r#"{"action":"cancel"}"#),
+            204,
+        ),
+        tidy(
+            "/api/tidy/artists/link",
+            "/api/tidy/artists/link",
+            Json(r#"{"artists":[]}"#),
+            503,
+        ),
+        tidy(
+            "/api/tidy/set",
+            "/api/tidy/set",
+            Json(r#"{"albums":["a1"],"field":"Genre","value":"Folk"}"#),
             503,
         ),
         tidy(

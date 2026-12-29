@@ -19,6 +19,7 @@ use tonearm::tidy::tags::Field;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const ARTIST_ID: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
+const OTHER_ID: &str = "1f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -27,22 +28,27 @@ enum Way {
     Edit,
     AlbumFix,
     FixAll,
+    Set,
+    Link,
     Undo,
     Retry,
 }
 
-const WRITES_TAGS: [(&str, Way); 7] = [
+const WRITES_TAGS: [(&str, Way); 9] = [
     ("/api/tidy/spelling", Way::Merge),
     ("/api/tidy/spellings", Way::MergeAll),
     ("/api/tidy/edit", Way::Edit),
     ("/api/tidy/album/{id}/apply", Way::AlbumFix),
     ("/api/tidy/apply-confident", Way::FixAll),
+    ("/api/tidy/set", Way::Set),
+    ("/api/tidy/artists/link", Way::Link),
     ("/api/tidy/batch/{id}/undo", Way::Undo),
     ("/api/tidy/retry", Way::Retry),
 ];
 
-const WRITES_NO_TAGS: [&str; 7] = [
+const WRITES_NO_TAGS: [&str; 8] = [
     "/api/tidy/run/{id}/undo",
+    "/api/tidy/artists/lookup",
     "/api/tidy/lookup",
     "/api/tidy/album/{id}/search",
     "/api/tidy/lidarr/apply",
@@ -156,7 +162,7 @@ async fn rig(way: Way) -> Result<Rig, Box<dyn std::error::Error>> {
     let state = dir.join("state");
     let music = dir.join("music");
     std::fs::create_dir_all(&state)?;
-    let guessed = matches!(way, Way::AlbumFix | Way::FixAll);
+    let guessed = matches!(way, Way::AlbumFix | Way::FixAll | Way::Set | Way::Link);
     let (folder, artist, album) = if guessed {
         ("Beth/Unknown Album", "Beth", "Unknown Album")
     } else {
@@ -430,6 +436,19 @@ async fn run(way: Way, rig: &Rig) -> Result<Vec<(Field, Option<&'static str>)>, 
             .await?;
             written(h, "album fix").await?;
             any(&GUESSED)
+        }
+        Way::Set => {
+            let album = guessed_album(rig).await?;
+            let body = json!({"albums": [album["id"]], "field": "Genre", "value": "Folk"});
+            call(h, "POST", "/api/tidy/set", Some(body)).await?;
+            written(h, "set").await?;
+            vec![(Field::Genre, Some("Folk"))]
+        }
+        Way::Link => {
+            let body = json!({"artists": [{"key": "beth", "id": OTHER_ID}]});
+            call(h, "POST", "/api/tidy/artists/link", Some(body)).await?;
+            written(h, "link").await?;
+            vec![(Field::MbArtist, Some(OTHER_ID))]
         }
         Way::FixAll => {
             fix_all(rig).await?;

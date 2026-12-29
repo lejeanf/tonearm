@@ -5,7 +5,9 @@ use tonearm_proto::covers::BulkRequest;
 use tonearm_proto::duplicates::{DupFix, DupPaths};
 use tonearm_proto::radio::{ImportCommit, StationDraft};
 use tonearm_proto::ratings::TrashIds;
-use tonearm_proto::tidy::{ApplyConfident, Change, EditTags, Pick, RespellAll, TagsOf};
+use tonearm_proto::tidy::{
+    ApplyConfident, Change, EditTags, Link, LinkArtists, Pick, RespellAll, SetTag, TagsOf,
+};
 
 use crate::TestResult;
 use crate::app::{App, Error, make_tree};
@@ -128,6 +130,19 @@ pub fn table() -> Vec<(&'static str, Takes)> {
                 serde_json::to_string(&ApplyConfident { albums })
             }),
         ),
+        (
+            "/api/tidy/artists/link",
+            list(LIBRARY, |n| {
+                let artists = (0..n)
+                    .map(|i| Link {
+                        key: format!("an artist with a long name {i:05}"),
+                        id: "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab".to_owned(),
+                    })
+                    .collect();
+                serde_json::to_string(&LinkArtists { artists })
+            }),
+        ),
+        ("/api/tidy/artists/lookup", NoList),
         ("/api/tidy/batch/{id}/undo", NoList),
         (
             "/api/tidy/edit",
@@ -149,6 +164,16 @@ pub fn table() -> Vec<(&'static str, Takes)> {
         ("/api/tidy/rename", NoList),
         ("/api/tidy/retry", NoList),
         ("/api/tidy/run/{id}/undo", NoList),
+        (
+            "/api/tidy/set",
+            list(LIBRARY, |n| {
+                serde_json::to_string(&SetTag {
+                    albums: ids(n),
+                    field: "Genre".to_owned(),
+                    value: "Folk".to_owned(),
+                })
+            }),
+        ),
         ("/api/tidy/spelling", NoList),
         (
             "/api/tidy/spellings",

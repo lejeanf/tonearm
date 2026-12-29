@@ -355,6 +355,7 @@ fn change(w: Writes, opened: Opened, batches: Vec<BatchInfo>) -> impl IntoView {
         },
         label: match run {
             0 => batches[0].label.clone(),
+            _ if batches.iter().all(|b| b.albums == 0) => batches[0].label.clone(),
             _ => format!(
                 "Rename of {}",
                 plural(batches.iter().map(|b| b.albums).sum::<u32>(), "album")

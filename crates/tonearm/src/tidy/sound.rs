@@ -247,6 +247,66 @@ fn flac(f: &mut File) -> Result<Option<Flac>> {
     }))
 }
 
+const COVER: u8 = 6;
+
+fn heads(f: &mut File, tag: u64) -> Result<Option<Vec<(u64, u8)>>> {
+    let mut at = tag + 4;
+    let mut out = Vec::new();
+    loop {
+        let Some(h) = exactly::<4>(f, at)? else {
+            return Ok(None);
+        };
+        out.push((at, h[0]));
+        if h[0] & 0x80 != 0 {
+            return Ok(Some(out));
+        }
+        at += 4 + u64::from(u32::from_be_bytes([0, h[1], h[2], h[3]]));
+    }
+}
+
+fn renamed(f: &mut File, all: Vec<(u64, u8)>, from: u8, to: u8) -> Result<()> {
+    for (at, head) in all {
+        if head & 0x7F == from {
+            f.seek(SeekFrom::Start(at))?;
+            f.write_all(&[head & 0x80 | to])?;
+        }
+    }
+    Ok(())
+}
+
+pub fn hide_covers(f: &mut File, lead: u64) -> Result<Option<u8>> {
+    let Some(all) = heads(f, lead)? else {
+        return Ok(None);
+    };
+    let used = |kind: u8| all.iter().any(|h| h.1 & 0x7F == kind);
+    let free = (COVER + 1..0x7F).rev().find(|kind| !used(*kind));
+    if let Some(hidden) = free.filter(|_| used(COVER)) {
+        renamed(f, all, COVER, hidden)?;
+        return Ok(Some(hidden));
+    }
+    Ok(None)
+}
+
+pub fn show_covers(f: &mut File, lead: u64, hidden: u8) -> Result<()> {
+    match heads(f, lead)? {
+        Some(all) => renamed(f, all, hidden, COVER),
+        None => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}
+
+pub fn changed_block(a: &mut File, b: &mut File) -> Result<Option<&'static str>> {
+    let (Some(was), Some(now)) = (flac(a)?, flac(b)?) else {
+        return Ok(None);
+    };
+    Ok(if was.kept != now.kept {
+        Some("a part of it that is neither a tag nor sound")
+    } else if !now.holds(&was) {
+        Some("its cover")
+    } else {
+        None
+    })
+}
+
 type Atom = ([u8; 4], Range<u64>);
 
 fn atoms(f: &mut File, within: Range<u64>) -> Result<Option<Vec<Atom>>> {

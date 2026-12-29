@@ -43,6 +43,7 @@ async fn main() -> Result<()> {
         "garbled" => garbled_library(),
         "contact" => contact_library(),
         "swapped" => swapped_library(),
+        "undated" => undated_library(),
         "genres" => genres_library(),
         "scale" => generated_library(3000, 40_000),
         size if size.starts_with("copies:") => copies_library(size[7..].parse()?),
@@ -281,6 +282,29 @@ fn swapped_library() -> Vec<FakeSong> {
         song("2008 - Tin Roof", 3, "Paper Boats", "Tin Roof", 220),
         song("2008 - Last Bus", 4, "Paper Boats", "Last Bus", 230),
     ]
+}
+
+fn undated_library() -> Vec<FakeSong> {
+    let titles = ["Paper Moon", "Low Tide", "Lantern"];
+    let mut out = Vec::new();
+    for album in [
+        "First Light",
+        "Harbour",
+        "Siding",
+        "Terminus",
+        "Winter Maps",
+    ] {
+        for (n, title) in (1..).zip(titles) {
+            let uri = format!("Nova/{album}/{n:02}.flac");
+            out.push(
+                FakeSong::new(&uri, title, "Nova", album, 200)
+                    .album_artist("Nova")
+                    .track(n)
+                    .genre("Folk"),
+            );
+        }
+    }
+    out
 }
 
 fn contact_library() -> Vec<FakeSong> {

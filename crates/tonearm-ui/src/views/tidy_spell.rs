@@ -80,7 +80,8 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
             }
         });
     };
-    let ready = move || open && !walk.steps.writing.get() && walk.w.writable();
+    let can = Memo::new(move |_| open && walk.w.writable());
+    let ready = move || can.get() && !walk.steps.writing.get();
     let merge = move || {
         if !untrack(ready) {
             return;
@@ -138,7 +139,7 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
         }
         .into_any(),
         Done::No | Done::Skipped => view! {
-            <fieldset class="sp-pick" disabled=move || walk.steps.writing.get()>
+            <fieldset class="sp-pick" inert=move || walk.steps.writing.get()>
                 <legend>"Spelling to keep"</legend>
                 {group
                     .with_value(|g| g.names.clone())
@@ -185,25 +186,27 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
             {body}
             {move || walk.steps.problem.get().map(failed)}
             <div class="btns wrap fx-acts">
-                {open
+                {move || {
+                    can.get()
+                        .then(|| {
+                            view! {
+                                <button class="btn" type="button" on:click=move |_| merge()>
+                                    "Merge and next"
+                                </button>
+                            }
+                        })
+                }}
+                <button class="btn ghost" type="button" on:click=move |_| skip()>
+                    {if open { "Skip" } else { "Next" }}
+                </button>
+                {(i > 0)
                     .then(|| {
                         view! {
-                            <button class="btn" type="button" disabled=move || !ready() on:click=move |_| merge()>
-                                "Merge and next"
+                            <button class="btn ghost fx-back" type="button" on:click=move |_| back()>
+                                "Back"
                             </button>
                         }
                     })}
-                <button class="btn ghost" type="button" disabled=move || walk.steps.writing.get() on:click=move |_| skip()>
-                    {if open { "Skip" } else { "Next" }}
-                </button>
-                <button
-                    class="btn ghost fx-back"
-                    type="button"
-                    disabled=move || walk.steps.writing.get() || i == 0
-                    on:click=move |_| back()
-                >
-                    "Back"
-                </button>
             </div>
             <p class="fx-keys">
                 <kbd>"Enter"</kbd>" merge and next "<kbd>"1"</kbd>"\u{2013}"<kbd>"9"</kbd>" choose "

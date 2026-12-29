@@ -4,7 +4,7 @@ mod audio;
 mod inspect;
 
 use audio::{Folder, Kind, Meta, all_pass, atom, data, folder_with};
-use inspect::{key, parts};
+use inspect::{flac_blocks, key, parts};
 use tonearm::fileerror::FileError;
 use tonearm::tidy::tags::{self, Field, Values};
 
@@ -84,7 +84,12 @@ fn a_track_number_written_with_its_total_keeps_both() {
     let (_folder, path) = folder_with("quirk", Kind::Flac, &audio::flac(&list, 1500));
     assert_eq!(tags::write(&path, &title("A new title")), Ok(()));
     let after = parts(Kind::Flac, &std::fs::read(&path).expect("read")).expect("parses");
-    assert_eq!(after.of("TRACKNUMBER"), ["3"]);
+    assert_eq!(after.of("TRACKNUMBER"), ["03/12"]);
+
+    let track = vec![(Field::Track, vec!["4".to_owned()])];
+    assert_eq!(tags::write(&path, &track), Ok(()));
+    let after = parts(Kind::Flac, &std::fs::read(&path).expect("read")).expect("parses");
+    assert_eq!(after.of("TRACKNUMBER"), ["4"]);
     assert_eq!(after.of("TRACKTOTAL"), ["12"]);
 }
 
@@ -535,7 +540,7 @@ fn an_id3_tag_that_cannot_be_walked_to_its_end_is_refused() {
     let good = audio::frame(3, "TIT2", &audio::latin("Old title"));
     let mut overrun = audio::frame(3, "TALB", &audio::latin("Old album"));
     overrun[6] = 0xFF;
-    let odd_id = audio::frame(3, "TT2\0", &audio::latin("keep me"));
+    let odd_id = audio::frame(3, "TT2!", &audio::latin("keep me"));
     let late = audio::frame(3, "TPE1", &audio::latin("Old artist"));
     for (name, broken) in [("overrun", overrun), ("odd id", odd_id)] {
         let frames = [&good[..], &broken, &late].concat();
@@ -543,7 +548,7 @@ fn an_id3_tag_that_cannot_be_walked_to_its_end_is_refused() {
         let (folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
         let done = tags::write(&path, &title("A new title"));
         assert!(
-            matches!(done, Err(FileError::OthersLost(_) | FileError::Unreadable)),
+            matches!(done, Err(FileError::Damaged | FileError::Unreadable)),
             "{name}: {done:?}"
         );
         assert_eq!(std::fs::read(&path).expect("read"), bytes, "{name}");
@@ -1041,22 +1046,6 @@ fn picture_block(data: &[u8]) -> Vec<u8> {
     v.extend((data.len() as u32).to_be_bytes());
     v.extend(data);
     v
-}
-
-fn flac_blocks(bytes: &[u8]) -> Vec<(u8, Vec<u8>)> {
-    let mut out = Vec::new();
-    let mut at = 4;
-    loop {
-        let len = usize::from(bytes[at + 1]) << 16
-            | usize::from(bytes[at + 2]) << 8
-            | usize::from(bytes[at + 3]);
-        out.push((bytes[at] & 0x7F, bytes[at + 4..at + 4 + len].to_vec()));
-        let last = bytes[at] & 0x80 != 0;
-        at += 4 + len;
-        if last {
-            return out;
-        }
-    }
 }
 
 #[test]

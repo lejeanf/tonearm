@@ -4,8 +4,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::tidy::{
-    ApplyConfident, ApplyFix, BulkAction, BulkLookup, EditTags, RenameRequest, Respell, RespellAll,
-    TagsOf,
+    ApplyConfident, ApplyFix, BulkAction, BulkLookup, EditTags, LinkArtists, RenameRequest,
+    Respell, RespellAll, SetTag, TagsOf,
 };
 
 use super::guard::{self, Gate, no_store};
@@ -26,6 +26,9 @@ pub(super) fn routes(app: &AppState) -> Router<AppState> {
         .route("/api/tidy/lookup", gated(post(lookup_all)))
         .route("/api/tidy/album/{id}", get(album))
         .route("/api/tidy/album/{id}/search", gated(post(search)))
+        .route("/api/tidy/artists", get(artists))
+        .route("/api/tidy/artists/lookup", gated(post(lookup_artists)))
+        .route("/api/tidy/artists/link", gated(post(link_artists)))
         .route("/api/tidy/names", get(names))
         .route("/api/tidy/names/{id}", get(renames))
         .route("/api/tidy/lidarr", get(lidarr))
@@ -39,6 +42,7 @@ pub(super) fn routes(app: &AppState) -> Router<AppState> {
         .route("/api/tidy/spellings", gated(post(spellings)))
         .route("/api/tidy/tags", gated(post(tags)))
         .route("/api/tidy/edit", gated(post(edit)))
+        .route("/api/tidy/set", gated(post(set)))
         .route("/api/tidy/rename", gated(post(rename)))
         .route("/api/tidy/batch/{id}", get(batch))
         .route("/api/tidy/batch/{id}/undo", gated(post(undo)))
@@ -70,6 +74,32 @@ async fn overview(State(app): State<AppState>) -> Response {
 
 async fn album(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     answer(app.tidy.album(&id).await)
+}
+
+async fn artists(State(app): State<AppState>) -> Response {
+    answer(app.tidy.artists().await)
+}
+
+async fn lookup_artists(State(app): State<AppState>, req: Request) -> Response {
+    let body: BulkLookup = match guard::json(req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(match body.action {
+        BulkAction::Start => app.tidy.look_up_artists().await,
+        BulkAction::Cancel => {
+            app.tidy.stop_artists();
+            Ok(())
+        }
+    })
+}
+
+async fn link_artists(State(app): State<AppState>, req: Request) -> Response {
+    let body: LinkArtists = match guard::json_up_to(req, MAX_PICKS).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.link(&body.artists).await)
 }
 
 async fn names(State(app): State<AppState>) -> Response {
@@ -158,11 +188,15 @@ async fn batch(State(app): State<AppState>, Path(id): Path<u64>) -> Response {
 }
 
 async fn apply(State(app): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
-    let body: ApplyFix = match guard::json(req, None).await {
+    let body: ApplyFix = match guard::json_up_to(req, MAX_EDIT).await {
         Ok(b) => b,
         Err(r) => return r,
     };
-    done(app.tidy.fix(&id, &body.version, body.candidate).await)
+    done(
+        app.tidy
+            .fix(&id, &body.version, body.candidate, &body.edits)
+            .await,
+    )
 }
 
 async fn apply_confident(State(app): State<AppState>, req: Request) -> Response {
@@ -190,6 +224,14 @@ async fn edit(State(app): State<AppState>, req: Request) -> Response {
         Err(r) => return r,
     };
     done(app.tidy.edit(body.changes).await)
+}
+
+async fn set(State(app): State<AppState>, req: Request) -> Response {
+    let body: SetTag = match guard::json_up_to(req, MAX_PICKS).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.set(&body).await)
 }
 
 async fn spelling(State(app): State<AppState>, req: Request) -> Response {
