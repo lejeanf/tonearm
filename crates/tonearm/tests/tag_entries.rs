@@ -511,3 +511,105 @@ fn a_genre_number_of_an_id3v22_tag_is_still_a_genre() {
     let genre = tags::read(&path, &[Field::Genre]);
     assert_eq!(genre, Ok(one(Field::Genre, "Rock")));
 }
+
+#[test]
+fn the_last_edited_item_of_an_m4a_can_be_taken_away() {
+    let mut failures = Vec::new();
+    for (name, extra) in odd_items() {
+        let items = [atom(b"\xA9nam", &data(1, b"Old title")), extra].concat();
+        for first in [false, true] {
+            let bytes = audio::m4a_of(1500, first, false, Meta::Udta(items.clone()));
+            let (_folder, path) = folder_with("entries", Kind::M4a, &bytes);
+            for edit in [
+                vec![(Field::AlbumArtist, vec![])],
+                one(Field::AlbumArtist, BAND),
+                vec![(Field::AlbumArtist, vec![])],
+                vec![(Field::Title, vec![])],
+            ] {
+                let field = [edit[0].0];
+                if let Err(e) = tags::write(&path, &edit) {
+                    failures.push(format!("{name}: {edit:?}: {e:?}"));
+                } else if tags::read(&path, &field) != Ok(edit.clone()) {
+                    failures.push(format!("{name}: {edit:?}: not read back"));
+                }
+            }
+        }
+    }
+    all_pass(&failures);
+}
+
+#[test]
+fn a_number_held_only_under_its_second_name_is_read_and_comes_back() {
+    let words = [("TITLE", "Old title"), ("Disc", "2/3"), ("TRACK", "A1")];
+    let words: Vec<(String, String)> = words.iter().map(|w| (w.0.into(), w.1.into())).collect();
+    for kind in [Kind::Flac, Kind::Ogg, Kind::Opus] {
+        let bytes = match kind {
+            Kind::Flac => audio::flac(&words, 1500),
+            _ => audio::ogg(kind == Kind::Opus, &words, 1500),
+        };
+        let (_folder, path) = folder_with("entries", kind, &bytes);
+        for (field, was) in [(Field::Disc, "2"), (Field::Track, "A1")] {
+            assert_eq!(tags::read(&path, &[field]), Ok(one(field, was)), "{kind:?}");
+            tags::write(&path, &one(field, "7")).expect("written");
+            assert_eq!(tags::read(&path, &[field]), Ok(one(field, "7")), "{kind:?}");
+            tags::write(&path, &one(field, was)).expect("put back");
+            assert_eq!(tags::read(&path, &[field]), Ok(one(field, was)), "{kind:?}");
+        }
+        let after = std::fs::read(&path).expect("read");
+        assert_eq!(
+            times(&after, b"DISCTOTAL=3"),
+            1,
+            "{kind:?}: the total is kept"
+        );
+    }
+}
+
+#[test]
+fn a_short_name_of_an_id3v22_tag_gets_its_long_one() {
+    let twice = [b"\0JPG\x03\0", &picture()[..]].concat();
+    let words = [
+        &b"\0eng\0la la"[..],
+        b"\0Lyricist",
+        b"https://example.org/a",
+    ];
+    let frames = [
+        short_frame("TT2", &latin("Old title")),
+        short_frame("ULT", words[0]),
+        short_frame("TXT", words[1]),
+        short_frame("WAR", words[2]),
+        short_frame("PIC", &twice),
+        short_frame("PIC", &twice),
+        short_frame("RVA", b"\x03\x10"),
+        short_frame("ZZ1", b"unknown"),
+    ];
+    let bytes = mp3(Kind::Mp3V23, &id3v2(2, &frames.concat()));
+    let (_folder, path) = folder_with("entries", Kind::Mp3V23, &bytes);
+    tags::write(&path, &one(Field::Title, "Paper Moon")).expect("written");
+    let after = std::fs::read(&path).expect("read");
+    for (id, body) in ["USLT", "TEXT", "WOAR"].iter().zip(words) {
+        assert_eq!(times(&after, &frame(3, id, body)), 1, "{id}");
+    }
+}
+
+#[test]
+fn a_genre_said_twice_and_a_second_year_do_not_stop_an_undo() {
+    let year = |y: &str| frame(4, "TDRC", &latin(y));
+    let twice = [year("1996"), year("1967")].concat();
+    let cases = [
+        (
+            3,
+            frame(3, "TCON", &latin("(71)Lo-Fi")),
+            Field::Genre,
+            "Lo-Fi",
+        ),
+        (4, twice, Field::Year, "1996"),
+    ];
+    for (major, frames, field, was) in cases {
+        let bytes = mp3(Kind::Mp3V24, &id3v2(major, &frames));
+        let (_folder, path) = folder_with("entries", Kind::Mp3V24, &bytes);
+        assert_eq!(tags::read(&path, &[field]), Ok(one(field, was)));
+        tags::write(&path, &one(field, "1999")).expect("written");
+        tags::write(&path, &one(field, was)).expect("put back");
+        assert_eq!(tags::read(&path, &[field]), Ok(one(field, was)));
+    }
+}

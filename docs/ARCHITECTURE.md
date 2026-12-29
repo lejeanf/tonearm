@@ -1433,12 +1433,15 @@ server"), which leaves every preview working.
     within 4 KB (`id3::sound_follows`), it is an MP3 whatever its first bytes look like.
 - **What MPD reads before the tag** (checked with MPD on every kind of file): a FLAC, Ogg or Opus file
   that says `TRACK` or `DISC` beside `TRACKNUMBER` or `DISCNUMBER` loses the first when that field is
-  edited (`stands_in`). An APE tag behind an MP3 hides the ID3 tag as soon as it holds one entry MPD
-  knows; the edits are then written to both, and an APE tag without such an entry is left as it is
-  (`behind::follow`). An MP3 with only an ID3v1 tag gets its values in the new ID3v2 tag too, because MPD
-  stops reading the first (`behind::first_version`). A genre number in brackets, as ID3v2.2 has it, loses
-  the brackets in 2.4. MPD reads the `INFO` list of a WAV before its ID3 tag: that list is not written,
-  so an album artist or a MusicBrainz id does not show for such a file.
+  edited (`stands_in`); alone, it is read as that field, so an undo brings it back. An APE tag behind an
+  MP3 hides the ID3 tag as soon as it holds one entry MPD knows; the edits are then written to both, and
+  an APE tag without such an entry is left as it is (`behind::follow`). An MP3 with only an ID3v1 tag
+  gets its values in the new ID3v2 tag too, because MPD stops reading the first
+  (`behind::first_version`). A genre number in brackets, as ID3v2.2 has it, loses the brackets in 2.4.
+  MPD reads the `INFO` list of a WAV before its ID3 tag: that list is not written, so an album artist or
+  a MusicBrainz id does not show for such a file. A genre an ID3 tag says by number and by name is read
+  once, and only the first year is read, so what is put back is one value each. ID3v2.3 has no list:
+  several genres are put back as one text with `/`.
 - **Renames** (`tidy/files.rs`): paths must stay inside the music root; nothing is overwritten;
   an album whose target name is taken is left whole. Covers, booklets and scan folders move
   with an album when all the music of their folder goes to one place. Only empty folders are

@@ -238,9 +238,9 @@ impl Tags {
     pub fn joined(&self, written: &[u8], fields: &[Field]) -> Option<Vec<u8>> {
         let (all, _) = children(written, 0..written.len());
         let new = &written[all.iter().find(|a| &a.id == b"moov")?.whole.clone()];
-        let new_list = list(new)?;
-        let mut new_items: Vec<u8> = new_list
-            .items
+        let mut new_items: Vec<u8> = list(new)
+            .map(|l| l.items)
+            .unwrap_or_default()
             .iter()
             .filter(|i| is_edited(new, i, fields))
             .flat_map(|i| &new[i.whole.clone()])
