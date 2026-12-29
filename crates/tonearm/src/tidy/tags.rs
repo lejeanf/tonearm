@@ -868,17 +868,32 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, FileError> {
     must_be_off();
     let _span = about(path);
     let mut source = open(path)?;
+    let alone = match apart(&mut source, fields) {
+        Ok(Some(tags)) => tags.values(fields).ok(),
+        _ => None,
+    };
+    if let Some(values) = &alone
+        && values.iter().all(|v| !v.1.is_empty())
+    {
+        return Ok(values.clone());
+    }
     let tagged = Tagged {
         kind: source.kind,
         lead: source.lead,
         head: source.head.as_ref(),
         chunk: source.chunk.as_ref().map(|c| &c.1),
     };
-    match through(&mut source.file, &tagged, false, fields, true) {
-        Err(FileError::Unreadable) => apart(&mut source, fields)?
-            .map(|a| a.values(fields))
-            .unwrap_or(Err(FileError::Unreadable)),
-        seen => Ok(seen?.values),
+    match (
+        through(&mut source.file, &tagged, false, fields, true),
+        alone,
+    ) {
+        (Ok(seen), Some(alone)) => Ok(alone
+            .into_iter()
+            .zip(seen.values)
+            .map(|(one, other)| if one.1.is_empty() { other } else { one })
+            .collect()),
+        (Err(FileError::Unreadable), Some(alone)) => Ok(alone),
+        (seen, _) => Ok(seen?.values),
     }
 }
 

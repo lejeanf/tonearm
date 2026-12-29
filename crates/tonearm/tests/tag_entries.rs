@@ -114,6 +114,11 @@ fn leftover_bytes_after_an_old_itunes_entry_do_not_stop_a_write() {
             let frames = [known(version), old, vec![0; 12], b"leftover".to_vec()].concat();
             let bytes = mp3(kind, &id3v2(version, &frames));
             takes(id, kind, &bytes, &[b"8+2F4A 1021"], &mut failures);
+            let (_folder, path) = folder_with("entries", kind, &bytes);
+            tags::write(&path, &edits()[0]).expect("written");
+            if times(&std::fs::read(&path).expect("read"), b"tonearm.unread") > 0 {
+                failures.push(format!("{kind:?} {id:?}: taken for a damaged spot"));
+            }
         }
     }
     all_pass(&failures);
@@ -308,4 +313,48 @@ fn an_m4a_in_fragments_is_not_moved() {
     } else {
         panic!("sound addressed by a fragment was moved");
     }
+}
+
+#[test]
+fn an_id_written_after_an_item_that_is_no_box_is_read() {
+    let id = "11111111-2222-4333-8444-555555555555".to_owned();
+    let edit = vec![(Field::MbArtist, vec![id])];
+    let odd = atom(b"zzzz", b"\x01\x02\x03");
+    let items = [audio::ilst(), odd.clone()].concat();
+    let bytes = audio::m4a_of(1500, false, false, Meta::Udta(items));
+    let (_folder, path) = folder_with("entries", Kind::M4a, &bytes);
+    tags::write(&path, &edit).expect("written");
+    let after = std::fs::read(&path).expect("read");
+    assert_eq!(times(&after, &odd), 1, "the odd item is not kept");
+    let read = tags::read(&path, &[Field::MbArtist, Field::Title]);
+    let title = (Field::Title, vec!["Old title".to_owned()]);
+    assert_eq!(read, Ok(vec![edit[0].clone(), title]));
+}
+
+#[test]
+fn an_id_written_after_a_podcast_link_is_read() {
+    let mut failures = Vec::new();
+    for (kind, version) in ID3 {
+        let link = b"\0https://feeds.example/songs.xml\0";
+        let frames = [known(version), frame(version, "WFED", link)].concat();
+        let bytes = mp3(kind, &id3v2(version, &frames));
+        takes("a podcast", kind, &bytes, &[link], &mut failures);
+    }
+    all_pass(&failures);
+}
+
+#[test]
+fn an_mp3_that_starts_in_the_middle_of_a_frame_takes_a_write() {
+    let mut failures = Vec::new();
+    for (kind, version) in &ID3[..2] {
+        let tag = id3v2(*version, &known(*version));
+        for cut in [1, 100, 300] {
+            let mut sound = audio::mpeg(8000).split_off(cut);
+            sound[40..44].copy_from_slice(&[0xFF, 0xF1, 0x50, 0x80]);
+            let bytes = [tag.clone(), sound.clone()].concat();
+            let name = format!("{cut} bytes into a frame");
+            takes(&name, *kind, &bytes, &[&sound], &mut failures);
+        }
+    }
+    all_pass(&failures);
 }

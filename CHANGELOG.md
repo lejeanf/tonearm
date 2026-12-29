@@ -16,6 +16,9 @@ means nothing has been released yet.
   the others are copied as they are. Tap **Fix** again after the update.
 - **What can be read in a damaged MP3 tag is saved.** Tags after the damaged spot show again once the
   album is fixed.
+- **What was just written is shown.** Some podcasts, M4A files and MP3 files hold an entry that hid the ones
+  after it from Tonearm, so an album could stay in the list after a fix.
+- **MP3 files cut in the middle of the sound take tags.**
 
 ## [1.4.0] - 2026-12-29
 

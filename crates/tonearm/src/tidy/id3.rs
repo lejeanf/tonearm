@@ -136,6 +136,8 @@ fn frames_from(body: &[u8], mut at: usize, major: u8) -> (Vec<Frame>, usize, boo
 
 pub const JUNK_WINDOW: usize = 1 << 20;
 const LARGEST_HEAD: u64 = 64 << 20;
+const CUT_FRAME: usize = 4096;
+const LONGEST_FRAME: usize = 1441;
 
 pub struct Head {
     pub bytes: Vec<u8>,
@@ -187,9 +189,37 @@ pub fn head(f: &mut File) -> std::io::Result<Option<Head>> {
 pub fn sound_follows(f: &mut File, head: &Head) -> std::io::Result<bool> {
     let end = head.bytes.len() as u64;
     let at = end + zeros_at(f, end)?;
-    let mut start = [0; 2];
+    let mut start = vec![0; CUT_FRAME + 2 * LONGEST_FRAME];
     let got = read_at(f, at, &mut start)?;
-    Ok(got == 2 && start[0] == 0xFF && start[1] & 0xE0 == 0xE0 && start[1] & 0x06 != 0)
+    let start = &start[..got];
+    let synced = matches!(start, [0xFF, b, ..] if b & 0xE0 == 0xE0 && b & 0x06 != 0);
+    Ok(synced || (1..CUT_FRAME.min(got)).any(|at| three_frames(&start[at..])))
+}
+
+fn three_frames(b: &[u8]) -> bool {
+    let next = |b: &[u8]| Some(layer3(b)?).filter(|n| *n <= b.len());
+    next(b)
+        .and_then(|n| Some(n + next(&b[n..])?))
+        .is_some_and(|n| layer3(&b[n..]).is_some())
+}
+
+fn layer3(b: &[u8]) -> Option<usize> {
+    const FIRST: [usize; 14] = [
+        32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
+    const SECOND: [usize; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+    let &[0xFF, kind, rate, ..] = b else {
+        return None;
+    };
+    let (rates, samples, halved) = match kind & 0xFE {
+        0xFA => (FIRST, 144_000, 1),
+        0xF2 => (SECOND, 72_000, 2),
+        0xE2 => (SECOND, 72_000, 4),
+        _ => return None,
+    };
+    let kilobits = *rates.get(usize::from(rate >> 4).checked_sub(1)?)?;
+    let hertz = [44_100, 48_000, 32_000].get(usize::from(rate >> 2 & 3))? / halved;
+    Some(samples * kilobits / hertz + usize::from(rate >> 1 & 1))
 }
 
 fn strings(b: &[u8]) -> Vec<&[u8]> {

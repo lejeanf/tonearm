@@ -1426,6 +1426,11 @@ server"), which leaves every preview working.
     `COMM`, `APIC`, `POPM` or similar frame too short for its fixed part. `name_encodings` gives
     the first a code that fits its text; `stops_a_reader` finds the others, which are kept in a
     `PRIV` frame like the old iTunes names.
+  - *Reading* (`tags::read`) goes the same way first: `lofty` gives no error when an entry makes it
+    miss the ones after it (a `WFED` link of iTunes, an MP4 item that holds no box). A field found
+    empty that way is asked of the whole tag.
+  - *An MP3 cut in the middle of a frame*: with an ID3 tag in front and three frames in a row
+    within 4 KB (`id3::sound_follows`), it is an MP3 whatever its first bytes look like.
 - **Renames** (`tidy/files.rs`): paths must stay inside the music root; nothing is overwritten;
   an album whose target name is taken is left whole. Covers, booklets and scan folders move
   with an album when all the music of their folder goes to one place. Only empty folders are
