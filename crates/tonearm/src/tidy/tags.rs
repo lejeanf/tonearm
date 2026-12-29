@@ -15,7 +15,7 @@ use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, MergeTag, SplitTag, TagItem, TagType};
 use serde::{Deserialize, Serialize};
 
-use super::{atoms, files, id3, sound};
+use super::{atoms, behind, files, id3, sound};
 use crate::fileerror::FileError;
 use crate::fsutil::{PIECE, Pace, copy_paced, forget, must_be_off};
 
@@ -144,6 +144,19 @@ fn number_frame(field: Field) -> Option<FrameId<'static>> {
     }
 }
 
+fn bracketed(genre: &str) -> Option<String> {
+    let number = genre.strip_prefix('(')?.strip_suffix(')')?;
+    number.parse::<u8>().ok().map(|n| n.to_string())
+}
+
+fn stands_in(name: &str, field: Field) -> bool {
+    match field {
+        Field::Track => name.eq_ignore_ascii_case("TRACK"),
+        Field::Disc => name.eq_ignore_ascii_case("DISC"),
+        _ => false,
+    }
+}
+
 impl Format for Id3v2Tag {
     const TYPE: TagType = TagType::Id3v2;
     const TOTAL_IN_NUMBER: bool = true;
@@ -173,6 +186,16 @@ impl Format for Id3v2Tag {
                     genres.join("/"),
                 ),
             ));
+        }
+        let genre = FrameId::Valid(Cow::Borrowed("TCON"));
+        if self.original_version() == Id3v2Version::V2
+            && let Some(number) = self.get_text(&genre).and_then(bracketed)
+        {
+            self.insert(Frame::Text(TextInformationFrame::new(
+                genre,
+                lofty::TextEncoding::Latin1,
+                number,
+            )));
         }
         self
     }
@@ -267,7 +290,7 @@ impl Format for VorbisComments {
             };
             let spelled: Vec<String> = tag
                 .items()
-                .filter(|(k, _)| k.eq_ignore_ascii_case(key) || named(k))
+                .filter(|(k, _)| k.eq_ignore_ascii_case(key) || named(k) || stands_in(k, *field))
                 .map(|(k, _)| k.to_owned())
                 .collect();
             let total = field.total().filter(|_| !new.is_empty()).and_then(|total| {
@@ -478,6 +501,7 @@ impl Seen {
             .others
             .iter()
             .filter(|o| !id3::replaced(o.1.as_bytes(), fields))
+            .filter(|o| !fields.iter().any(|f| stands_in(&o.1, *f)))
             .find(|o| {
                 left.iter()
                     .position(|l| *l == o.0)
@@ -882,6 +906,15 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, FileError> {
         lead: source.lead,
         head: source.head.as_ref(),
         chunk: source.chunk.as_ref().map(|c| &c.1),
+    };
+    let alone = match source.head {
+        None if source.kind == FileType::Mpeg => {
+            let old = behind::first_version(&mut source.file)?;
+            let said = |f: &Field| old.iter().find(|o| o.0 == *f).map(|o| o.1.clone());
+            let old = fields.iter().map(|f| (*f, said(f).unwrap_or_default()));
+            Some(old.collect())
+        }
+        _ => alone,
     };
     match (
         through(&mut source.file, &tagged, false, fields, true),
@@ -1317,6 +1350,22 @@ fn rewritten(
     Ok((guard, stamp))
 }
 
+fn followed(
+    source: &mut Source,
+    copy: &Path,
+    edits: &Values,
+) -> Result<std::fs::Metadata, FileError> {
+    let mut file = OpenOptions::new().read(true).write(true).open(copy)?;
+    if behind::follow(&mut file, edits)? {
+        if !sound::same(source.kind, &mut source.file, &mut file)? {
+            return Err(FileError::SoundChanged);
+        }
+        mark_changed(&file, &source.like);
+        file.sync_all()?;
+    }
+    Ok(file.metadata()?)
+}
+
 pub fn write(path: &Path, edits: &Values) -> Result<(), FileError> {
     must_be_off();
     let _span = about(path);
@@ -1331,12 +1380,23 @@ pub fn write(path: &Path, edits: &Values) -> Result<(), FileError> {
     if source.like.permissions().readonly() {
         return Err(FileError::ReadOnly);
     }
-    let mut made = rewritten(path, &mut source, edits);
+    let mut all = edits.clone();
+    if source.kind == FileType::Mpeg && source.head.is_none() {
+        let mut old = behind::first_version(&mut source.file)?;
+        old.retain(|(field, _)| edits.iter().all(|e| e.0 != *field));
+        all.extend(old);
+    }
+    let mut made = rewritten(path, &mut source, &all);
     if let Err(e) = &made
         && may_splice(source.kind, e)
-        && let Ok(Some(done)) = spliced(path, &mut source, edits)
+        && let Ok(Some(done)) = spliced(path, &mut source, &all)
     {
         made = Ok(done);
+    }
+    if source.kind == FileType::Mpeg
+        && let Ok((guard, stamp)) = &mut made
+    {
+        *stamp = followed(&mut source, &guard.0, edits)?;
     }
     #[cfg(test)]
     if let Some(meanwhile) = MEANWHILE.take() {

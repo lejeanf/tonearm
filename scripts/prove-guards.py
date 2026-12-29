@@ -158,6 +158,62 @@ MUTATIONS = [
         "if false && held.is_some_and(id3::damaged) {",
     ),
     (
+        "a track number under the name TRACK left behind",
+        "tag_entries|a_number_under_a_second_name_does_not_outlive_the_edit",
+        "TRACK=3 is not there 0 times",
+        "tidy/tags.rs",
+        "Field::Track => name.eq_ignore_ascii_case(\"TRACK\"),",
+        "Field::Track => false,",
+    ),
+    (
+        "a disc number under the name DISC left behind",
+        "tag_entries|a_number_under_a_second_name_does_not_outlive_the_edit",
+        "disc=2 is not there 0 times",
+        "tidy/tags.rs",
+        "Field::Disc => name.eq_ignore_ascii_case(\"DISC\"),",
+        "Field::Disc => false,",
+    ),
+    (
+        "a first version tag hidden by a new one",
+        "tag_entries|a_first_version_tag_is_carried_into_the_new_one",
+        "left: Ok([(Title, [])",
+        "tidy/tags.rs",
+        "        all.extend(old);\n",
+        "        drop(old);\n",
+    ),
+    (
+        "an APE tag behind an MP3 left with the old words",
+        "tag_entries|an_ape_tag_behind_an_mp3_says_what_was_written",
+        "the second tag says the same",
+        "tidy/behind.rs",
+        "    let new = edited(old, edits);",
+        "    let new = edited(old, &Vec::new());",
+    ),
+    (
+        "an APE tag players skip rewritten",
+        "tag_entries|an_ape_tag_behind_an_mp3_says_what_was_written",
+        "hidden: left as it is",
+        "tidy/behind.rs",
+        "if !old.iter().any(|i| says(i, &PLAYERS_READ)) {",
+        "if old.is_empty() {",
+    ),
+    (
+        "the total of a track dropped from an APE tag",
+        "tag_entries|an_ape_tag_behind_an_mp3_says_what_was_written",
+        "the second tag says the same",
+        "tidy/behind.rs",
+        "value = format!(\"{value}/{total}\");",
+        "let _ = total;",
+    ),
+    (
+        "a genre number of an ID3v2.2 tag left in brackets",
+        "tag_entries|a_genre_number_of_an_id3v22_tag_is_still_a_genre",
+        "a player shows (17)",
+        "tidy/tags.rs",
+        "self.get_text(&genre).and_then(bracketed)",
+        "self.get_text(&genre).and_then(bracketed).filter(|_| false)",
+    ),
+    (
         "a cover twice still refused",
         "tag_entries|the_same_cover_twice_does_not_stop_a_write",
         "OthersLost",
@@ -280,8 +336,8 @@ MUTATIONS = [
         "tag_quirks|an_id3v22_file_with_an_unknown_year_is_still_read",
         "Unreadable",
         "tidy/tags.rs",
-        "        Err(FileError::Unreadable) if forgiving => {",
-        "        Err(FileError::Unreadable) if forgiving && false => {",
+        ["        Err(FileError::Unreadable) if forgiving => {", "        Ok(Some(tags)) => tags.values(fields).ok(),\n"],
+        ["        Err(FileError::Unreadable) if forgiving && false => {", "        Ok(Some(_)) => None,\n"],
     ),
     (
         "a restore that drops a copy that differs from the file at home",
@@ -1988,8 +2044,8 @@ MUTATIONS = [
         "tag_quirks|a_lyrics3_block_is_kept_byte_for_byte",
         "Lyrics3 block",
         "tidy/tags.rs",
-        "FileType::Mpeg => sound::cut_lyrics3(&mut copy)?,",
-        "FileType::Mpeg if false => sound::cut_lyrics3(&mut copy)?,",
+        ["FileType::Mpeg => sound::cut_lyrics3(&mut copy)?,", "    ) && matches!(\n        e,\n        FileError::OthersLost(_)"],
+        ["FileType::Mpeg if false => sound::cut_lyrics3(&mut copy)?,", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)"],
     ),
     (
         "a Lyrics3 block cut and never put back",
@@ -2107,9 +2163,9 @@ MUTATIONS = [
         "a year that is not one year left where the reader stops",
         "tag_quirks|a_year_that_is_not_one_year_does_not_stop_a_write",
         "Unreadable",
-        "tidy/id3.rs",
-        "        | extended(&raw)\n        | set_aside(&mut raw, strict);",
-        "        | extended(&raw);",
+        ["tidy/id3.rs", "tidy/tags.rs"],
+        ["        | extended(&raw)\n        | set_aside(&mut raw, strict);", "    ) && matches!(\n        e,\n        FileError::OthersLost(_)"],
+        ["        | extended(&raw);", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)"],
     ),
     (
         "a frame set aside left under its other name",
@@ -2132,8 +2188,8 @@ MUTATIONS = [
         "tag_quirks|a_year_that_is_not_one_year_stays_as_it_is_until_the_year_is_edited",
         "a new year: OthersLost",
         "tidy/tags.rs",
-        "            .filter(|o| !id3::replaced(o.1.as_bytes(), fields))\n",
-        "",
+        ["            .filter(|o| !id3::replaced(o.1.as_bytes(), fields))\n", "    ) && matches!(\n        e,\n        FileError::OthersLost(_)"],
+        ["", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)"],
     ),
     (
         "a tag with leftovers in its padding repaired",
@@ -2156,8 +2212,8 @@ MUTATIONS = [
         "tag_safety|broken_id3_tags_in_wav_and_aiff_are_read_and_written",
         "read Err(Unreadable)",
         "tidy/tags.rs",
-        "    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)) {",
-        "    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)).filter(|_| false) {",
+        ["    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)) {", "        Ok(Some(tags)) => tags.values(fields).ok(),\n"],
+        ["    if let Some(mended) = tagged.chunk.and_then(|c| id3::repaired(c, strict)).filter(|_| false) {", "        Ok(Some(_)) => None,\n"],
     ),
     (
         "a repaired WAV or AIFF saying a size it does not have",
@@ -2179,9 +2235,9 @@ MUTATIONS = [
         "a tempo held to its bytes",
         "tag_quirks|a_tempo_keeps_its_value",
         "OthersLost",
-        "tidy/sound.rs",
-        "        if whole_number && &id == b\"tmpo\" && payload.end - payload.start <= 8 {",
-        "        if whole_number && &id == b\"tmpo\" && payload.end - payload.start > 8 {",
+        ["tidy/sound.rs", "tidy/tags.rs"],
+        ["        if whole_number && &id == b\"tmpo\" && payload.end - payload.start <= 8 {", "    ) && matches!(\n        e,\n        FileError::OthersLost(_)"],
+        ["        if whole_number && &id == b\"tmpo\" && payload.end - payload.start > 8 {", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)"],
     ),
     (
         "APE items not compared after a write",
@@ -2251,9 +2307,9 @@ MUTATIONS = [
         "one of two repairs undoing the other",
         "tag_quirks|a_tag_that_needs_two_repairs_gets_both",
         "Err(Unreadable)",
-        "tidy/id3.rs",
-        "        | add_boms(&mut raw)\n        | name_languages(&mut raw)\n        | one_date(&mut raw)\n",
-        "        ^ add_boms(&mut raw)\n        ^ name_languages(&mut raw)\n        ^ one_date(&mut raw)\n",
+        ["tidy/id3.rs", "tidy/tags.rs", "tidy/tags.rs"],
+        ["        | add_boms(&mut raw)\n        | name_languages(&mut raw)\n        | one_date(&mut raw)\n", "    ) && matches!(\n        e,\n        FileError::OthersLost(_)", "        Ok(Some(tags)) => tags.values(fields).ok(),\n"],
+        ["        ^ add_boms(&mut raw)\n        ^ name_languages(&mut raw)\n        ^ one_date(&mut raw)\n", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)", "        Ok(Some(_)) => None,\n"],
     ),
     (
         "a doubled year mended in a tag that cannot be walked to its end",
@@ -2716,8 +2772,8 @@ MUTATIONS = [
         "tag_quirks|a_date_only_a_strict_reader_refuses_is_kept_as_it_is",
         "Wav",
         "tidy/tags.rs",
-        "fn strict(kind: FileType) -> bool {\n    kind != FileType::Mpeg",
-        "fn strict(kind: FileType) -> bool {\n    false",
+        ["fn strict(kind: FileType) -> bool {\n    kind != FileType::Mpeg", "    ) && matches!(\n        e,\n        FileError::OthersLost(_)"],
+        ["fn strict(kind: FileType) -> bool {\n    false", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)"],
     ),
     (
         "a check after a write that forgives",
@@ -2740,8 +2796,8 @@ MUTATIONS = [
         "lib|tidy::tags::tests::a_file_that_is_only_a_tag_to_repair_is_read",
         "Unreadable",
         "tidy/tags.rs",
-        "        bytes.truncate(tag + got);",
-        "        bytes.truncate(tag * got);",
+        ["        bytes.truncate(tag + got);", "        Ok(Some(tags)) => tags.values(fields).ok(),\n"],
+        ["        bytes.truncate(tag * got);", "        Ok(Some(_)) => None,\n"],
     ),
     (
         "a copy whose writes are never sent to the disk on the way",
@@ -3132,8 +3188,8 @@ MUTATIONS = [
         "tag_foreign|a_vinyl_side_as_track_number_gives_way_to_a_new_number",
         "OthersLost",
         "tidy/tags.rs",
-        "                !total\n                    || i.value()",
-        "                !total\n                    || i.key() == i.key()\n                    || i.value()",
+        ["                !total\n                    || i.value()", "    ) && matches!(\n        e,\n        FileError::OthersLost(_)"],
+        ["                !total\n                    || i.key() == i.key()\n                    || i.value()", "    ) && matches!(\n        &FileError::TooLarge,\n        FileError::OthersLost(_)"],
     ),
     (
         "an old three letter frame taken for damage",
@@ -3156,7 +3212,7 @@ MUTATIONS = [
         "tag_foreign|an_old_three_letter_frame_no_longer_makes_a_player_refuse_the_whole_tag",
         "PRIV is []",
         "tidy/id3.rs",
-        "            frame.id = b\"PRIV\".to_vec();\n",
+        "            frame.id = b\"PRIV\".to_vec();\n            frame.flags = [0, 0];\n",
         "            frame.id = b\"XRIV\".to_vec();\n            frame.body.clear();\n",
     ),
     (
@@ -3328,25 +3384,29 @@ def main():
     print(f"baseline green: {examined} test(s) examined")
     missed = 0
     for what, test, expected, file, old, new in chosen:
-        path = ROOT / SRC / file
-        original = path.read_bytes()
-        newline = "\r\n" if b"\r\n" in original else "\n"
-        text = original.decode()
-        pairs = [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True))
-        pairs = [(a.replace("\n", newline), b.replace("\n", newline)) for a, b in pairs]
-        found = [text.count(a) for a, _ in pairs]
+        olds, news = ([old], [new]) if isinstance(old, str) else (old, new)
+        files = [file] * len(olds) if isinstance(file, str) else file
+        originals = {f: (ROOT / SRC / f).read_bytes() for f in files}
+        texts = {f: b.decode() for f, b in originals.items()}
+        found = []
+        for f, a, b in zip(files, olds, news, strict=True):
+            newline = "\r\n" if "\r\n" in texts[f] else "\n"
+            a, b = a.replace("\n", newline), b.replace("\n", newline)
+            found.append(texts[f].count(a))
+            texts[f] = texts[f].replace(a, b)
         if any(n != 1 for n in found):
             print(f"SKIP      {what}: anchors found {found} times in {file}")
             missed += 1
             continue
-        for a, b in pairs:
-            text = text.replace(a, b)
         try:
-            path.write_bytes(text.encode())
+            for f, text in texts.items():
+                (ROOT / SRC / f).write_bytes(text.encode())
             code, out = run(test)
         finally:
-            path.write_bytes(original)
-        assert path.read_bytes() == original, f"{file} was not restored"
+            for f, original in originals.items():
+                (ROOT / SRC / f).write_bytes(original)
+        for f, original in originals.items():
+            assert (ROOT / SRC / f).read_bytes() == original, f"{f} was not restored"
         if code != 0 and expected in out:
             why = next(line for line in out.splitlines() if expected in line)
             print(f"caught    {what}: {why.strip()[:200]}")

@@ -19,6 +19,12 @@ means nothing has been released yet.
 - **What was just written is shown.** Some podcasts, M4A files and MP3 files hold an entry that hid the ones
   after it from Tonearm, so an album could stay in the list after a fix.
 - **MP3 files cut in the middle of the sound take tags.**
+- **Tags written to files with a second set of tags are shown.** Some FLAC files hold the track and disc
+  number under two names, and some MP3 files hold an APE tag that players read first: both now say what you
+  wrote.
+- **MP3 files with only an old ID3v1 tag keep their title and artist.** Writing one tag, such as a MusicBrainz
+  id, made the player forget the others. They are now copied into the new tag.
+- **Genres of old iTunes files keep their name.** They could turn into a number such as (17) after a write.
 
 ## [1.4.0] - 2026-12-29
 

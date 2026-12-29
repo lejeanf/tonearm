@@ -59,7 +59,7 @@ fn kept_but_the_title(kind: Kind, before: &[u8], after: &[u8]) -> Result<(), Str
         return sound_marks_kept(kind, before, after);
     };
     let new = parts(kind, after).ok_or("the written file does not parse")?;
-    let named = [key(kind, Field::Title), "/moov/udta/meta/hdlr"];
+    let named = [key(kind, Field::Title), "ape:TITLE", "/moov/udta/meta/hdlr"];
     let (mut was, mut is) = (old.without(&named), new.without(&named));
     was.retain(|(name, _)| legal(kind, name));
     for (_, value) in was.iter_mut().chain(&mut is) {
@@ -546,6 +546,9 @@ fn tags_before_and_after_the_sound_are_kept() {
             let now = parts(kind, &after).expect(name);
             if now.of(key(kind, Field::Title)) != ["A new title"] {
                 failures.push(format!("{name}: {:?}", now.of(key(kind, Field::Title))));
+            }
+            if before.of("ape:TITLE").len() == 1 && now.of("ape:TITLE") != ["A new title"] {
+                failures.push(format!("{name}: a second tag still says the old title"));
             }
             if now.of("v1").len() != before.of("v1").len() {
                 failures.push(format!("{name}: ID3v1 tags {}", now.of("v1").len()));

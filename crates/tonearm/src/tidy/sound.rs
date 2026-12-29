@@ -164,8 +164,17 @@ pub fn flac_after(f: &mut File, tag: u64) -> Result<Option<u64>> {
 }
 
 fn tagless(f: &mut File) -> Result<Range<u64>> {
+    Ok(around(f)?.0)
+}
+
+pub fn ape_behind(f: &mut File) -> Result<Option<Range<u64>>> {
+    Ok(around(f)?.1)
+}
+
+fn around(f: &mut File) -> Result<(Range<u64>, Option<Range<u64>>)> {
     let start = id3::head(f)?.map_or(0, |h| h.bytes.len() as u64);
     let mut end = f.metadata()?.len();
+    let mut ape = None;
     loop {
         if end >= start + 128 && exactly::<3>(f, end - 128)?.is_some_and(|t| &t == b"TAG") {
             end -= 128;
@@ -187,6 +196,7 @@ fn tagless(f: &mut File) -> Result<Range<u64>> {
             let header = if le(20) & 0x8000_0000 != 0 { 32 } else { 0 };
             let len = u64::from(le(12)) + header;
             if (32..=end - start).contains(&len) {
+                ape = Some(end - len..end);
                 end -= len;
                 continue;
             }
@@ -194,7 +204,7 @@ fn tagless(f: &mut File) -> Result<Range<u64>> {
         break;
     }
     let start = (start + zeros_at(f, start)?).min(end);
-    Ok(start..end)
+    Ok((start..end, ape))
 }
 
 struct Flac {

@@ -358,3 +358,154 @@ fn an_mp3_that_starts_in_the_middle_of_a_frame_takes_a_write() {
     }
     all_pass(&failures);
 }
+
+fn one(field: Field, value: &str) -> Values {
+    vec![(field, vec![value.to_owned()])]
+}
+
+#[test]
+fn a_number_under_a_second_name_does_not_outlive_the_edit() {
+    let list = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs.iter().map(|p| (p.0.into(), p.1.into())).collect()
+    };
+    let words = list(&[
+        ("TITLE", "Old title"),
+        ("TRACK", "3"),
+        ("TRACKNUMBER", "3"),
+        ("TRACKC", "14"),
+        ("disc", "2"),
+        ("DISCNUMBER", "2"),
+    ]);
+    let mut failures = Vec::new();
+    for kind in [Kind::Flac, Kind::Ogg, Kind::Opus] {
+        let bytes = match kind {
+            Kind::Flac => audio::flac(&words, 1500),
+            _ => audio::ogg(kind == Kind::Opus, &words, 1500),
+        };
+        for (field, gone, kept) in [
+            (Field::Track, &b"TRACK=3"[..], &b"disc=2"[..]),
+            (Field::Disc, b"disc=2", b"TRACK=3"),
+        ] {
+            let (_folder, path) = folder_with("entries", kind, &bytes);
+            tags::write(&path, &one(field, "7")).expect("written");
+            let after = std::fs::read(&path).expect("read");
+            for (part, there) in [(gone, 0), (kept, 1), (b"TRACKC=14", 1)] {
+                if times(&after, part) != there {
+                    let part = String::from_utf8_lossy(part);
+                    failures.push(format!(
+                        "{kind:?} {field:?}: {part} is not there {there} times"
+                    ));
+                }
+            }
+        }
+    }
+    all_pass(&failures);
+}
+
+#[test]
+fn a_first_version_tag_is_carried_into_the_new_one() {
+    let mut old = b"TAG".to_vec();
+    for (text, room) in [
+        ("Caf\u{e9} song", 30),
+        ("Old artist", 30),
+        ("Old album", 30),
+        ("1967", 4),
+        ("a note", 28),
+    ] {
+        let mut text: Vec<u8> = text.chars().map(|c| c as u8).collect();
+        text.resize(room, if room == 30 { b' ' } else { 0 });
+        old.extend(text);
+    }
+    old.extend([0, 9, 17]);
+    assert_eq!(old.len(), 128);
+    let bytes = [audio::mpeg(1500), old.clone()].concat();
+    let (_folder, path) = folder_with("entries", Kind::Mp3V23, &bytes);
+    let told = |said: [(Field, &str); 6]| -> Values {
+        said.iter().map(|s| (s.0, vec![s.1.to_owned()])).collect()
+    };
+    let mut held = told([
+        (Field::Title, "Caf\u{e9} song"),
+        (Field::Artist, "Old artist"),
+        (Field::Album, "Old album"),
+        (Field::Year, "1967"),
+        (Field::Track, "9"),
+        (Field::Genre, "Rock"),
+    ]);
+    let fields: Vec<Field> = held.iter().map(|h| h.0).collect();
+    assert_eq!(tags::read(&path, &fields), Ok(held.clone()));
+    tags::write(&path, &one(Field::MbArtist, ID)).expect("written");
+    tags::write(&path, &one(Field::Album, "New album")).expect("written");
+    held[2].1 = vec!["New album".to_owned()];
+    let after = std::fs::read(&path).expect("read");
+    assert_eq!(&after[..3], b"ID3");
+    assert_eq!(tags::read(&path, &fields), Ok(held));
+    assert!(after.ends_with(&old), "the old tag is kept");
+}
+
+#[test]
+fn an_ape_tag_behind_an_mp3_says_what_was_written() {
+    let gain = audio::ape_item("REPLAYGAIN_TRACK_GAIN", b"-6.2 dB", false);
+    let picture = audio::ape_item("Cover Art (Front)", &picture(), true);
+    let shown = [
+        gain.clone(),
+        audio::ape_item("Artist", b"Old artist", false),
+        audio::ape_item("Track", b"3/12", false),
+        picture.clone(),
+        audio::ape_item("Year", b"1967", false),
+    ];
+    let hidden = [gain.clone(), picture.clone()];
+    for (name, items, seen) in [("shown", &shown[..], true), ("hidden", &hidden[..], false)] {
+        let tag = id3v2(3, &known(3));
+        let words = items.concat();
+        let ape = audio::ape_tag(items);
+        let old = audio::id3v1("Old title");
+        let bytes = [tag, audio::mpeg(1500), ape, old.clone()].concat();
+        let (_folder, path) = folder_with("entries", Kind::Mp3V23, &bytes);
+        let edit: Values = [
+            (Field::Artist, "A new artist"),
+            (Field::Track, "7"),
+            (Field::Year, "1999"),
+            (Field::MbArtist, ID),
+        ]
+        .iter()
+        .map(|e| (e.0, vec![e.1.to_owned()]))
+        .collect();
+        tags::write(&path, &edit).expect("written");
+        let after = std::fs::read(&path).expect("read");
+        assert!(after.ends_with(&old), "{name}: the old tag is kept");
+        let fields: Vec<Field> = edit.iter().map(|e| e.0).collect();
+        assert_eq!(tags::read(&path, &fields), Ok(edit), "{name}");
+        if !seen {
+            assert_eq!(times(&after, &words), 1, "{name}: left as it is");
+            continue;
+        }
+        let new = [
+            gain.clone(),
+            audio::ape_item("Artist", b"A new artist", false),
+            audio::ape_item("Track", b"7/12", false),
+            picture.clone(),
+            audio::ape_item("Year", b"1999", false),
+            audio::ape_item("MUSICBRAINZ_ALBUMARTISTID", ID.as_bytes(), false),
+        ]
+        .concat();
+        assert_eq!(times(&after, &new), 1, "the second tag says the same");
+    }
+}
+
+#[test]
+fn a_genre_number_of_an_id3v22_tag_is_still_a_genre() {
+    let frames = [
+        short_frame("TT2", &latin("Old title")),
+        short_frame("TCO", &latin("(17)")),
+    ];
+    let bytes = mp3(Kind::Mp3V23, &id3v2(2, &frames.concat()));
+    let (_folder, path) = folder_with("entries", Kind::Mp3V23, &bytes);
+    tags::write(&path, &one(Field::Title, "Paper Moon")).expect("written");
+    let after = std::fs::read(&path).expect("read");
+    assert!(
+        after[3] == 3 || times(&after, b"(17)") == 0,
+        "a player shows (17)"
+    );
+    let genre = tags::read(&path, &[Field::Genre]);
+    assert_eq!(genre, Ok(one(Field::Genre, "Rock")));
+}

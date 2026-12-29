@@ -57,15 +57,21 @@ const WRITES_NO_TAGS: [&str; 8] = [
     "/api/tidy/stop",
 ];
 
-const WRITER_CALLS: [(&str, &str, usize); 5] = [
+const WRITER_CALLS: [(&str, &str, usize); 6] = [
     ("tidy/work.rs", "tags::write(", 1),
     ("tidy/tags.rs", ".save_to(", 1),
     ("tidy/tags.rs", "file.write_all(", 1),
     ("tidy/id3.rs", ".dump_to(", 1),
     ("tidy/id3.rs", "file.write_all(", 1),
+    ("tidy/behind.rs", "file.write_all(", 1),
 ];
 
-const READS_TAG_LIBRARY: [&str; 3] = ["tidy/id3.rs", "tidy/sound.rs", "tidy/tags.rs"];
+const READS_TAG_LIBRARY: [&str; 4] = [
+    "tidy/behind.rs",
+    "tidy/id3.rs",
+    "tidy/sound.rs",
+    "tidy/tags.rs",
+];
 
 const KINDS: [Kind; 6] = [
     Kind::Mp3V23,
