@@ -289,8 +289,15 @@ fn lucene(q: &Query) -> String {
 const NO_TITLE: [&str; 4] = ["unknownalbum", "unknown", "untitled", "notitle"];
 
 pub fn is_placeholder_title(title: &str) -> bool {
-    let f = fold(title);
-    f.is_empty() || NO_TITLE.contains(&f.as_str())
+    match fold(title).as_str() {
+        "" => says_nothing(title),
+        name => NO_TITLE.contains(&name),
+    }
+}
+
+fn says_nothing(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_whitespace() || "?-_.–—\u{FFFD}".contains(c))
 }
 
 pub fn search_title(artist: &str, title: &str) -> String {
@@ -362,9 +369,7 @@ pub fn search_names(artist: &str, title: &str) -> (String, String) {
         return (String::new(), search_title("", title));
     }
     let unknown = match fold(artist).as_str() {
-        "" => artist
-            .chars()
-            .all(|c| c.is_whitespace() || "?-_.–—\u{FFFD}".contains(c)),
+        "" => says_nothing(artist),
         name => matches!(name, "unknownartist" | "unknown"),
     };
     if unknown {
@@ -748,6 +753,12 @@ mod tests {
         assert_eq!(unswapped("東京"), "東京");
         assert!(is_placeholder_title("Unknown Album"));
         assert!(is_placeholder_title("  "));
+        for nothing in ["???", "-", "___", "..."] {
+            assert!(is_placeholder_title(nothing), "{nothing}");
+        }
+        for signs in ["+", "( )", "!!!", "\u{f7}", "="] {
+            assert!(!is_placeholder_title(signs), "{signs} is a title");
+        }
         assert!(!is_placeholder_title("Unknown Pleasures"));
     }
 
