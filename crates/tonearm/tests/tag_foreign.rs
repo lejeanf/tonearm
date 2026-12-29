@@ -345,10 +345,19 @@ fn a_vinyl_side_as_track_number_gives_way_to_a_new_number() {
 }
 
 #[test]
-fn a_vinyl_side_is_read_as_spelled_removed_and_written_back() {
+fn a_number_is_read_as_spelled_written_back_and_removed() {
     let mut failures = Vec::new();
     for (field, id) in [(Field::Track, "TRCK"), (Field::Disc, "TPOS")] {
-        for (held, side) in [("A1", "A1"), ("1 of 12", "1 of 12"), ("B2/12", "B2")] {
+        for (held, side) in [
+            ("A1", "A1"),
+            ("1 of 12", "1 of 12"),
+            ("B2/12", "B2"),
+            ("03", "03"),
+            ("03/12", "03"),
+            ("00", "00"),
+            ("+5", "+5"),
+            ("3", "3"),
+        ] {
             let frames = [
                 audio::frame(3, "TIT2", &wide("Paper Moon")),
                 audio::frame(3, id, &wide(held)),
@@ -362,6 +371,7 @@ fn a_vinyl_side_is_read_as_spelled_removed_and_written_back() {
                 failures.push(format!("{id} {held}: read as {read:?}"));
             }
             for (what, edit) in [
+                ("same", spelled.clone()),
                 ("number", vec![(field, vec!["7".to_owned()])]),
                 ("back", spelled),
                 ("out", vec![(field, Vec::new())]),

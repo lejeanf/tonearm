@@ -3057,11 +3057,19 @@ MUTATIONS = [
     ),
     (
         "a vinyl side that an undo cannot write back",
-        "tag_foreign|a_vinyl_side_is_read_as_spelled_removed_and_written_back",
-        "back: Err(",
+        "tag_foreign|a_number_is_read_as_spelled_written_back_and_removed",
+        "TRCK A1, back: Err(",
         "tidy/tags.rs",
-        "                None if new.parse::<u32>().is_err() => new.clone(),\n",
-        "",
+        "                None => new.clone(),\n",
+        "                None => continue,\n",
+    ),
+    (
+        "a 03 that an undo cannot write back",
+        "tag_foreign|a_number_is_read_as_spelled_written_back_and_removed",
+        "TRCK 03, back: Err(",
+        "tidy/tags.rs",
+        "                None => new.clone(),\n",
+        "                None if new.parse::<u32>().is_err() => new.clone(),\n                None => continue,\n",
     ),
     (
         "a vinyl side not told to the page",

@@ -214,8 +214,7 @@ impl Format for Id3v2Tag {
                 .filter(|total| total.trim().parse::<u32>().is_ok());
             let text = match total {
                 Some(total) => format!("{new}/{total}"),
-                None if new.parse::<u32>().is_err() => new.clone(),
-                None => continue,
+                None => new.clone(),
             };
             kept.insert(Frame::Text(TextInformationFrame::new(
                 id,
