@@ -28,6 +28,7 @@ const MAX_CANDIDATES: usize = 100;
 const MAX_DOWNLOAD: u64 = 3 << 30;
 const MAX_DOWNLOADS_AT_ONCE: usize = 3;
 const SLSKD_FOR: Duration = Duration::from_secs(10);
+const SEARCHES_FOR: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Default)]
 struct Found {
@@ -52,13 +53,15 @@ struct Memory {
     links: HashMap<String, Link>,
 }
 
-type Transfers = Result<Vec<slskd::UserTransfers>, slskd::Error>;
+type Told<T> = Arc<Result<Vec<T>, slskd::Error>>;
+type Kept<T> = tokio::sync::Mutex<Option<(Instant, Told<T>)>>;
 
 pub(super) struct Unstick {
     memory: Mutex<Memory>,
     asking: tokio::sync::Mutex<()>,
     rev: AtomicU32,
-    transfers: tokio::sync::Mutex<Option<(Instant, Arc<Transfers>)>>,
+    transfers: Kept<slskd::UserTransfers>,
+    searches: Kept<slskd::Search>,
     memory_key: Mutex<Option<Secret>>,
     activity: Option<crate::engine::Handle>,
     fetcher: Arc<Fetcher>,
@@ -75,7 +78,8 @@ impl Unstick {
             memory: Mutex::default(),
             asking: tokio::sync::Mutex::new(()),
             rev: AtomicU32::new(0),
-            transfers: tokio::sync::Mutex::new(None),
+            transfers: Kept::default(),
+            searches: Kept::default(),
             memory_key: Mutex::new(None),
             activity,
             fetcher: Fetcher::new(connect_to),
@@ -356,6 +360,22 @@ fn join_remote(base: &str, leaf: &str) -> String {
     format!("{}{sep}{leaf}", base.trim_end_matches(['/', '\\']))
 }
 
+async fn told<T>(
+    kept: &Kept<T>,
+    keep: Duration,
+    ask: impl Future<Output = Result<Vec<T>, slskd::Error>>,
+) -> Told<T> {
+    let mut kept = kept.lock().await;
+    if let Some((at, told)) = &*kept
+        && at.elapsed() < if told.is_ok() { keep } else { SLSKD_FOR }
+    {
+        return told.clone();
+    }
+    let told = Arc::new(ask.await);
+    *kept = Some((Instant::now(), told.clone()));
+    told
+}
+
 impl Lidarr {
     fn slskd_key(&self) -> Option<Secret> {
         self.inner.slskd_key()
@@ -387,29 +407,40 @@ impl Lidarr {
             .filter(|e| stages.get(&e.id).is_some_and(|s| *s != Stage::Imported))
             .collect();
         let client = inner.slskd();
-        let transfers = match &client {
-            Some(c) if !waiting.is_empty() => Some(inner.transfers(c).await),
+        let seen = match &client {
+            Some(c) if !waiting.is_empty() => {
+                Some((c, tokio::join!(inner.transfers(c), inner.searches(c))))
+            }
             _ => None,
         };
         let mut offline: HashMap<String, bool> = HashMap::new();
         let mut items = Vec::new();
         for e in waiting {
             let mut s = inner.stuck(e);
-            match transfers.as_deref() {
-                Some(Ok(all)) => {
-                    if let Some((user, dir)) = slskd::matching(all, &e.artist, &e.title) {
-                        if !offline.contains_key(user)
-                            && let Some(c) = &client
-                        {
+            let told = seen
+                .as_ref()
+                .map(|(c, (transfers, searches))| (c, transfers.as_ref(), searches.as_ref()));
+            match told {
+                Some((c, Ok(transfers), Ok(searches))) => {
+                    let requested = stages.get(&e.id) == Some(&Stage::Requested);
+                    let search =
+                        slskd::searched(searches, &e.artist, &e.title).filter(|_| requested);
+                    let transfer = slskd::matching(transfers, &e.artist, &e.title)
+                        .filter(|(_, dir)| !search.is_some_and(|s| s.after(dir)));
+                    if let Some((user, dir)) = transfer {
+                        if !offline.contains_key(user) {
                             offline.insert(user.to_owned(), c.offline(user).await == Some(true));
                         }
                         let gone = offline.get(user).copied().unwrap_or(false);
                         s.soulseek = slskd::words(&clip(user, 60), dir, gone);
-                    } else {
-                        s.soulseek = "Soulseek: nothing for this album in slskd".to_owned();
+                    } else if let Some(search) = search {
+                        s.soulseek = search.words();
+                        s.soulseek_ms = search.at_ms();
+                    } else if requested {
+                        s.soulseek = "Soulseek: no search seen yet".to_owned();
                     }
                 }
-                Some(Err(err)) => s.soulseek = err.words(),
+                Some((_, Err(err), _) | (_, _, Err(err))) => s.soulseek = err.words(),
                 None => {}
             }
             items.push(s);
@@ -788,16 +819,12 @@ impl Inner {
         slskd::Client::new(&url, &self.slskd_key()?)
     }
 
-    async fn transfers(&self, client: &slskd::Client) -> Arc<Transfers> {
-        let mut cache = self.unstick.transfers.lock().await;
-        match &*cache {
-            Some((at, all)) if at.elapsed() < SLSKD_FOR => all.clone(),
-            _ => {
-                let all = Arc::new(client.downloads().await);
-                *cache = Some((Instant::now(), all.clone()));
-                all
-            }
-        }
+    async fn transfers(&self, client: &slskd::Client) -> Told<slskd::UserTransfers> {
+        told(&self.unstick.transfers, SLSKD_FOR, client.downloads()).await
+    }
+
+    async fn searches(&self, client: &slskd::Client) -> Told<slskd::Search> {
+        told(&self.unstick.searches, SEARCHES_FOR, client.searches()).await
     }
 
     fn stuck(&self, e: &Entry) -> Stuck {
@@ -826,6 +853,7 @@ impl Inner {
             queue: m.queue.get(&e.id).map(|q| q.1.clone()).unwrap_or_default(),
             removable: m.queue.contains_key(&e.id),
             soulseek: String::new(),
+            soulseek_ms: None,
             link,
         }
     }

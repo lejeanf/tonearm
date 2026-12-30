@@ -1077,6 +1077,22 @@ MUTATIONS = [
         "if !id.is_empty() {",
     ),
     (
+        "an old Soulseek failure told over a later search",
+        "lidarr|a_request_says_what_soulseek",
+        "Soulseek: nothing found",
+        "lidarr/unstick.rs",
+        ".filter(|(_, dir)| !search.is_some_and(|s| s.after(dir)))",
+        ".filter(|_| true)",
+    ),
+    (
+        "a Soulseek search for another album told as this one's",
+        "lib|a_search_belongs_to_the_album",
+        "assertion `left == right` failed",
+        "lidarr/slskd.rs",
+        "title.is_subset(&s.terms) && s.terms.is_subset(&either)",
+        "s.terms.is_subset(&either)",
+    ),
+    (
         "a link downloaded on a nearly full disk",
         "lidarr|requests_wait_while",
         "/api/lidarr/link",

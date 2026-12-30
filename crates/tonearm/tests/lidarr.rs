@@ -2034,3 +2034,115 @@ async fn an_unlisted_album_gets_its_time_when_its_turn_comes() -> TestResult {
     wait_state(&mut ws, "the next one", |s| note(s, ALBUM2).is_empty()).await?;
     searched(&r, &[22]).await
 }
+
+async fn slskd(searches: Value, downloads: Value) -> std::io::Result<SocketAddr> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut raw = Vec::new();
+            while !raw.ends_with(b"\r\n\r\n") {
+                match s.read_u8().await {
+                    Ok(b) => raw.push(b),
+                    Err(_) => break,
+                }
+            }
+            let asked = String::from_utf8_lossy(&raw).into_owned();
+            let body = if asked.starts_with("GET /api/v0/searches ") {
+                searches.to_string()
+            } else if asked.starts_with("GET /api/v0/transfers/downloads ") {
+                downloads.to_string()
+            } else {
+                json!({"presence": "Online"}).to_string()
+            };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(answer.as_bytes()).await;
+        }
+    });
+    Ok(address)
+}
+
+#[tokio::test]
+async fn a_request_says_what_soulseek_found_for_it() -> TestResult {
+    let search = |text: &str, state: &str, files: u32, users: u32, at: &str| {
+        json!({"id": "x", "searchText": text, "state": state, "fileCount": files,
+               "responseCount": users, "lockedFileCount": 0, "startedAt": at, "responses": []})
+    };
+    let done = "Completed, TimedOut";
+    let nothing = search(
+        "Example Artist First Light",
+        done,
+        0,
+        0,
+        "2026-01-02T10:00:00Z",
+    );
+    let failed = json!([{"username": "peer", "directories": [{
+        "directory": "Music\\Example Artist\\First Light",
+        "files": [{"state": "Completed, Errored", "size": 9, "bytesTransferred": 1,
+                   "requestedAt": "2026-01-02T09:00:00"}]}]}]);
+    let running = json!([{"username": "peer", "directories": [{
+        "directory": "Music\\Example Artist\\First Light",
+        "files": [{"state": "InProgress", "size": 10, "bytesTransferred": 4,
+                   "requestedAt": "2026-01-02T09:00:00"}]}]}]);
+    let at = json!(1_767_348_000_000_u64);
+    for (searches, downloads, says, when) in [
+        (
+            json!([]),
+            json!([]),
+            "Soulseek: no search seen yet",
+            Value::Null,
+        ),
+        (
+            json!([nothing]),
+            json!([]),
+            "Soulseek: nothing found",
+            at.clone(),
+        ),
+        (
+            json!([nothing]),
+            failed.clone(),
+            "Soulseek: nothing found",
+            at,
+        ),
+        (
+            json!([]),
+            failed,
+            "Soulseek: the transfer from peer failed",
+            Value::Null,
+        ),
+        (
+            json!([nothing]),
+            running,
+            "Soulseek: downloading from peer \u{b7} 40 %",
+            Value::Null,
+        ),
+    ] {
+        let address = slskd(searches, downloads).await?;
+        let (r, mut ws) = following(vec![waiting_since(
+            ALBUM1,
+            21,
+            1,
+            json!({"title": "First Light"}),
+        )])
+        .await?;
+        let url = format!("http://{address}");
+        assert_eq!(set_setting(&mut ws, 90, "slskd.url", &url).await?, None);
+        let (status, said) = r.post("/api/lidarr/slskd-key", json!({"key": KEY})).await?;
+        assert_eq!(status, 204, "{said}");
+        let t0 = Instant::now();
+        loop {
+            let why = r.get("/api/lidarr/why").await?.1;
+            let item = &why["items"][0];
+            if item["soulseek"] == says {
+                assert_eq!(item["soulseek_ms"], when, "{says}");
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(15), "{says}: {why}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    Ok(())
+}

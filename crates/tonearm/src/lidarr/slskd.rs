@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -52,6 +53,19 @@ pub struct Transfer {
     pub state: String,
     pub size: u64,
     pub bytes_transferred: u64,
+    pub requested_at: String,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Search {
+    pub search_text: String,
+    pub state: String,
+    pub file_count: u64,
+    pub response_count: u64,
+    pub started_at: String,
+    #[serde(skip)]
+    pub terms: BTreeSet<String>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -82,6 +96,15 @@ impl Client {
     pub async fn downloads(&self) -> Result<Vec<UserTransfers>, Error> {
         let bytes = self.call("GET", "/transfers/downloads", None).await?;
         serde_json::from_slice(&bytes).map_err(|_| Error::Failed(0))
+    }
+
+    pub async fn searches(&self) -> Result<Vec<Search>, Error> {
+        let bytes = self.call("GET", "/searches", None).await?;
+        let mut all: Vec<Search> = serde_json::from_slice(&bytes).map_err(|_| Error::Failed(0))?;
+        for s in &mut all {
+            s.terms = terms(&s.search_text);
+        }
+        Ok(all)
     }
 
     pub async fn offline(&self, user: &str) -> Option<bool> {
@@ -213,6 +236,61 @@ pub fn words(user: &str, d: &Directory, offline: bool) -> String {
     }
 }
 
+fn terms(s: &str) -> BTreeSet<String> {
+    s.split_whitespace()
+        .map(fold)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn ms(at: &str) -> u64 {
+    at.parse::<jiff::Timestamp>()
+        .or_else(|_| format!("{at}Z").parse())
+        .map_or(0, |t| u64::try_from(t.as_millisecond()).unwrap_or(0))
+}
+
+pub fn searched<'a>(all: &'a [Search], artist: &str, title: &str) -> Option<&'a Search> {
+    let title = terms(title);
+    if title.is_empty() {
+        return None;
+    }
+    let either: BTreeSet<String> = terms(artist).union(&title).cloned().collect();
+    all.iter()
+        .filter(|s| title.is_subset(&s.terms) && s.terms.is_subset(&either))
+        .max_by_key(|s| ms(&s.started_at))
+}
+
+impl Search {
+    fn ended(&self) -> bool {
+        has(&self.state, "Completed")
+    }
+
+    pub fn at_ms(&self) -> Option<u64> {
+        Some(ms(&self.started_at)).filter(|at| *at > 0 && self.ended())
+    }
+
+    pub fn after(&self, d: &Directory) -> bool {
+        let asked = d.files.iter().map(|f| ms(&f.requested_at)).max();
+        rank(d) <= 1 && ms(&self.started_at) > asked.unwrap_or(0)
+    }
+
+    pub fn words(&self) -> String {
+        if !self.ended() {
+            return "Soulseek: searching now".to_owned();
+        }
+        if has(&self.state, "Errored") || has(&self.state, "Cancelled") {
+            return "Soulseek: the search did not finish".to_owned();
+        }
+        match (self.file_count, self.response_count) {
+            (0, _) | (_, 0) => "Soulseek: nothing found".to_owned(),
+            (_, n) => format!(
+                "Soulseek: found at {}, nothing taken yet",
+                tonearm_proto::tidy::plural(n, "user")
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +305,7 @@ mod tests {
                     state: (*s).into(),
                     size: 100,
                     bytes_transferred: 40,
+                    requested_at: "2026-01-02T10:00:00.5".into(),
                 })
                 .collect(),
         }
@@ -254,6 +333,87 @@ mod tests {
         assert!(words("p", &busy, false).ends_with("40 %"));
         assert!(finished(&dir("x", &["Completed, Succeeded"])));
         assert!(words("p", &dir("x", &["Completed, Errored"]), false).contains("failed"));
+    }
+
+    fn search(text: &str, state: &str, found: (u64, u64), at: &str) -> Search {
+        Search {
+            search_text: text.into(),
+            state: state.into(),
+            file_count: found.0,
+            response_count: found.1,
+            started_at: at.into(),
+            terms: terms(text),
+        }
+    }
+
+    const DONE: &str = "Completed, TimedOut";
+
+    #[test]
+    fn a_search_belongs_to_the_album_whose_words_it_asks_for() {
+        let at = "2026-01-02T10:00:00Z";
+        for (asked, same) in [
+            ("Some Band Night, Wait!", true),
+            ("night wait", true),
+            ("Some Band Night, Wait! -", true),
+            ("Some Band Night", false),
+            ("Some Band", false),
+            ("Some Band Night, Wait! Live", false),
+            ("Other Night, Wait!", false),
+        ] {
+            let all = [search(asked, DONE, (0, 0), at)];
+            let got = searched(&all, "Some Band", "Night, Wait!").is_some();
+            assert_eq!(got, same, "{asked}");
+        }
+        let all = [search("Some Band", DONE, (0, 0), at)];
+        assert!(searched(&all, "Some Band", "!!!").is_none());
+    }
+
+    #[test]
+    fn the_newest_search_is_the_one_told() {
+        let all = [
+            search("a b", DONE, (0, 0), "2026-01-02T10:00:00.25Z"),
+            search("a b", DONE, (9, 2), "2026-01-02T10:00:01"),
+            search("a b", DONE, (0, 0), "2026-01-01T23:00:00Z"),
+        ];
+        let newest = searched(&all, "a", "b").unwrap();
+        assert_eq!(
+            newest.words(),
+            "Soulseek: found at 2 users, nothing taken yet"
+        );
+        assert_eq!(newest.at_ms(), Some(1_767_348_001_000));
+        assert_eq!(search("a b", DONE, (0, 0), "").at_ms(), None);
+        let now = search("a b", "InProgress", (0, 0), "2026-01-02T10:00:01Z");
+        assert_eq!(now.at_ms(), None);
+    }
+
+    #[test]
+    fn a_search_says_where_it_stands() {
+        let said = |state, found| search("a b", state, found, "").words();
+        assert_eq!(said("InProgress", (0, 0)), "Soulseek: searching now");
+        assert_eq!(said("Queued", (0, 0)), "Soulseek: searching now");
+        assert_eq!(said(DONE, (0, 0)), "Soulseek: nothing found");
+        assert_eq!(
+            said("Completed, ResponseLimitReached", (4, 1)),
+            "Soulseek: found at 1 user, nothing taken yet"
+        );
+        for state in ["Completed, Errored", "Completed, Cancelled"] {
+            assert_eq!(said(state, (0, 0)), "Soulseek: the search did not finish");
+        }
+    }
+
+    #[test]
+    fn a_later_search_replaces_only_a_transfer_that_ended() {
+        let later = search("a b", DONE, (0, 0), "2026-01-02T10:00:01Z");
+        let earlier = search("a b", DONE, (0, 0), "2026-01-02T10:00:00Z");
+        for (state, ended) in [
+            ("Completed, Errored", true),
+            ("Completed, Succeeded", true),
+            ("InProgress", false),
+            ("Queued, Remotely", false),
+        ] {
+            assert_eq!(later.after(&dir("x", &[state])), ended, "{state}");
+            assert!(!earlier.after(&dir("x", &[state])), "{state}");
+        }
     }
 
     async fn answered(status: u16, body: &'static str) -> Result<Vec<UserTransfers>, Error> {
