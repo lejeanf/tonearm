@@ -1,3 +1,4 @@
+pub mod added;
 pub mod art;
 pub mod files;
 pub mod list;
@@ -378,7 +379,7 @@ async fn next_cover(c: &mut Option<(JoinHandle<()>, mpsc::Receiver<CoverMsg>)>) 
     }
 }
 
-async fn build(client: Client) -> Result<Index, String> {
+async fn build(client: Client, state_dir: Option<PathBuf>) -> Result<Index, String> {
     let started = Instant::now();
     let mut last_err = String::new();
     for _ in 0..READ_ATTEMPTS {
@@ -386,8 +387,12 @@ async fn build(client: Client) -> Result<Index, String> {
         match scan::read_all(&mut conn).await {
             Ok((songs, stats)) => {
                 let n = songs.len();
+                let state_dir = state_dir.clone();
                 let mut index = tokio::task::spawn_blocking(move || {
-                    Index::build(songs, stats.db_update, now_ms())
+                    let stamps = added::Stamps::of(&songs);
+                    let mut index = Index::build(songs, stats.db_update, now_ms());
+                    added::date(state_dir.as_deref(), &mut index, &stamps, now_ms() / 1000);
+                    index
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -586,7 +591,10 @@ impl Actor {
             return;
         }
         self.dirty = false;
-        self.building = Some(tokio::spawn(build(self.client.clone())));
+        self.building = Some(tokio::spawn(build(
+            self.client.clone(),
+            self.state_dir.clone(),
+        )));
         self.send_status();
     }
 

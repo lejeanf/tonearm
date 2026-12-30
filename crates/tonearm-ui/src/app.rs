@@ -131,6 +131,9 @@ fn page_title(r: Route) -> String {
 
 fn back_of(r: Route) -> Option<(Route, String)> {
     let parent = r.parent()?;
+    if matches!(r, Route::Album(_)) && TRAIL.with_borrow(Trail::previous) == Some(Route::Recent) {
+        return Some((Route::Recent, "Recent".to_owned()));
+    }
     if let Route::Album(id) = r
         && let Some(back) = library::lib().catalog.with(|c| {
             let c = c.as_ref()?;
@@ -256,7 +259,7 @@ pub fn App() -> impl IntoView {
         document().set_title(&format!("{} · Tonearm", page_title(base.get())));
     });
     let key = Memo::new(move |_| match base.get() {
-        Route::Playlists | Route::Requests => Route::Artists,
+        Route::Recent | Route::Playlists | Route::Requests => Route::Artists,
         Route::RadiosDiscover => Route::Radios,
         r => r,
     });
@@ -356,7 +359,7 @@ pub fn App() -> impl IntoView {
                 {move || match key.get() {
                     Route::Radios | Route::RadiosDiscover => on_demand(Screen::RadiosTab(base)),
                     Route::Podcasts => on_demand(Screen::PodcastsTab),
-                    Route::Artists | Route::Playlists | Route::Requests => on_demand(Screen::MusicTab(base)),
+                    Route::Artists | Route::Recent | Route::Playlists | Route::Requests => on_demand(Screen::MusicTab(base)),
                     Route::Artist(id) => on_demand(Screen::Artist(id)),
                     Route::Album(id) => on_demand(Screen::Album(id)),
                     Route::Playlist(id) => on_demand(Screen::Playlist(id)),

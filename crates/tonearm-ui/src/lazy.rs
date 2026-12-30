@@ -127,7 +127,7 @@ fn chunk_of(route: Route) -> Chunk {
     match route {
         Route::Radios | Route::RadiosDiscover => Chunk::Radios,
         Route::Podcasts => Chunk::Podcasts,
-        Route::Artists | Route::Playlists | Route::Requests => Chunk::Music,
+        Route::Artists | Route::Recent | Route::Playlists | Route::Requests => Chunk::Music,
         Route::Artist(_) | Route::Album(_) | Route::Playlist(_) => Chunk::Pages,
         Route::Settings => Chunk::Settings,
         Route::Covers => Chunk::Covers,

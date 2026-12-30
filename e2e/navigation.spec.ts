@@ -6,7 +6,7 @@ const target = useServer(SAMPLE);
 test.describe("music navigation (sample data)", () => {
   test("segments, search to request, and back", async ({ page }) => {
     await gotoReady(page, `${target.url}/#/music`);
-    await expect(page.getByRole("navigation", { name: "Music sections" }).getByRole("link")).toHaveCount(3);
+    await expect(page.getByRole("navigation", { name: "Music sections" }).getByRole("link")).toHaveCount(4);
     await expect(page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Artists" })).toHaveAttribute("aria-current", "page");
     await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Playlists" }).click();
     await expect(page).toHaveURL(/#\/music\/playlists$/);

@@ -5,6 +5,7 @@ export const PAGES = [
   "queue",
   "player",
   "music",
+  "music/recent",
   "music/playlists",
   "music/playlist/0",
   "music/requests",

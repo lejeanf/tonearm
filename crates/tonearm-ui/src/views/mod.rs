@@ -25,6 +25,7 @@ pub mod radio_import;
 pub mod radios;
 pub mod rate;
 pub mod rated;
+mod recent;
 mod release_notes;
 pub mod requests;
 pub mod room_card;

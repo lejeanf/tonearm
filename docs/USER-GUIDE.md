@@ -124,7 +124,7 @@ search, shuffle and Keep playing. Tonearm downloads only over https, only audio 
 
 ## Music
 
-The Music tab has three sections: **Artists**, **Playlists** and **Requests**.
+The Music tab has four sections: **Artists**, **Recent**, **Playlists** and **Requests**.
 
 ![Artists](images/music-artists.png)
 
@@ -150,6 +150,11 @@ browser keeps, so it answers at once; tracks follow a moment later.
   albums show five each; **Show all** lists every match. Tracks show the best thirty.
 
 Tap a track to play its album from that track.
+
+**Recent** shows the albums added last, newest first, grouped by when they arrived: today, in the
+last 7 days, in the last 30 days, earlier. **Show more** goes further back. An album that gets
+another song moves back up. Fixing tags, renaming files or replacing a song with a better format
+changes nothing here. The search box searches the whole library, as in Artists.
 
 An **artist** page lists the albums, oldest first. **Play all** plays every album in order,
 **Shuffle** mixes all their tracks.

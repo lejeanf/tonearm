@@ -401,6 +401,51 @@ async fn a_database_change_rebuilds_and_a_rescan_asks_mpd() -> TestResult {
 }
 
 #[tokio::test]
+async fn the_date_an_album_was_added_outlives_a_restart_and_a_new_folder_name() -> TestResult {
+    let song = |folder: &str| {
+        FakeSong::new(
+            &format!("{folder}/01 Hello.flac"),
+            "Hello",
+            "New Band",
+            "Arrival",
+            101,
+        )
+    };
+    let with = |folder: &str| {
+        let mut songs = demo_library();
+        songs.push(song(folder));
+        songs
+    };
+    let added = |index: &LibraryIndex, title: &str| {
+        let album = index.albums.iter().find(|a| a.title == title);
+        album.map(|a| a.added)
+    };
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+
+    let rig = Rig::start(FakeMpd::new(demo_library()), TempDir::new("lib-added")?).await?;
+    rig.wait("built", |s| s.albums == 3).await?;
+    rig.mpd.set_library(with("New"));
+    let s = rig.wait("arrived", |s| s.albums == 4).await?;
+    let index = rig.index(&s.hash).await?;
+    assert_eq!(added(&index, "First Light"), Some(1_577_934_245));
+    let arrived = added(&index, "Arrival").ok_or("no Arrival")?;
+    assert!(arrived >= started, "{arrived} is before the test");
+
+    let dir = TempDir::new("lib-added-restart")?;
+    let kept = "state/library-added.json";
+    std::fs::create_dir(dir.join("state"))?;
+    std::fs::copy(rig.dir.join(kept), dir.join(kept))?;
+    let rig = Rig::start(FakeMpd::new(with("New Band")), dir).await?;
+    let s = rig.wait("read again", |s| s.albums == 4).await?;
+    let index = rig.index(&s.hash).await?;
+    assert_eq!(added(&index, "Arrival"), Some(arrived));
+    assert_eq!(added(&index, "First Light"), Some(1_577_934_245));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_restart_starts_from_the_snapshot_without_reading_mpd_again() -> TestResult {
     let dir = TempDir::new("lib-snapshot")?;
     let mpd = FakeMpd::new(demo_library());

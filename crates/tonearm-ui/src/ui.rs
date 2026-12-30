@@ -31,6 +31,7 @@ pub struct AddTarget {
 pub struct Store {
     pub search: RwSignal<String>,
     pub search_all: RwSignal<[String; 2]>,
+    pub recent_shown: RwSignal<usize>,
     pub radio_q: RwSignal<String>,
     pub adv_open: RwSignal<bool>,
     pub add_open: RwSignal<bool>,
@@ -46,6 +47,7 @@ impl Store {
         Store {
             search: RwSignal::new(String::new()),
             search_all: RwSignal::new(Default::default()),
+            recent_shown: RwSignal::new(60),
             radio_q: RwSignal::new(String::new()),
             adv_open: RwSignal::new(false),
             add_open: RwSignal::new(false),

@@ -109,10 +109,16 @@ pub struct IndexAlbum {
     pub cover: CoverFlag,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cover_v: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub added: u64,
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,11 +474,13 @@ mod tests {
                 format: String::new(),
                 cover: CoverFlag::Missing,
                 cover_v: String::new(),
+                added: 0,
             }],
         };
         let json = serde_json::to_string(&idx).unwrap();
         assert!(!json.contains("multi_disc"), "{json}");
         assert!(!json.contains("cover_v"), "{json}");
+        assert!(!json.contains("added"), "{json}");
         assert!(
             !json.contains("photo") && !json.contains("fallback"),
             "{json}"

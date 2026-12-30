@@ -8,6 +8,14 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **The Music tab has a Recent section: the albums added last, newest first.** They are grouped by when they
+  arrived: today, in the last 7 days, in the last 30 days, earlier. An album that gets a missing song moves
+  back up. Fixing tags, renaming files or replacing a song with a better format does not make old music
+  look new. After the update, the dates of the music you already have come from the player's database and
+  the files, so some can be off; music that arrives from then on is dated exactly.
+
 ## [1.4.1] - 2026-12-29
 
 ### Fixed

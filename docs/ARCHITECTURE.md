@@ -712,6 +712,15 @@ the interface waits for MPD to answer a browsing question.
   album with no picture shows its initials. An MPD before 0.22 has no `readpicture`. The
   thumbnails read lately are kept in 16 MB of memory (about 4,000 list thumbnails). Each file
   write has its own temporary file, since a restarted pass can still be writing the same one.
+- **When music was added:** `library/added.rs` keeps a date per file in `library-added.json`, since
+  neither date of MPD is enough: `Last-Modified` moves when a tag is written, and `Added` (MPD 0.24
+  or later) starts again when a file is renamed. The first read gives every song of an album the
+  oldest date its files show. After that a new path takes MPD's `Added`, or the time of the read.
+  A path that is new while another one left in the same read keeps the date of the one that left,
+  when the artist, album, title and number match (a rename, a better format) or when the length and
+  type do (a rename with new tags). `IndexAlbum.added` is the date of the album's newest song. Files
+  that left are forgotten, unless under 80 % of the songs are still there: a music folder that is
+  not mounted comes back with its dates.
 - **Limits and tags:** at most 500,000 songs, and a snapshot of at most 512 MB uncompressed.
   `model::FORMAT` is bumped when the snapshot's shape or the grouping rules change, so an older
   one is rebuilt. Tag values are read leniently (a track number `A1` is 0), so one odd file
@@ -3193,6 +3202,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `radios.json`, `radio-logos/` | Favourites and cached logos. |
 | `activity.json` | The Activity log. |
 | `library.json.gz`, `thumbs/`, `waveform/` | Index snapshot, thumbnail and waveform caches; all rebuildable. Artist photos and `artist-photos.json` are in `thumbs/` too. |
+| `library-added.json` | When each file was added, for **Music > Recent**. Cannot be rebuilt: without it the dates start again from MPD's. |
 | `covers.json`, `cover-suggestions.json`, `cover-search-job.json`, `cover-candidates/`, `cover-backups/` | Cover marks, suggestions waiting for review, the running bulk search, their pictures, replaced covers. |
 | `lidarr-requests.json` | Followed requests. |
 | `lidarr-monitoring.json` | Albums Tonearm stopped in Lidarr, and what Lidarr has still to be told. |
