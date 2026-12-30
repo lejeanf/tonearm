@@ -2114,6 +2114,18 @@ async fn a_request_says_what_soulseek_found_for_it() -> TestResult {
             Value::Null,
         ),
         (
+            json!({"not": "a list"}),
+            running.clone(),
+            "Soulseek: downloading from peer \u{b7} 40 %",
+            Value::Null,
+        ),
+        (
+            json!({"not": "a list"}),
+            json!([]),
+            "slskd's answer could not be read",
+            Value::Null,
+        ),
+        (
             json!([nothing]),
             running,
             "Soulseek: downloading from peer \u{b7} 40 %",

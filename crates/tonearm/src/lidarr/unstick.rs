@@ -421,10 +421,13 @@ impl Lidarr {
                 .as_ref()
                 .map(|(c, (transfers, searches))| (c, transfers.as_ref(), searches.as_ref()));
             match told {
-                Some((c, Ok(transfers), Ok(searches))) => {
+                Some((c, Ok(transfers), searches)) => {
                     let requested = stages.get(&e.id) == Some(&Stage::Requested);
-                    let search =
-                        slskd::searched(searches, &e.artist, &e.title).filter(|_| requested);
+                    let search = searches
+                        .as_ref()
+                        .ok()
+                        .and_then(|all| slskd::searched(all, &e.artist, &e.title))
+                        .filter(|_| requested);
                     let transfer = slskd::matching(transfers, &e.artist, &e.title)
                         .filter(|(_, dir)| !search.is_some_and(|s| s.after(dir)));
                     if let Some((user, dir)) = transfer {
@@ -436,11 +439,15 @@ impl Lidarr {
                     } else if let Some(search) = search {
                         s.soulseek = search.words();
                         s.soulseek_ms = search.at_ms();
+                    } else if let Err(err) = searches
+                        && requested
+                    {
+                        s.soulseek = err.words();
                     } else if requested {
                         s.soulseek = "Soulseek: no search seen yet".to_owned();
                     }
                 }
-                Some((_, Err(err), _) | (_, _, Err(err))) => s.soulseek = err.words(),
+                Some((_, Err(err), _)) => s.soulseek = err.words(),
                 None => {}
             }
             items.push(s);

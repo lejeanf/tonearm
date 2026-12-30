@@ -2437,7 +2437,9 @@ moves when `GET /api/lidarr/why` would answer differently.
     moves words that start with `-` to the end, so order does not count.
   - Only a request still `Requested` tells its search. A transfer comes first, unless it has ended
     and the newest search started after it was asked for: slskd keeps ended transfers, and an old
-    failure would hide what was found since.
+    failure would hide what was found since. Of several transfers a running one comes first, then a
+    queued one, then the newest that ended.
+  - The two reads fail apart: when only the searches cannot be read, a transfer is still told.
   - Soularr deletes its searches by default (`delete_searches`), and slskd drops old ones
     (`retention.search`). No search is therefore worded as none seen, never as not found.
 

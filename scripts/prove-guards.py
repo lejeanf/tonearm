@@ -1085,6 +1085,23 @@ MUTATIONS = [
         ".filter(|_| true)",
     ),
     (
+        "a running Soulseek download hidden by a list of searches that failed",
+        "lidarr|a_request_says_what_soulseek",
+        "Soulseek: downloading from peer",
+        "lidarr/unstick.rs",
+        "Some((c, Ok(transfers), searches)) => {",
+        "Some((_, _, Err(err))) => s.soulseek = err.words(),\n"
+        "                Some((c, Ok(transfers), searches)) => {",
+    ),
+    (
+        "an older ended transfer told over a newer one",
+        "lib|the_newest_of_the_ended_transfers",
+        "assertion `left == right` failed",
+        "lidarr/slskd.rs",
+        "(rank(d).max(1), asked_ms(d), rank(d))",
+        "rank(d)",
+    ),
+    (
         "a Soulseek search for another album told as this one's",
         "lib|a_search_belongs_to_the_album",
         "assertion `left == right` failed",

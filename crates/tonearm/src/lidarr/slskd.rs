@@ -199,7 +199,15 @@ pub fn matching<'a>(
             let path = fold(&d.directory);
             path.contains(&title) && path.contains(&artist)
         })
-        .max_by_key(|(_, d)| rank(d))
+        .max_by_key(|(_, d)| (rank(d).max(1), asked_ms(d), rank(d)))
+}
+
+fn asked_ms(d: &Directory) -> u64 {
+    d.files
+        .iter()
+        .map(|f| ms(&f.requested_at))
+        .max()
+        .unwrap_or(0)
 }
 
 fn rank(d: &Directory) -> u8 {
@@ -270,8 +278,7 @@ impl Search {
     }
 
     pub fn after(&self, d: &Directory) -> bool {
-        let asked = d.files.iter().map(|f| ms(&f.requested_at)).max();
-        rank(d) <= 1 && ms(&self.started_at) > asked.unwrap_or(0)
+        rank(d) <= 1 && ms(&self.started_at) > asked_ms(d)
     }
 
     pub fn words(&self) -> String {
@@ -413,6 +420,32 @@ mod tests {
         ] {
             assert_eq!(later.after(&dir("x", &[state])), ended, "{state}");
             assert!(!earlier.after(&dir("x", &[state])), "{state}");
+        }
+    }
+
+    #[test]
+    fn the_newest_of_the_ended_transfers_is_the_one_told() {
+        let ended = |user: &str, state: &str, at: &str| {
+            let mut d = dir("Some Band\\Night", &[state]);
+            d.files[0].requested_at = at.into();
+            UserTransfers {
+                username: user.into(),
+                directories: vec![d],
+            }
+        };
+        let new = ended("new", "Completed, Errored", "2026-01-02T12:00:00");
+        let running = ended("running", "InProgress", "2026-01-02T08:00:00");
+        for state in ["Completed, Errored", "Completed, Succeeded"] {
+            let old = ended("old", state, "2026-01-02T09:00:00");
+            for all in [[old.clone(), new.clone()], [new.clone(), old.clone()]] {
+                let (user, d) = matching(&all, "Some Band", "Night").unwrap();
+                assert_eq!(user, "new", "{state}");
+                let between = search("night", DONE, (9, 2), "2026-01-02T11:59:00Z");
+                assert!(!between.after(d), "{state}");
+            }
+        }
+        for all in [[running.clone(), new.clone()], [new, running]] {
+            assert_eq!(matching(&all, "Some Band", "Night").unwrap().0, "running");
         }
     }
 
