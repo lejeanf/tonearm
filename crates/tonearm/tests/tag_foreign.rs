@@ -5,7 +5,6 @@ mod inspect;
 
 use audio::{Kind, PNG, all_pass, cover_block, folder_with, latin, short_frame};
 use inspect::{flac_blocks, parts};
-use tonearm::fileerror::FileError;
 use tonearm::tidy::tags::{self, Field, Values};
 
 const ARTIST_ID: &str = "11111111-2222-4333-8444-555555555555";
@@ -279,35 +278,6 @@ fn a_new_track_number_replaces_the_old_one_and_keeps_its_total() {
         }
     }
     all_pass(&failures);
-}
-
-#[test]
-fn a_damaged_tag_is_called_damaged() {
-    let good = [
-        audio::frame(3, "TIT2", &latin("Paper Moon")),
-        audio::frame(3, "TRCK", &latin("01")),
-    ]
-    .concat();
-    let mut overrun = audio::frame(3, "TPE1", &latin("The Example Band"));
-    overrun[6] = 0x7F;
-    for (name, rest) in [
-        ("a frame past the end", overrun),
-        ("stray bytes", b"\x01\x02garbage!!".to_vec()),
-    ] {
-        let bytes = [
-            audio::id3v2(3, &[&good[..], &rest].concat()),
-            audio::mpeg(1500),
-        ]
-        .concat();
-        let (_folder, path) = folder_with("foreign", Kind::Mp3V23, &bytes);
-        let done = tags::write(&path, &artist());
-        assert_eq!(done, Err(FileError::Damaged), "{name}");
-        assert_eq!(
-            FileError::Damaged.to_string(),
-            "its tag is damaged and cannot be read to its end"
-        );
-        assert_eq!(std::fs::read(&path).expect("read"), bytes, "{name}");
-    }
 }
 
 fn wide(text: &str) -> Vec<u8> {

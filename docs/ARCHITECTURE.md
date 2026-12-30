@@ -83,7 +83,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `podcasts/` | [Podcasts](#podcasts): `directory` (Podcast Index: signing, search, lookup), `store` (`podcasts.json`), and `Podcasts` (`mod`: the key and secret, search, subscribe). |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy. |
 | `lidarr/` | `api` (the keyed request on `net::http`), HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads), `daily` (a value kept in a file and refreshed in the background). |
-| `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `link` (artists without a MusicBrainz id), `refused` (files that cannot be written), `journal`, `sync` (MPD follows renamed files). |
+| `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `atoms` (MP4 items copied as they are), `behind` (APE and ID3v1 tags behind an MP3), `work` (fixes, renames, undo, retry), `link` (artists without a MusicBrainz id), `refused` (files that cannot be written), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
 | `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the plays and skips (`plays`, `plays.jsonl`), the choice of songs or an album (`pick`, pure), the mood of a genre (`mood`, pure). |
@@ -1403,9 +1403,45 @@ server"), which leaves every preview working.
   attributes and ACLs are lost**. At startup the server deletes the copies an interrupted write
   left; other `.tonearm-*.tmp` files (a case-only rename in progress among them) are only
   reported in the log, as they may hold someone's music. Tags the edit
-  does not name are kept. ID3v2.3 files stay 2.3; an ID3v2.2 tag is saved as 2.4. The modification time always moves on by
+  does not name are kept. ID3v2.3 files stay 2.3; an ID3v2.2 tag is saved as 2.4 (2.3 when spliced). The modification time always moves on by
   at least a second, or MPD would not read the file again. In ID3v2 the release id is written
   as its own user text frame, which `lofty` reads but does not write back by itself.
+- **A tag `lofty` would not carry whole** (`tags::spliced`): when the write above is refused for
+  an MP3, WAV, AIFF or MP4 because of what its tag holds (`may_splice`), the file is written a
+  second way before the refusal counts. `lofty` gets a small file in memory with only the items
+  of the edited fields (`id3::split`, `atoms::Tags::edited`), and what it writes takes their place
+  in the original tag; every other item is copied byte for byte (`joined`). So a cover stored
+  twice, an MP4 number of one byte, or an item no library parses does not stop a write. The check
+  (`check_spliced`) requires the new values, the same other items in the same order, and the rest
+  of the file unchanged.
+  - *ID3* (`id3::whole`): an ID3v2.2 tag becomes 2.3, frame by frame (`raise`). Where the tag
+    breaks, `salvage` looks for the next frame it knows that ends where another begins and goes on
+    from there; a known frame whose size runs past the end keeps the bytes up to that point, and
+    any other bytes are kept in a `PRIV` frame named `tonearm.unread`. Leftovers in the padding and
+    frames without a body are dropped.
+  - *MP4* (`tidy/atoms.rs`): the new `ilst` uses the `free` atom after it or leaves one. When the
+    size of `moov` changes, the sizes above it and the `stco` and `co64` offsets behind it follow; a
+    file in fragments (`moof`) is not moved, and one without an `mdat` is left alone.
+  - *What makes MPD refuse a whole ID3 tag*: one frame whose text code is none (over 3), or a
+    `COMM`, `APIC`, `POPM` or similar frame too short for its fixed part. `name_encodings` gives
+    the first a code that fits its text; `stops_a_reader` finds the others, which are kept in a
+    `PRIV` frame like the old iTunes names.
+  - *Reading* (`tags::read`) goes the same way first: `lofty` gives no error when an entry makes it
+    miss the ones after it (a `WFED` link of iTunes, an MP4 item that holds no box). A field found
+    empty that way is asked of the whole tag.
+  - *An MP3 cut in the middle of a frame*: with an ID3 tag in front and three frames in a row
+    within 4 KB (`id3::sound_follows`), it is an MP3 whatever its first bytes look like.
+- **What MPD reads before the tag** (checked with MPD on every kind of file): a FLAC, Ogg or Opus file
+  that says `TRACK` or `DISC` beside `TRACKNUMBER` or `DISCNUMBER` loses the first when that field is
+  edited (`stands_in`); alone, it is read as that field, so an undo brings it back. An APE tag behind an
+  MP3 hides the ID3 tag as soon as it holds one entry MPD knows; the edits are then written to both, and
+  an APE tag without such an entry is left as it is (`behind::follow`). An MP3 with only an ID3v1 tag
+  gets its values in the new ID3v2 tag too, because MPD stops reading the first
+  (`behind::first_version`). A genre number in brackets, as ID3v2.2 has it, loses the brackets in 2.4.
+  MPD reads the `INFO` list of a WAV before its ID3 tag: that list is not written, so an album artist or
+  a MusicBrainz id does not show for such a file. A genre an ID3 tag says by number and by name is read
+  once, and only the first year is read, so what is put back is one value each. ID3v2.3 has no list:
+  several genres are put back as one text with `/`.
 - **Renames** (`tidy/files.rs`): paths must stay inside the music root; nothing is overwritten;
   an album whose target name is taken is left whole. Covers, booklets and scan folders move
   with an album when all the music of their folder goes to one place. Only empty folders are
