@@ -142,6 +142,7 @@ pub fn parse_db_songs(r: &Response) -> Vec<DbSong> {
             "musicbrainz_albumartistid" => first(&mut s.mb_album_artist, v),
             "musicbrainz_artistid" => first(&mut s.mb_artist, v),
             "last-modified" => first(&mut s.modified, v),
+            "added" => first(&mut s.added, v),
             _ => {}
         }
     }

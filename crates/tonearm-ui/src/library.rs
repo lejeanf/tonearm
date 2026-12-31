@@ -373,6 +373,7 @@ mod tests {
             format: String::new(),
             cover: CoverFlag::Unchecked,
             cover_v: String::new(),
+            added: 0,
         }
     }
 

@@ -3408,6 +3408,30 @@ MUTATIONS = [
         "        Some(kept.finish(edits))",
         "        let _ = kept.finish(edits);\n        None",
     ),
+    (
+        "Recent: a renamed or retagged song taken for a new one",
+        "lib|library::added::tests::new_tags_new_names_and_a_better_format",
+        "left == right",
+        "library/added.rs",
+        "gone.find(&t.uri, print, t.ms)",
+        "None::<u64>",
+    ),
+    (
+        "Recent: dates lost while the music folder is away",
+        "lib|library::added::tests::a_music_folder_that_goes_away",
+        "left == right",
+        "library/added.rs",
+        "const SHRUNK_PERCENT: usize = 80;",
+        "const SHRUNK_PERCENT: usize = 0;",
+    ),
+    (
+        "Recent: an old album stays down when a song completes it",
+        "lib|library::added::tests::a_song_that_completes_an_album",
+        "left == right",
+        "library/added.rs",
+        "newest = newest.max(at);",
+        "newest = if newest == 0 { at } else { newest.min(at) };",
+    ),
 ]
 
 

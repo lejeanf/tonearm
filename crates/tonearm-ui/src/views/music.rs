@@ -18,6 +18,7 @@ use web_sys::{HtmlElement, PointerEvent};
 
 use super::playlists::Playlists;
 use super::rate::{IN_MUSIC, rate_button};
+use super::recent::Recent;
 use crate::http;
 use crate::lazy::{Screen, on_demand};
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_total, lib};
@@ -36,15 +37,11 @@ const HITS: usize = 5;
 #[component]
 pub fn Home(route: RwSignal<Route>) -> impl IntoView {
     let st = store();
-    let idx = move || match route.get() {
-        Route::Playlists => 1,
-        Route::Requests => 2,
-        _ => 0,
-    };
-    let ph = move || match idx() {
-        0 => "Search your library",
-        1 => "Search playlists",
-        _ => "Search to request an artist or album",
+    let idx = move || seg_index(route.get());
+    let ph = move || match route.get() {
+        Route::Playlists => "Search playlists",
+        Route::Requests => "Search to request an artist or album",
+        _ => "Search your library",
     };
     let searching = Memo::new(move |_| !st.search.get().trim().is_empty());
     view! {
@@ -61,8 +58,8 @@ pub fn Home(route: RwSignal<Route>) -> impl IntoView {
                     on:input=move |e| st.search.set(event_target_value(&e))
                 />
             </div>
-            <nav class="seg" aria-label="Music sections" style:--n="3" style:--i=move || idx().to_string()>
-                {[(Route::Artists, "Artists"), (Route::Playlists, "Playlists"), (Route::Requests, "Requests")]
+            <nav class="seg four" aria-label="Music sections" style:--n="4" style:--i=move || idx().to_string()>
+                {[(Route::Artists, "Artists"), (Route::Recent, "Recent"), (Route::Playlists, "Playlists"), (Route::Requests, "Requests")]
                     .into_iter()
                     .map(|(r, name)| {
                         view! {
@@ -80,10 +77,10 @@ pub fn Home(route: RwSignal<Route>) -> impl IntoView {
         {move || match route.get() {
             Route::Playlists => view! { <Playlists/> }.into_any(),
             Route::Requests => on_demand(Screen::Requests),
-            _ => {
+            at => {
                 view! {
                     <div hidden=move || searching.get()>
-                        <Artists/>
+                        {if at == Route::Recent { view! { <Recent/> }.into_any() } else { view! { <Artists/> }.into_any() }}
                     </div>
                     {move || searching.get().then(|| view! { <SearchResults/> })}
                 }
@@ -95,8 +92,9 @@ pub fn Home(route: RwSignal<Route>) -> impl IntoView {
 
 fn seg_index(r: Route) -> usize {
     match r {
-        Route::Playlists => 1,
-        Route::Requests => 2,
+        Route::Recent => 1,
+        Route::Playlists => 2,
+        Route::Requests => 3,
         _ => 0,
     }
 }
@@ -182,7 +180,7 @@ fn track_actions(conn: Conn, st: Store, t: &LibTrack) -> impl IntoView + use<> {
     }
 }
 
-fn waiting(conn: Conn) -> impl IntoView {
+pub(super) fn waiting(conn: Conn) -> impl IntoView {
     move || {
         let text = conn.library.with(|l| match l {
             Some(l) if l.error.is_some() && l.hash.is_empty() => {
@@ -387,7 +385,7 @@ fn artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
     }
 }
 
-fn album_on(id: u32) -> impl Fn() -> bool + Copy {
+pub(super) fn album_on(id: u32) -> impl Fn() -> bool + Copy {
     let playing = lib().playing;
     move || playing.get().is_some_and(|p| p.0 == id)
 }

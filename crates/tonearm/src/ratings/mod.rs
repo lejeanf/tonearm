@@ -1,6 +1,6 @@
 mod resolve;
 mod skip;
-mod store;
+pub(crate) mod store;
 mod taste;
 
 use crate::util::lock;

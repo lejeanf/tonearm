@@ -6,7 +6,7 @@ use tonearm_proto::library::{
     letter_rank, search_key, sort_key,
 };
 
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 
 pub const OWN_PREFIX: &str = ".tonearm-";
 
@@ -41,6 +41,7 @@ pub struct DbSong {
     pub mb_album_artist: String,
     pub mb_artist: String,
     pub modified: String,
+    pub added: String,
 }
 
 impl DbSong {
@@ -88,6 +89,8 @@ pub struct Album {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genres: String,
     pub modified: String,
+    #[serde(default)]
+    pub added: u64,
     pub tracks: Vec<Track>,
 }
 
@@ -395,6 +398,7 @@ fn draft_album(mut g: Vec<DbSong>) -> Draft {
             genre,
             genres,
             modified,
+            added: 0,
             tracks,
         },
         artist_sort_tag: sort_tag,
@@ -699,6 +703,7 @@ impl Index {
                     format: al.format.clone(),
                     cover: flag,
                     cover_v: v,
+                    added: al.added,
                 })
                 .collect(),
         }

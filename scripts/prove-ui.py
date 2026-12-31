@@ -596,6 +596,15 @@ MUTATIONS = [
         "stopping=Signal::derive(move || s.read(|o| o.job.stopping))",
         "stopping=Signal::derive(|| false)",
     ),
+    (
+        "unit",
+        "Recent lists the oldest album first",
+        "the_newest_album_comes_first",
+        "left == right",
+        "src/views/recent.rs",
+        "all.sort_by_key(|a| std::cmp::Reverse(a.added));",
+        "all.sort_by_key(|a| a.added);",
+    ),
 ]
 
 
