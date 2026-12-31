@@ -15,6 +15,16 @@ means nothing has been released yet.
   back up. Fixing tags, renaming files or replacing a song with a better format does not make old music
   look new. After the update, the dates of the music you already have come from the player's database and
   the files, so some can be off; music that arrives from then on is dated exactly.
+- **Requests say where each album stands on Soulseek.** With slskd set up in **Settings > Requests**,
+  each row in progress has a Soulseek line: no search seen yet, searching now, nothing found, found but
+  nothing taken yet, or the download and its progress, with the time of the last search. To see finished
+  searches, set `delete_searches = False` in Soularr's `config.ini`: it deletes them otherwise.
+
+### Changed
+
+- **"No results from any indexer" now reads "Lidarr: nothing found".** It never covered Soulseek,
+  which is searched separately. Without slskd set up, **Why and options** links to the
+  setting.
 
 ## [1.4.1] - 2026-12-29
 

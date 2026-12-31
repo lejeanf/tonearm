@@ -445,14 +445,20 @@ fn Progress(id: String) -> impl IntoView {
                     })
             }}
             <div class="whyline">
-                <p class="muted">
+                <div>
+                    <p class="muted">
+                        {move || {
+                            item.get()
+                                .map(|r| {
+                                    stuck.with(|s| unstick::summary(&r, s, stage_words(&r)))
+                                })
+                        }}
+                    </p>
                     {move || {
-                        item.get()
-                            .map(|r| {
-                                stuck.with(|s| unstick::summary(&r, s, stage_words(&r)))
-                            })
+                        let said = stuck.with(unstick::soulseek);
+                        (!said.is_empty()).then(|| view! { <p class="muted">{said}</p> })
                     }}
-                </p>
+                </div>
                 {move || (!importing.get()).then(|| why_button(open, &button_title))}
             </div>
             <p class="muted">

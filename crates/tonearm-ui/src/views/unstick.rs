@@ -88,7 +88,7 @@ pub fn summary(item: &RequestItem, s: &Stuck, plain: String) -> String {
         Stage::Downloading if !s.queue.is_empty() => format!("{plain} \u{b7} {}", s.queue),
         Stage::Requested if !s.error.is_empty() => "Lidarr could not ask the indexers".to_owned(),
         Stage::Requested if s.checked_ms.is_some() => match (s.results, s.rejected) {
-            (0, _) => "No results from any indexer".to_owned(),
+            (0, _) => "Lidarr: nothing found".to_owned(),
             (n, r) if n == r => format!("No source taken \u{b7} {r} rejected"),
             (n, r) => format!(
                 "No source taken yet \u{b7} {} Lidarr would accept, {r} rejected",
@@ -99,7 +99,18 @@ pub fn summary(item: &RequestItem, s: &Stuck, plain: String) -> String {
     }
 }
 
-fn reasons(stage: Stage, s: &Stuck, slskd: bool) -> Vec<String> {
+pub fn soulseek(s: &Stuck) -> String {
+    match s.soulseek_ms {
+        Some(at) => format!(
+            "{} \u{b7} searched {}",
+            s.soulseek,
+            ago(at / 1000).to_lowercase()
+        ),
+        None => s.soulseek.clone(),
+    }
+}
+
+fn reasons(s: &Stuck) -> Vec<String> {
     let mut out = Vec::new();
     if !s.error.is_empty() {
         out.push(s.error.clone());
@@ -112,7 +123,7 @@ fn reasons(stage: Stage, s: &Stuck, slskd: bool) -> Vec<String> {
             .map(|r| format!("{} \u{d7}{}", r.label, r.count))
             .collect();
         out.push(match (s.results, s.rejected) {
-            (0, _) => format!("No results from any indexer \u{b7} checked {when}"),
+            (0, _) => format!("Lidarr: no results from any indexer \u{b7} checked {when}"),
             (n, 0) => format!("{} found \u{b7} checked {when}", count(n, "release")),
             (_, r) => format!(
                 "{} rejected: {} \u{b7} checked {when}",
@@ -123,11 +134,6 @@ fn reasons(stage: Stage, s: &Stuck, slskd: bool) -> Vec<String> {
     }
     if !s.queue.is_empty() {
         out.push(format!("In the download client: {}", s.queue));
-    }
-    if !s.soulseek.is_empty() {
-        out.push(s.soulseek.clone());
-    } else if !slskd && stage == Stage::Requested {
-        out.push("Soulseek is handled by Soularr, outside Tonearm".to_owned());
     }
     if !s.link.is_empty() {
         out.push(s.link.clone());
@@ -262,10 +268,25 @@ pub fn Panel(
         <div class="stuck">
             <ul class="whylist">
                 {move || {
-                    reasons(stage.get(), &stuck.get(), slskd.get())
+                    let s = stuck.get();
+                    let told = no_search.then(|| soulseek(&s)).filter(|t| !t.is_empty());
+                    reasons(&s)
                         .into_iter()
+                        .chain(told)
                         .map(|line| view! { <li>{line}</li> })
                         .collect_view()
+                }}
+                {move || {
+                    (!slskd.get() && stage.get() == Stage::Requested)
+                        .then(|| {
+                            view! {
+                                <li>
+                                    "Soulseek: not connected. Add slskd in "
+                                    <a href="#/settings/requests">"Settings, Requests"</a>
+                                    " to see its searches and downloads here."
+                                </li>
+                            }
+                        })
                 }}
             </ul>
             <div class="stuck-btns">

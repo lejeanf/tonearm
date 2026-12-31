@@ -25,6 +25,8 @@ pub struct Stuck {
     pub removable: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub soulseek: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soulseek_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub link: String,
 }
