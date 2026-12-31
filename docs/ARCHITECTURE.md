@@ -2397,7 +2397,7 @@ moves when `GET /api/lidarr/why` would answer differently.
 
 - **Why.** Per request: the releases of Lidarr's interactive search (`GET
   /release?albumId=`, rejections counted by kind), the queue record's reason (`errorMessage`,
-  `statusMessages`, `status`), and slskd's transfers when set up. The interactive search is
+  `statusMessages`, `status`), and slskd's transfers and searches when set up. The interactive search is
   slow and asks every indexer, so it runs one at a time, after a search command ends, and again
   only after six hours or on demand. It is kept in memory.
 - **Searching again by itself** (`lidarr/again.rs`): a request that is set up, still
@@ -2430,6 +2430,18 @@ moves when `GET /api/lidarr/why` would answer differently.
 - **slskd** (`lidarr/slskd.rs`): only the saved address, the key only as `X-API-Key`, no
   redirects. The key is the secret `slskd_api_key`; asking whether a user is offline needs a
   read-write one. Older slskd answers a folder request with one directory instead of a list.
+  Transfers are read at most every 10 s, the list of searches every 30 s: it holds every
+  search slskd keeps, without the responses.
+  - A search belongs to a request when it asks for every word of the title and for no word outside
+    the title and the artist. Soularr sends either the title alone or artist and title, and slskd
+    moves words that start with `-` to the end, so order does not count.
+  - Only a request still `Requested` tells its search. A transfer comes first, unless it has ended
+    and the newest search started after it was asked for: slskd keeps ended transfers, and an old
+    failure would hide what was found since. Of several transfers a running one comes first, then a
+    queued one, then the newest that ended.
+  - The two reads fail apart: when only the searches cannot be read, a transfer is still told.
+  - Soularr deletes its searches by default (`delete_searches`), and slskd drops old ones
+    (`retention.search`). No search is therefore worded as none seen, never as not found.
 
 ### Discover (Requests)
 

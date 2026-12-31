@@ -387,7 +387,7 @@ can be switched off in Settings, Requests: each sends only the MusicBrainz ids o
 artists.
 
 The page lists what is **in progress**, in plain words: why no source was taken (*No source
-taken · 8 rejected*, *No results from any indexer*), *Downloading* with a percentage and a bar
+taken · 8 rejected*, *Lidarr: nothing found*), *Downloading* with a percentage and a bar
 (and why it does not move: *stalled, no seeders or connections*), *Waiting for Lidarr to
 import*, and how long ago you asked. **Why and options** opens a row (see below). What
 **needs attention** says why in one line (for example *Downloaded, but Lidarr couldn't import
@@ -439,9 +439,20 @@ asks them after a search and again every six hours at most. It also offers:
 
 Searches, grabs, blocklists and links are listed in **Settings > Activity log**.
 
-Soulseek downloads are made by [Soularr](https://github.com/mrusse/soularr), outside Tonearm.
-With slskd set up in Settings, a row also says what slskd is doing about the album (*queued
-remotely at …*, *downloading from … · 40 %*).
+Lidarr's indexers and Soulseek are searched separately: *Lidarr: nothing found* says nothing
+about Soulseek. Soulseek is searched by [Soularr](https://github.com/mrusse/soularr),
+outside Tonearm, in its own order and time. With slskd set up in Settings, each row has a line for it:
+
+- *Soulseek: no search seen yet*: slskd holds no search for this album. Soularr has not reached it,
+  is stopped, or deletes its searches.
+- *searching now*, then *nothing found · searched 2 h ago* or *found at 3 users, nothing taken yet*:
+  files were offered, but Soularr has not taken any (their format or track count, for example).
+- *queued remotely at …*, *downloading from … · 40 %*, *downloaded from …, waiting for the import* or
+  *the transfer from … failed*.
+
+By default, Soularr deletes a search as soon as it ends, so only downloads would show. Set
+`delete_searches = False` under `[Slskd]` in its `config.ini`, and have slskd forget old searches
+by itself, for example after three days (`retention: search: 4320` in `slskd.yml`).
 
 ![Choosing albums to request](images/request-albums.png)
 
@@ -945,7 +956,7 @@ and About. A few worth knowing:
   under `/srv/music`.
   **Soulseek (slskd), optional**, appears once Lidarr is connected: slskd's address and API key
   (from `web.authentication.api_keys` in slskd's configuration; the key is write-only here), and
-  slskd's download folder as Lidarr sees it. A read-only key is enough to show transfers; saying
+  slskd's download folder as Lidarr sees it. A read-only key is enough to show searches and transfers; saying
   that a user is offline, and downloading a folder you give, need a read-write key.
 - **Radios**: import your favourites from myMPD (or from `.m3u` / `.pls` playlists) once.
 - **Devices**: your Shelly plugs (Gen2 or newer), with a live power reading each. **Add

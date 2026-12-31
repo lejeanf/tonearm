@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import net from "node:net";
 import { gotoReady, useServer } from "./helpers";
 import { LABEL, launchFakeLidarr } from "./fake-lidarr.mjs";
+import { launchFakeSlskd } from "./fake-slskd.mjs";
 
 let lidarr: Awaited<ReturnType<typeof launchFakeLidarr>>;
 test.describe.configure({ mode: "serial" });
@@ -112,7 +113,7 @@ test("requests: requesting an album moves it to In progress", async ({ page }) =
   await page.getByRole("button", { name: "Request Single 1" }).click();
   const progress = page.getByRole("region", { name: "In progress" });
   await expect(progress.getByText("Single 1", { exact: false })).toBeVisible();
-  await expect(progress.getByText(/^(Searching|No results from any indexer|Looking for a source)/).first()).toBeVisible();
+  await expect(progress.getByText(/^(Searching|Lidarr: nothing found|Looking for a source)/).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Requested: Single 1" })).toBeDisabled();
 });
 
@@ -128,7 +129,8 @@ test("requests: a stuck request says why, can be searched again, and a rejected 
   await expect(row.getByText("No source taken · 3 rejected")).toBeVisible();
   await row.getByRole("button", { name: "Why and options for Studio Album 2" }).click();
   await expect(row.getByText(/3 results rejected: quality profile ×2, track count ×1/)).toBeVisible();
-  await expect(row.getByText("Soulseek is handled by Soularr, outside Tonearm")).toBeVisible();
+  await expect(row.getByText("Soulseek: not connected.")).toBeVisible();
+  await expect(row.getByRole("link", { name: "Settings, Requests" })).toHaveAttribute("href", "#/settings/requests");
   await expect(row.getByRole("link", { name: "Bandcamp" })).toHaveAttribute("href", /bandcamp\.com\/search\?q=Example%20Artist%20Studio%20Album%202/);
 
   const searches = () => lidarr.commands.filter((c) => c.name === "AlbumSearch").length;
@@ -255,4 +257,43 @@ test("requests: a label's releases are listed newest first, and an album can be 
   await expect(releases.getByRole("listitem").filter({ hasText: "Night Trains" })).toContainText("In your library");
   await releases.getByRole("button", { name: "Request Studio Album 1" }).click();
   await expect(releases.getByRole("button", { name: "Requested: Studio Album 1" })).toBeDisabled();
+});
+
+test("requests: with slskd set up, each row says where it stands on Soulseek", async ({ page }) => {
+  const slskd = await launchFakeSlskd();
+  slskd.search("Example Artist Studio Album 3");
+  slskd.search("Example Artist Studio Album 4", { files: 24, users: 2 });
+  slskd.search("Example Artist Studio Album 5", { state: "InProgress", hoursAgo: 0 });
+  slskd.search("Example Artist Studio Album 6", { files: 10, users: 1 });
+  slskd.download("peer", "Music\\Example Artist\\Studio Album 6", { state: "InProgress", size: 100, bytesTransferred: 40 });
+  try {
+    await connect(page, lidarr.url);
+    const address = page.getByLabel("slskd URL");
+    await address.fill(slskd.url);
+    await address.press("Enter");
+    await page.getByRole("button", { name: "Add slskd key" }).click();
+    await page.getByLabel("slskd API key").fill("0123456789abcdef0123456789abcdef");
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.goto(`${target.url}/#/music/requests`);
+    await page.getByRole("searchbox").first().fill("example");
+    await page.getByRole("button", { name: /^Show all/ }).first().click();
+    for (const n of [3, 4, 5, 6, 7]) {
+      await page.getByRole("button", { name: `Request Studio Album ${n}` }).click();
+      await expect(page.getByRole("button", { name: `Requested: Studio Album ${n}` })).toBeDisabled();
+    }
+    await page.getByRole("searchbox").first().fill("");
+    const row = (n: number) =>
+      page.getByRole("region", { name: "In progress" }).getByRole("listitem").filter({ hasText: `Studio Album ${n} ·` });
+    const slow = { timeout: 30_000 };
+    await expect(row(3).getByText("Soulseek: nothing found · searched 2 h ago")).toBeVisible(slow);
+    await expect(row(4).getByText("Soulseek: found at 2 users, nothing taken yet · searched 2 h ago")).toBeVisible(slow);
+    await expect(row(5).getByText("Soulseek: searching now", { exact: true })).toBeVisible(slow);
+    await expect(row(6).getByText("Soulseek: downloading from peer · 40 %")).toBeVisible(slow);
+    await expect(row(7).getByText("Soulseek: no search seen yet")).toBeVisible(slow);
+    await expect(row(3).getByText("Lidarr: nothing found")).toBeVisible(slow);
+    await row(3).getByRole("button", { name: "Why and options for Studio Album 3" }).click();
+    await expect(row(3).getByText("Soulseek: not connected.")).toHaveCount(0);
+  } finally {
+    await slskd.stop();
+  }
 });

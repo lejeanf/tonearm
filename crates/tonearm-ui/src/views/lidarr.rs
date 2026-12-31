@@ -321,7 +321,7 @@ fn Slskd() -> impl IntoView {
             />
         </Group>
         <p class="muted pad">
-            "Shows in Requests what slskd is doing about an album. A read-only key is enough for that; saying that a user is offline, and downloading a folder you give, need a read-write key."
+            "Shows in Requests whether an album was searched on Soulseek, what was found and its download. Finished searches show only if Soularr keeps them: set delete_searches = False in its config.ini. A read-only key shows all this; saying that a user is offline, and downloading a folder you give, need a read-write key."
         </p>
     }
 }
